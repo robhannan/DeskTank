@@ -325,3 +325,28 @@ fn planted_tanks_fit_a_low_water_level() {
         }
     }
 }
+
+/// Tiny tanks, tanks just over the scaping minimum and nearly dry tanks
+/// build without panicking, and no bed rises above the water.
+#[test]
+fn planted_tanks_keep_the_bed_under_water_at_extremes() {
+    for preset in PLANTED {
+        for size in [(1, 1), (24, 16), (25, 17), (128, 72), (320, 180)] {
+            for water_level in [0.0, 0.05, 0.7] {
+                let mut c = config(preset, size, 7);
+                c.world.water_level = water_level;
+                let w = c.build().unwrap();
+                let what = format!("{} {size:?} at {water_level}", preset.id());
+                for y in 0..w.surface_row() {
+                    for x in 0..w.width() {
+                        assert!(
+                            !material_is(&w, x, y, &["aquasoil", "sand"]),
+                            "{what}: bed above the water at ({x}, {y})"
+                        );
+                    }
+                }
+                check_plants(&w, &what);
+            }
+        }
+    }
+}

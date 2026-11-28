@@ -862,6 +862,8 @@ fn terraces(site: &mut Site, low: usize, high: usize) {
     }
     let span = site.w / steps.max(1);
     let wobble = bed_profile(&mut site.rng, site.w, 0, (site.h / 90).max(1));
+    // Never more than a third of the water, wobble included, like `slope`.
+    let cap = (site.water_rows() / 3).max(low);
     for x in 0..site.w {
         let u = if site.high_left { x } else { site.w - 1 - x };
         let i = (u / span.max(1)).min(steps - 1);
@@ -882,6 +884,6 @@ fn terraces(site: &mut Site, low: usize, high: usize) {
                 v = ease(prev, levels[i], u + ramp / 2 - i * span, ramp);
             }
         }
-        site.profile[x] = v + wobble[x];
+        site.profile[x] = (v + wobble[x]).min(cap);
     }
 }
