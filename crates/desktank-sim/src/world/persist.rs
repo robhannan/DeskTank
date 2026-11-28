@@ -8,7 +8,7 @@ use crate::grid::{Cell, Rect};
 use crate::material::{MaterialId, MaterialTable};
 use crate::plants::PlantSpeciesId;
 use crate::save::{
-    SaveError, runs, unrun, v1, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20,
+    SaveError, runs, unrun, v1, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21,
 };
 use crate::species::SpeciesId;
 
@@ -154,6 +154,23 @@ impl World {
     pub(crate) fn from_v20(s: v20::Save, materials: MaterialTable) -> Result<Self, SaveError> {
         let mut world = Self::from_v19(s.base, materials)?;
         world.load_needs(&s.needs)?;
+        Ok(world)
+    }
+
+    pub(crate) fn to_v21(&self) -> v21::Save {
+        v21::Save {
+            base: self.to_v20(),
+            body_fronts: self.save_body_fronts(),
+            plant_bands: self.save_plant_bands(),
+            device_bands: self.save_device_bands(),
+        }
+    }
+
+    pub(crate) fn from_v21(s: v21::Save, materials: MaterialTable) -> Result<Self, SaveError> {
+        let mut world = Self::from_v20(s.base, materials)?;
+        world.load_body_fronts(&s.body_fronts)?;
+        world.load_plant_bands(&s.plant_bands)?;
+        world.load_device_bands(&s.device_bands)?;
         Ok(world)
     }
 

@@ -36,8 +36,8 @@ use std::collections::BTreeMap;
 pub use crate::CreatureId;
 pub use crate::palette::{Holds, PalettePath};
 use crate::{
-    BodyId, Brush, MaterialId, Placeable, PlantGhost, PlantId, PlantSpeciesId, PlantStage,
-    PlantStart, Propagule, SpeciesId, World, WorldError,
+    BodyId, Brush, DEPTH_BANDS, MaterialId, Placeable, PlantGhost, PlantId, PlantSpeciesId,
+    PlantStage, PlantStart, Propagule, SpeciesId, World, WorldError,
 };
 
 /// Smallest brush radius in cells (a single cell).
@@ -265,6 +265,9 @@ pub struct Tools {
     stroke: Option<Stroke>,
     /// Mirror the next placed device onto the other glass.
     flip: bool,
+    /// The depth band things are built in (0 at the front glass), if one
+    /// is chosen ([`Tools::set_active_band`]).
+    active_band: Option<u8>,
 }
 
 impl Tools {
@@ -281,7 +284,23 @@ impl Tools {
             pointer: None,
             stroke: None,
             flip: false,
+            active_band: None,
         }
+    }
+
+    /// The depth band rigid bodies, ornaments, plants and devices are built
+    /// in, if one is chosen (`None`: as before, each in its own band).
+    #[must_use]
+    pub fn active_band(&self) -> Option<u8> {
+        self.active_band
+    }
+
+    /// Chooses the depth band the place and pour tools build in (0 at the
+    /// front glass, [`DEPTH_BANDS`] − 1 at the back; clamped), or `None` to
+    /// build as before. Each press, move and hold tells the world
+    /// ([`World::set_build_band`]) for that event only.
+    pub fn set_active_band(&mut self, band: Option<u8>) {
+        self.active_band = band.map(|b| b.min(DEPTH_BANDS - 1));
     }
 
     /// Whether the next device placed is mirrored onto the other glass.
@@ -331,7 +350,9 @@ impl Tools {
         };
         let kind = p.device()?;
         let (x, y) = self.pointer?;
-        Some(world.device_placement(kind, x, y, self.flip))
+        let (mut device, fits) = world.device_placement(kind, x, y, self.flip);
+        device.bands = world.device_bands_for(kind, self.active_band);
+        Some((device, fits))
     }
 
     /// The whole rigid ornament a click would put down at the pointer.
@@ -777,6 +798,23 @@ impl Tools {
     /// A button went down at `cell`. Ignored while another button's stroke
     /// is in progress, so that stroke survives the second button.
     pub fn press(&mut self, world: &mut World, button: Button, cell: (i64, i64)) -> Outcome {
+        let before = self.enter_band(world);
+        let outcome = self.press_unbanded(world, button, cell);
+        world.set_build_band(before);
+        outcome
+    }
+
+    /// Makes the world build in the active band, if one is chosen, for one
+    /// event; returns the band to restore afterwards.
+    fn enter_band(&self, world: &mut World) -> Option<u8> {
+        let before = world.build_band();
+        if self.active_band.is_some() {
+            world.set_build_band(self.active_band);
+        }
+        before
+    }
+
+    fn press_unbanded(&mut self, world: &mut World, button: Button, cell: (i64, i64)) -> Outcome {
         self.pointer = Some(cell);
         if self.stroke.is_some() {
             return Outcome::None;
@@ -872,6 +910,13 @@ impl Tools {
     /// The pointer moved to `cell`. A paint stroke covers every cell on the
     /// way from the last sample.
     pub fn moved(&mut self, world: &mut World, cell: (i64, i64)) -> Outcome {
+        let before = self.enter_band(world);
+        let outcome = self.moved_unbanded(world, cell);
+        world.set_build_band(before);
+        outcome
+    }
+
+    fn moved_unbanded(&mut self, world: &mut World, cell: (i64, i64)) -> Outcome {
         self.pointer = Some(cell);
         let Some(mut stroke) = self.stroke else {
             return Outcome::None;
@@ -968,6 +1013,13 @@ impl Tools {
     /// keeps a netted creature held. Hosts call this once per simulation
     /// tick run (several times after a catch-up).
     pub fn hold(&mut self, world: &mut World) -> usize {
+        let before = self.enter_band(world);
+        let changed = self.hold_unbanded(world);
+        world.set_build_band(before);
+        changed
+    }
+
+    fn hold_unbanded(&mut self, world: &mut World) -> usize {
         match self.stroke {
             Some(s) if matches!(s.action, Action::Pour | Action::Plant | Action::Scoop) => {
                 self.stamp(world, s.last)
