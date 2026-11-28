@@ -258,3 +258,107 @@ fn artificial_layout_holds_still_when_ticked() {
         }
     }
 }
+
+/// The ornament bodies (volcano, castles) in `w`.
+fn ornament_bodies(w: &World) -> Vec<desktank_sim::BodyInfo> {
+    w.bodies()
+        .filter(|b| {
+            w.materials()
+                .get(b.material)
+                .is_some_and(|m| m.ornament.is_some())
+        })
+        .collect()
+}
+
+#[test]
+fn artificial_tank_has_exactly_one_ornament_clear_of_everything() {
+    for (width, height) in [(160, 90), (320, 180), (640, 360)] {
+        for include_devices in [true, false] {
+            for seed in 0..8 {
+                let mut cfg = config(TankPreset::Artificial, width, height, seed);
+                cfg.include_devices = include_devices;
+                let w = cfg.build().unwrap();
+                let what = format!("{width}x{height} devices {include_devices} seed {seed}");
+                let ornaments = ornament_bodies(&w);
+                assert_eq!(ornaments.len(), 1, "{what}: one ornament");
+                let orn = ornaments[0];
+                assert!(orn.anchored, "{what}: glued");
+                assert!(orn.bounds.y0 > w.surface_row(), "{what}: under the water");
+                assert_eq!(
+                    orn.bounds.y1,
+                    height - bed_top_under(&w, orn.bounds),
+                    "{what}"
+                );
+                for rock in rock_bodies(&w) {
+                    let (a, b) = (orn.bounds, rock.bounds);
+                    assert!(a.x1 <= b.x0 || b.x1 <= a.x0, "{what}: rock overlaps");
+                }
+                for d in w.devices() {
+                    let art = w.device_kinds().get(d.kind);
+                    assert!(
+                        orn.bounds.x1 <= d.x || d.x + art.size.0 <= orn.bounds.x0,
+                        "{what}: {:?} overlaps",
+                        d.kind
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// How many rows of gravel sit under the ornament's lowest column.
+fn bed_top_under(w: &World, bounds: desktank_sim::Rect) -> usize {
+    let gravel = w.materials().id("clown_vomit_gravel").unwrap();
+    let x = bounds.x0;
+    (0..w.height())
+        .filter(|&y| w.cell(x, y).is_some_and(|c| c.material == gravel))
+        .count()
+}
+
+#[test]
+fn artificial_seeds_pick_different_ornaments() {
+    let kinds: std::collections::HashSet<_> = (0..24)
+        .map(|seed| {
+            let w = config(TankPreset::Artificial, 320, 180, seed)
+                .build()
+                .unwrap();
+            ornament_bodies(&w)[0].material
+        })
+        .collect();
+    assert!(kinds.len() > 1, "{} ornament type(s)", kinds.len());
+    assert_eq!(kinds.len(), 3, "every ornament gets picked");
+}
+
+#[test]
+fn artificial_ornament_is_skipped_cleanly_in_tiny_tanks() {
+    for (width, height) in [(1, 1), (8, 6), (30, 20), (64, 48)] {
+        let w = config(TankPreset::Artificial, width, height, 3)
+            .build()
+            .unwrap();
+        assert!(ornament_bodies(&w).len() <= 1, "{width}x{height}");
+    }
+    let w = config(TankPreset::Artificial, 8, 6, 3).build().unwrap();
+    assert_eq!(ornament_bodies(&w).len(), 0);
+}
+
+#[test]
+fn artificial_ornament_survives_a_save_and_holds_still() {
+    for seed in 0..6 {
+        let mut w = config(TankPreset::Artificial, 320, 180, seed)
+            .build()
+            .unwrap();
+        let before = ornament_bodies(&w);
+        assert_eq!(before.len(), 1);
+        let back = save::decode(
+            &save::encode(&w),
+            desktank_sim::MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ornament_bodies(&back), before, "seed {seed}: round-trip");
+        assert_eq!(back.state_hash(), w.state_hash());
+        for _ in 0..200 {
+            w.tick();
+        }
+        assert_eq!(ornament_bodies(&w), before, "seed {seed}: ornament moved");
+    }
+}

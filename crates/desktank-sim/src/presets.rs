@@ -12,8 +12,8 @@ use rand_pcg::Pcg32;
 use crate::rng::splitmix64;
 use crate::species::CELLS_PER_CM;
 use crate::{
-    Brush, DEFAULT_CREATURE_CAP, DEFAULT_TIME_RATIO, DeviceKind, MaterialTable, Rect, World,
-    WorldConfig, WorldError,
+    Brush, DEFAULT_CREATURE_CAP, DEFAULT_TIME_RATIO, DeviceKind, MaterialTable, Placeable, Rect,
+    World, WorldConfig, WorldError,
 };
 
 /// A starter layout for a new tank.
@@ -22,8 +22,8 @@ pub enum TankPreset {
     /// Water and air only.
     #[default]
     Empty,
-    /// A contoured gravel bed with rock accents and, optionally, starter
-    /// equipment: no plants or creatures.
+    /// A contoured gravel bed with rock accents, one random ornament and,
+    /// optionally, starter equipment: no plants or creatures.
     Artificial,
 }
 
@@ -55,7 +55,7 @@ impl TankPreset {
         match self {
             Self::Empty => "A tank of clean water and nothing else: build it from scratch.",
             Self::Artificial => {
-                "A coloured gravel bed with a few rocks, a filter and a bubbler. No plants."
+                "A coloured gravel bed with a few rocks, a random ornament, a filter and a bubbler. No plants."
             }
         }
     }
@@ -203,7 +203,76 @@ fn bed_profile(rng: &mut Pcg32, width: usize, low: usize, high: usize) -> Vec<us
         .collect()
 }
 
-/// The Artificial preset: gravel bed, (optionally) devices, then rocks.
+/// Sets one random ornament on a levelled patch of the bed, clear of
+/// `keep_clear` columns, and glues it. Tries the chosen ornament first and
+/// then the others, so a tank places one whenever any of them fits. Returns
+/// the columns it covers.
+fn place_ornament(
+    world: &mut World,
+    rng: &mut Pcg32,
+    profile: &mut [usize],
+    keep_clear: &[(usize, usize)],
+) -> Result<Option<(usize, usize)>, WorldError> {
+    let w = world.width();
+    let ornaments: Vec<Placeable> = Placeable::ALL
+        .into_iter()
+        .filter(|p| p.device().is_none())
+        .collect();
+    let first = between(rng, 0, ornaments.len().saturating_sub(1));
+    let slots = (0..ornaments.len()).map(|i| ornaments[(first + i) % ornaments.len()]);
+    for what in slots {
+        let Some(material) = world.materials().id(what.material_name()) else {
+            continue;
+        };
+        let Some((ow, oh)) = world
+            .materials()
+            .get(material)
+            .and_then(|m| m.ornament.as_ref())
+            .map(crate::ornament::OrnamentArt::size)
+        else {
+            continue;
+        };
+        if ow + 2 > w {
+            continue;
+        }
+        for _ in 0..24 {
+            let x0 = between(rng, 1, w - ow - 1);
+            let span = (x0, x0 + ow);
+            // Level the bed under it to its highest column, so the ornament
+            // sits on gravel without overlapping any.
+            let level = profile[span.0..span.1].iter().copied().max().unwrap_or(0);
+            let top = world.height().saturating_sub(level + oh);
+            if keep_clear
+                .iter()
+                .any(|&(a, b)| span.0 < b + 2 && a < span.1 + 2)
+                || top < world.surface_row() + 2
+                || level + oh > world.height()
+            {
+                continue;
+            }
+            // `place` centres on the cell, rounding the same way it clamps.
+            let (cx, cy) = (x0 + ow / 2, top + oh / 2);
+            let at = |v: usize| i64::try_from(v).unwrap_or(0);
+            if world.place(what, at(cx), at(cy))? == 0 {
+                continue;
+            }
+            let gravel = crate::scene::material(world, "clown_vomit_gravel")?;
+            // Raise the bed to the ornament's base; pouring leaves it alone.
+            let h = world.height();
+            world.fill_rect(rect(span.0, h - level, span.1, h), gravel, Brush::Pour)?;
+            profile[span.0..span.1].fill(level);
+            let body = world.bodies().find(|b| b.material == material);
+            if let Some(body) = body {
+                world.set_anchored(body.id, true);
+            }
+            return Ok(Some(span));
+        }
+    }
+    Ok(None)
+}
+
+/// The Artificial preset: gravel bed, (optionally) devices, one ornament,
+/// then rocks.
 fn artificial(world: &mut World, seed: u64, include_devices: bool) -> Result<(), WorldError> {
     let (w, h) = (world.width(), world.height());
     let gravel = crate::scene::material(world, "clown_vomit_gravel")?;
@@ -219,7 +288,7 @@ fn artificial(world: &mut World, seed: u64, include_devices: bool) -> Result<(),
         .max(low)
         .min(water_rows / 3)
         .max(low);
-    let profile = bed_profile(&mut rng, w, low, high);
+    let mut profile = bed_profile(&mut rng, w, low, high);
     if low > 0 {
         for (x, &height) in profile.iter().enumerate() {
             world.fill_rect(rect(x, h - height, x + 1, h), gravel, Brush::Replace)?;
@@ -251,6 +320,11 @@ fn artificial(world: &mut World, seed: u64, include_devices: bool) -> Result<(),
                 keep_clear.push((d.x, d.x + width));
             }
         }
+    }
+
+    // One ornament, set before the rocks so they keep clear of it.
+    if let Some(span) = place_ornament(world, &mut rng, &mut profile, &keep_clear)? {
+        keep_clear.push(span);
     }
 
     // Two to four rocks sitting in the bed, glued so they never shift.
