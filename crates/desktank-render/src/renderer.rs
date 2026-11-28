@@ -5,7 +5,7 @@
 //! offscreen image first and a post pass shows a view of it, then the
 //! screen-space overlay draws over that.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use desktank_sim::{FieldKind, Part, World};
 
@@ -15,12 +15,12 @@ use crate::card::{self, CardLayout};
 use crate::grid::{self, DirtyRects};
 use crate::hud::{self, BrushPreview, Magnifier, MagnifierLayout, PaletteLayout};
 use crate::layout::Layout;
-use crate::palette;
 use crate::plants::{self, PlantTints};
 use crate::post::{Offscreen, Post};
 use crate::ruler;
 use crate::sprites::{self, Atlas};
 use crate::{Gpu, timer::GpuTimer};
+use crate::{ornaments, palette};
 
 /// The shader's field overlay mode: 0 = none; 1, 2, 3 = nutrient, CO₂, light
 /// (the texture's channels); 4 = flow.
@@ -121,11 +121,26 @@ pub struct Renderer {
     /// Bounds of the epiphyte plants, merged into at most `EPIPHYTE_BOXES`
     /// boxes, updated when the grid changes.
     epiphyte_areas: Vec<desktank_sim::Rect>,
+    /// Whether an ornament placement ghost is set (the split grid's
+    /// `fs_sprite_ornament_ghost` draws only then).
+    ornament_ghost: Option<desktank_sim::ornament::OrnamentGhost>,
     /// Whether any carpet plant is in the tank (the split grid's carpet
     /// passes draw only then).
     has_carpets: bool,
     /// The material palette, built once.
     palette: wgpu::Texture,
+    /// Ornament poses (row 0) and image index (row 1), `Rgba32Float`.
+    ornaments: wgpu::Texture,
+    /// Ornament art images, `Rgba8Unorm`.
+    ornament_art: wgpu::Texture,
+    /// The drawn pose of each ornament body (by id) written to its slot.
+    ornament_poses: BTreeMap<u16, [f32; 4]>,
+    /// The pose slot (1 to `ornaments::SLOTS`) of each posed ornament body.
+    /// Cells carry the slot in their state bytes. When more bodies are drawn
+    /// than there are slots, the extra ones have none (slot 0) and draw their
+    /// coarse palette colour.
+    ornament_slots: BTreeMap<u16, u8>,
+    ornament_materials: [bool; palette::SIDE],
     /// Ramps, shapes and sizes per plant species, built once.
     species: wgpu::Texture,
     /// The palette strip image (top-left corner of a fixed-size texture).
@@ -185,7 +200,7 @@ struct CameraGpu {
 
 impl Renderer {
     /// Resources for `world`'s grid, drawing into `format` targets.
-    #[allow(clippy::too_many_lines)] // one field at a time
+    #[allow(clippy::too_many_lines)] // Builds the shared resources and binds them in shader order.
     pub fn new(gpu: &Gpu, world: &World, format: wgpu::TextureFormat) -> Self {
         let d = &gpu.device;
         let grid = (side(world.width()), side(world.height()));
@@ -193,6 +208,7 @@ impl Renderer {
         let cells = create_grid_texture(d, "cells", grid, wgpu::TextureFormat::Rgba8Unorm);
         let bands = create_grid_texture(d, "depth bands", grid, wgpu::TextureFormat::R8Unorm);
         let palette = create_palette(gpu, world);
+        let (ornaments, ornament_art, ornament_materials) = create_ornament_art(gpu, world);
         let plant_tints = PlantTints::default();
         let plants = create_plants(gpu, &plant_tints);
         let species = create_species(gpu, world);
@@ -236,6 +252,8 @@ impl Renderer {
             &algae.coat,
             &algae.glass,
             &algae.look_atlas,
+            &ornaments,
+            &ornament_art,
         ];
         let bind_group = create_bind_group(d, &bind_layout, &view_buffer, textures);
         let lens_bind_group = create_bind_group(d, &bind_layout, &lens_view_buffer, textures);
@@ -270,7 +288,13 @@ impl Renderer {
             bases_version: None,
             epiphyte_areas: Vec::new(),
             has_carpets: false,
+            ornament_ghost: None,
             palette,
+            ornaments,
+            ornament_art,
+            ornament_poses: BTreeMap::new(),
+            ornament_slots: BTreeMap::new(),
+            ornament_materials,
             species,
             hud,
             fields,
@@ -347,6 +371,8 @@ impl Renderer {
             &self.algae.coat,
             &self.algae.glass,
             &self.algae.look_atlas,
+            &self.ornaments,
+            &self.ornament_art,
         ];
         self.bind_group = create_bind_group(d, &self.bind_layout, &self.view_buffer, textures);
         self.lens_bind_group =
@@ -392,6 +418,56 @@ impl Renderer {
         }
     }
 
+    /// Makes the split grid's ornament ghost pass the first time a ghost is
+    /// set.
+    fn create_ornament_ghost_pipeline(&mut self, gpu: &Gpu) {
+        if gpu.split_grid
+            && self.ornament_ghost.is_some()
+            && self.pipelines.ornament_ghost.is_none()
+        {
+            self.pipelines.ornament_ghost = Some(create_tank_pipeline(
+                &gpu.device,
+                &self.pipeline_layout,
+                &self.shader,
+                self.format,
+                "sprites fs_sprite_ornament_ghost",
+                "fs_sprite_ornament_ghost",
+                Some(wgpu::BlendState::ALPHA_BLENDING),
+                &[],
+            ));
+        }
+    }
+
+    /// Builds the split-grid epiphyte pipelines the first time an
+    /// epiphyte appears.
+    fn create_epiphyte_pipelines(&mut self, gpu: &Gpu) {
+        if gpu.split_grid
+            && !self.epiphyte_areas.is_empty()
+            && self.pipelines.epiphyte_sprites.is_none()
+        {
+            self.pipelines.epiphytes = Some(create_tank_pipeline(
+                &gpu.device,
+                &self.pipeline_layout,
+                &self.shader,
+                self.format,
+                "tank fs_epiphytes",
+                "fs_epiphytes",
+                Some(wgpu::BlendState::ALPHA_BLENDING),
+                &[],
+            ));
+            self.pipelines.epiphyte_sprites = Some(create_tank_pipeline(
+                &gpu.device,
+                &self.pipeline_layout,
+                &self.shader,
+                self.format,
+                "sprites fs_sprite_epiphytes",
+                "fs_sprite_epiphytes",
+                Some(wgpu::BlendState::ALPHA_BLENDING),
+                &[],
+            ));
+        }
+    }
+
     /// Copies the waiting dirty rectangles (or the whole grid) into the cell
     /// texture, and their plant and rigid cells' depth into the band texture.
     pub fn upload(&mut self, gpu: &Gpu, world: &World, dirty: &mut DirtyRects) {
@@ -403,6 +479,7 @@ impl Renderer {
             y1: world.height(),
         };
         let cells = world.cells();
+        self.upload_ornament_poses(gpu, world, dirty);
         if !dirty.is_empty() {
             // Cells changed: look for variety stones again (stops at the first).
             let stones = &self.variety_stones;
@@ -427,37 +504,29 @@ impl Renderer {
                     .is_some_and(crate::plants::draws_carpet_art)
             });
             self.create_carpet_pipelines(gpu);
-            if gpu.split_grid
-                && !self.epiphyte_areas.is_empty()
-                && self.pipelines.epiphyte_sprites.is_none()
-            {
-                self.pipelines.epiphytes = Some(create_tank_pipeline(
-                    &gpu.device,
-                    &self.pipeline_layout,
-                    &self.shader,
-                    self.format,
-                    "tank fs_epiphytes",
-                    "fs_epiphytes",
-                    Some(wgpu::BlendState::ALPHA_BLENDING),
-                    &[],
-                ));
-                self.pipelines.epiphyte_sprites = Some(create_tank_pipeline(
-                    &gpu.device,
-                    &self.pipeline_layout,
-                    &self.shader,
-                    self.format,
-                    "sprites fs_sprite_epiphytes",
-                    "fs_sprite_epiphytes",
-                    Some(wgpu::BlendState::ALPHA_BLENDING),
-                    &[],
-                ));
-            }
+            self.create_epiphyte_pipelines(gpu);
         }
         let (scratch, band_scratch) = (&mut self.scratch, &mut self.band_scratch);
         let (texture, bands) = (&self.cells, &self.bands);
+        let (ornament_materials, ornament_slots) = (&self.ornament_materials, &self.ornament_slots);
         dirty.take(|r| {
             let r = r.unwrap_or(full);
-            grid::pack(cells, width, r, |i| world.rigid_mask(i), scratch);
+            grid::pack(
+                cells,
+                width,
+                r,
+                |i| {
+                    // The ornament shader uses its pose slot to find the art pose.
+                    if ornament_materials[usize::from(cells[i].material.0)] {
+                        Some(u16::from(
+                            ornament_slots.get(&cells[i].state).copied().unwrap_or(0),
+                        ))
+                    } else {
+                        world.rigid_mask(i)
+                    }
+                },
+                scratch,
+            );
             write_rect(gpu, texture, r, scratch, grid::TEXEL_BYTES);
             // Unbanded cells never sample this texture, so old bytes can stay.
             if world.render_bands(r, band_scratch) {
@@ -494,6 +563,95 @@ impl Renderer {
                     world.render_bands(r, band_scratch);
                     write_rect(gpu, bands, r, band_scratch, 1);
                 }
+            }
+        }
+    }
+
+    /// Gives each posed ornament body a pose slot (keeping it while the body
+    /// stays posed, reusing freed ones) and writes the drawn poses. Cells
+    /// whose slot changed are marked dirty, so they repack with it.
+    fn upload_ornament_poses(&mut self, gpu: &Gpu, world: &World, dirty: &mut DirtyRects) {
+        if world
+            .ornament_poses()
+            .eq(self.ornament_poses.iter().map(|(&id, &pose)| (id, pose)))
+        {
+            return;
+        }
+        let next: BTreeMap<_, _> = world.ornament_poses().collect();
+        let mut changed = BTreeSet::new();
+        let mut cleared = Vec::new();
+        self.ornament_slots.retain(|id, &mut slot| {
+            let keep = next.contains_key(id);
+            if !keep {
+                changed.insert(*id);
+                cleared.push(slot);
+            }
+            keep
+        });
+        let mut used = [false; ornaments::SLOTS + 1];
+        for &slot in self.ornament_slots.values() {
+            used[usize::from(slot)] = true;
+        }
+        for &id in next.keys() {
+            if self.ornament_slots.contains_key(&id) {
+                continue;
+            }
+            // Slot 0 is no pose; bodies beyond the last slot keep it.
+            if let Some(slot) = (1..=ornaments::SLOTS).find(|&s| !used[s]) {
+                used[slot] = true;
+                #[allow(clippy::cast_possible_truncation)] // At most 255.
+                self.ornament_slots.insert(id, slot as u8);
+                changed.insert(id);
+            }
+        }
+        let update = |slot: usize, pose| {
+            write_rect(
+                gpu,
+                &self.ornaments,
+                desktank_sim::Rect {
+                    x0: slot,
+                    y0: 0,
+                    x1: slot + 1,
+                    y1: 1,
+                },
+                &ornaments::info_bytes(&[pose]),
+                ornaments::INFO_TEXEL_BYTES,
+            );
+        };
+        for (&id, &pose) in &next {
+            // A new slot needs the pose even when the body's pose is unchanged
+            // (a body that had no slot while every slot was taken).
+            if let Some(&slot) = self.ornament_slots.get(&id)
+                && (changed.contains(&id) || self.ornament_poses.get(&id) != Some(&pose))
+            {
+                update(usize::from(slot), pose);
+            }
+        }
+        for slot in cleared {
+            if !used[usize::from(slot)] {
+                update(usize::from(slot), [0.0; 4]);
+            }
+        }
+        self.ornament_poses = next;
+        if !changed.is_empty() {
+            // Cells packed with an old slot (or none) show the wrong pose.
+            let width = world.width();
+            let mut area: Option<desktank_sim::Rect> = None;
+            for (i, c) in world.cells().iter().enumerate() {
+                if self.ornament_materials[usize::from(c.material.0)] && changed.contains(&c.state)
+                {
+                    let (x, y) = (i % width, i / width);
+                    let cell = desktank_sim::Rect {
+                        x0: x,
+                        y0: y,
+                        x1: x + 1,
+                        y1: y + 1,
+                    };
+                    area = Some(area.map_or(cell, |a| a.union(cell)));
+                }
+            }
+            if let Some(area) = area {
+                dirty.add(area);
             }
         }
     }
@@ -543,6 +701,8 @@ impl Renderer {
         plant_ghost: Option<&desktank_sim::PlantGhost>,
         ornament_ghost: Option<desktank_sim::ornament::OrnamentGhost>,
     ) {
+        self.ornament_ghost = ornament_ghost;
+        self.create_ornament_ghost_pipeline(gpu);
         self.sprite_count = self.atlas.instances_with(
             world,
             ghost,
@@ -1115,7 +1275,7 @@ impl Renderer {
     }
 
     /// The textures every bind group binds, in binding order from 1.
-    fn bound_textures(&self) -> [&wgpu::Texture; 12] {
+    fn bound_textures(&self) -> [&wgpu::Texture; 14] {
         [
             &self.cells,
             &self.palette,
@@ -1129,6 +1289,8 @@ impl Renderer {
             &self.algae.coat,
             &self.algae.glass,
             &self.algae.look_atlas,
+            &self.ornaments,
+            &self.ornament_art,
         ]
     }
 
@@ -1272,7 +1434,17 @@ impl Renderer {
                 .iter()
                 .filter(|_| scale >= 2 && !self.epiphyte_areas.is_empty());
             let carpets = pipelines.carpet_sprites.iter().filter(|_| self.has_carpets);
-            for p in pipelines.sprites.iter().chain(carpets).chain(epiphytes) {
+            let ornament_ghost = pipelines
+                .ornament_ghost
+                .iter()
+                .filter(|_| self.ornament_ghost.is_some());
+            for p in pipelines
+                .sprites
+                .iter()
+                .chain(carpets)
+                .chain(epiphytes)
+                .chain(ornament_ghost)
+            {
                 pass.set_pipeline(p);
                 pass.draw(0..6, 0..self.sprite_count);
             }
@@ -1542,6 +1714,55 @@ fn create_grid_texture(
     })
 }
 
+fn create_ornament_art(
+    gpu: &Gpu,
+    world: &World,
+) -> (wgpu::Texture, wgpu::Texture, [bool; palette::SIDE]) {
+    let d = &gpu.device;
+    let baked = ornaments::bake(world, d.limits().max_texture_dimension_2d as usize);
+    let art_height = baked.art.len() / ornaments::WIDTH;
+    let write = |texture, height, bytes: &[u8], texel_bytes| {
+        write_rect(
+            gpu,
+            texture,
+            desktank_sim::Rect {
+                x0: 0,
+                y0: 0,
+                x1: ornaments::WIDTH,
+                y1: height,
+            },
+            bytes,
+            texel_bytes,
+        );
+    };
+    let info = create_grid_texture(
+        d,
+        "ornament poses and index",
+        (side(ornaments::WIDTH), side(ornaments::INFO_ROWS)),
+        wgpu::TextureFormat::Rgba32Float,
+    );
+    write(
+        &info,
+        ornaments::INFO_ROWS,
+        &ornaments::info_bytes(&baked.info),
+        ornaments::INFO_TEXEL_BYTES,
+    );
+    let art = create_grid_texture(
+        d,
+        "ornament art",
+        (side(ornaments::WIDTH), side(art_height)),
+        wgpu::TextureFormat::Rgba8Unorm,
+    );
+    write(
+        &art,
+        art_height,
+        &ornaments::art_bytes(&baked.art),
+        ornaments::ART_TEXEL_BYTES,
+    );
+    let materials = std::array::from_fn(|id| ornaments::has_image(&baked.info, id));
+    (info, art, materials)
+}
+
 /// The palette texture for `world`'s materials, sRGB-encoded.
 fn create_palette(gpu: &Gpu, world: &World) -> wgpu::Texture {
     let d = &gpu.device;
@@ -1700,7 +1921,7 @@ fn create_fields(d: &wgpu::Device, world: &World) -> (wgpu::Texture, wgpu::Textu
     (texture, flow, size)
 }
 
-/// The shared view and twelve textures.
+/// The shared view and fourteen textures.
 fn create_bind_layout(d: &wgpu::Device) -> wgpu::BindGroupLayout {
     let texture_entry = |binding, filterable| wgpu::BindGroupLayoutEntry {
         binding,
@@ -1738,16 +1959,18 @@ fn create_bind_layout(d: &wgpu::Device) -> wgpu::BindGroupLayout {
             texture_entry(10, false),
             texture_entry(11, false),
             texture_entry(12, false),
+            texture_entry(13, false),
+            texture_entry(14, false),
         ],
     })
 }
 
-/// The bind group: `view` at binding 0, then `textures` at 1–12.
+/// The bind group: `view` at binding 0, then `textures` at 1–14.
 fn create_bind_group(
     d: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     view: &wgpu::Buffer,
-    textures: [&wgpu::Texture; 12],
+    textures: [&wgpu::Texture; 14],
 ) -> wgpu::BindGroup {
     let views = textures.map(|t| t.create_view(&wgpu::TextureViewDescriptor::default()));
     let mut entries = vec![wgpu::BindGroupEntry {
@@ -1841,6 +2064,9 @@ struct Pipelines {
     /// a carpet.
     carpets: Option<wgpu::RenderPipeline>,
     carpet_sprites: Option<wgpu::RenderPipeline>,
+    /// The split grid's ornament placement ghost with its art
+    /// (`fs_sprite_ornament_ghost`), made when a ghost is first set.
+    ornament_ghost: Option<wgpu::RenderPipeline>,
 }
 
 /// `fs_ground_film` blends the algae's colour and keeps the ground's alpha.
@@ -2016,6 +2242,7 @@ fn create_pipelines(
         epiphyte_sprites: None,
         carpets: None,
         carpet_sprites: None,
+        ornament_ghost: None,
     };
     let lens_frame = pipeline(
         "lens frame",
