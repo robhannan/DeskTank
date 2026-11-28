@@ -416,6 +416,8 @@ fn artificial(world: &mut World, plan: Plan) -> Result<(), WorldError> {
 
     // Devices go in first so the rocks can keep clear of where they landed.
     let mut keep_clear: Vec<(usize, usize)> = Vec::new();
+    // Devices keep their default depth, against the back glass.
+    world.set_build_band(None);
     if include_devices {
         let mid = i64::try_from(surface + water_rows / 2).unwrap_or(0);
         let w_i = i64::try_from(w).unwrap_or(0);

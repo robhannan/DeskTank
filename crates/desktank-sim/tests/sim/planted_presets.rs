@@ -433,7 +433,16 @@ fn layered_planted_tanks_put_stems_behind_hardscape_behind_carpets() {
                 let (stem, carpet) = (bands_of(&stems), bands_of(&carpets));
                 // Stems stand at the back, in the tall streets (Dutch's
                 // trimmed ones step forward) and carpets in front.
-                if preset != TankPreset::Dutch {
+                if preset == TankPreset::Dutch {
+                    // Tall streets at 5–7, trimmed ones at 3–4, the
+                    // vallisneria backdrop at 6–7 and other rosettes at 2–5.
+                    assert!(stem.iter().all(|b| (3..=7).contains(b)), "{what}: {stem:?}");
+                    let vals = bands_of(&["vallisneria"]);
+                    assert!(vals.iter().all(|b| (6..=7).contains(b)), "{what}: {vals:?}");
+                    let all: Vec<u8> = w.plants().map(|p| p.band).collect();
+                    assert!(all.iter().all(|b| (2..=7).contains(b)), "{what}: {all:?}");
+                    assert!(!all.is_empty(), "{what}: a Dutch tank has plants");
+                } else {
                     assert!(stem.iter().all(|b| (5..=7).contains(b)), "{what}: {stem:?}");
                 }
                 assert!(carpet.iter().all(|b| *b <= 2), "{what}: {carpet:?}");
