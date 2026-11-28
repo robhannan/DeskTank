@@ -350,3 +350,140 @@ fn planted_tanks_keep_the_bed_under_water_at_extremes() {
         }
     }
 }
+
+fn layered(preset: TankPreset, size: (usize, usize), seed: u64) -> World {
+    let mut c = config(preset, size, seed);
+    c.layered = true;
+    c.build().unwrap()
+}
+
+#[test]
+fn layered_is_off_by_default_and_builds_the_same_layout() {
+    assert!(!NewTankConfig::default().layered);
+    for preset in PLANTED {
+        for size in SIZES {
+            for seed in 0..3 {
+                let plain = build(preset, size, seed);
+                let deep = layered(preset, size, seed);
+                let what = format!("{} {}x{} seed {seed}", preset.id(), size.0, size.1);
+                // Bands change no placement: same bodies, plants and cells.
+                assert_eq!(plain.plant_count(), deep.plant_count(), "{what}");
+                assert_eq!(plain.bodies().count(), deep.bodies().count(), "{what}");
+                assert_eq!(plain.devices().count(), deep.devices().count(), "{what}");
+                assert_eq!(plain.material_counts(), deep.material_counts(), "{what}");
+                assert_ne!(
+                    plain.state_hash(),
+                    deep.state_hash(),
+                    "{what}: bands hashed"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn layered_builds_are_deterministic_and_round_trip_a_save() {
+    for preset in PLANTED {
+        for size in [(128, 72), (320, 180)] {
+            for seed in [1, 5] {
+                let w = layered(preset, size, seed);
+                let what = format!("{} {}x{} seed {seed}", preset.id(), size.0, size.1);
+                assert_eq!(
+                    w.state_hash(),
+                    layered(preset, size, seed).state_hash(),
+                    "{what}"
+                );
+                assert_eq!(w.build_band(), None, "{what}");
+                let back =
+                    save::decode(&save::encode(&w), MaterialTable::builtin().unwrap()).unwrap();
+                assert_eq!(back.state_hash(), w.state_hash(), "{what}");
+                let bands = |w: &World| -> Vec<_> {
+                    w.plants().map(|p| (p.id, p.band)).collect::<Vec<_>>()
+                };
+                assert_eq!(bands(&back), bands(&w), "{what}");
+                let body_bands = |w: &World| -> Vec<_> { w.bodies().map(|b| b.bands).collect() };
+                assert_eq!(body_bands(&back), body_bands(&w), "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn layered_planted_tanks_put_stems_behind_hardscape_behind_carpets() {
+    let stems = ["rotala", "ludwigia", "bacopa", "hygrophila", "cabomba"];
+    let carpets = ["dwarf_hairgrass", "monte_carlo"];
+    for preset in PLANTED {
+        for size in SIZES {
+            for seed in 0..4 {
+                let w = layered(preset, size, seed);
+                let what = format!("{} {}x{} seed {seed}", preset.id(), size.0, size.1);
+                let bands_of = |names: &[&str]| -> Vec<u8> {
+                    w.plants()
+                        .filter(|p| names.contains(&species_name(&w, p).as_str()))
+                        .map(|p| p.band)
+                        .collect()
+                };
+                for b in w.bodies() {
+                    assert!(
+                        (2..=5).contains(&b.bands.0),
+                        "{what}: hardscape band {:?}",
+                        b.bands
+                    );
+                }
+                let (stem, carpet) = (bands_of(&stems), bands_of(&carpets));
+                // Stems stand at the back, in the tall streets (Dutch's
+                // trimmed ones step forward) and carpets in front.
+                if preset != TankPreset::Dutch {
+                    assert!(stem.iter().all(|b| (5..=7).contains(b)), "{what}: {stem:?}");
+                }
+                assert!(carpet.iter().all(|b| *b <= 2), "{what}: {carpet:?}");
+                if let (Some(&far), Some(&near)) = (stem.iter().max(), carpet.iter().min()) {
+                    assert!(far >= near, "{what}");
+                    assert!(stem.iter().min() >= carpet.iter().max(), "{what}");
+                }
+                // Devices keep their default depth, against the back glass.
+                let plain = build(preset, size, seed);
+                for (d, p) in w.devices().zip(plain.devices()) {
+                    assert_eq!(d.bands.1, desktank_sim::DEPTH_BANDS - 1, "{what}: device");
+                    assert_eq!(d.bands, p.bands, "{what}: device band as unlayered");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn layered_focal_hardscape_sits_nearer_than_its_companions() {
+    for seed in 0..6 {
+        let w = layered(TankPreset::Iwagumi, (320, 180), seed);
+        let mut stones: Vec<_> = w.bodies().collect();
+        // The main stone is the largest; every other stone is behind it.
+        stones.sort_by_key(|b| std::cmp::Reverse(b.cells));
+        let (main, rest) = stones.split_first().expect("a main stone");
+        for s in rest {
+            assert!(
+                s.bands.0 > main.bands.0,
+                "seed {seed}: {:?} vs {:?}",
+                s.bands,
+                main.bands
+            );
+        }
+    }
+}
+
+#[test]
+fn layered_epiphytes_share_their_hardscape_band() {
+    let w = layered(TankPreset::Nature, (320, 180), 2);
+    let wood = w.materials().id("driftwood").unwrap();
+    let body = w.bodies().find(|b| b.material == wood).expect("wood");
+    let ferns: Vec<_> = w
+        .plants()
+        .filter(|p| {
+            ["java_fern", "java_moss", "christmas_moss"].contains(&species_name(&w, p).as_str())
+        })
+        .collect();
+    assert_ne!(ferns.len(), 0, "epiphytes grow on the wood");
+    for p in ferns {
+        assert_eq!(p.band, body.bands.0);
+    }
+}

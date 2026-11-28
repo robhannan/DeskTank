@@ -1651,6 +1651,11 @@ fn the_tour_starts_and_ends_and_a_resize_keeps_it() {
 
 /// A New Tank with the given preset and devices, 128×72 cells.
 fn new_tank(preset: &str, include_devices: bool) -> Result<WebTank, String> {
+    new_tank_layered(preset, include_devices, false)
+}
+
+/// [`new_tank`], laid out in depth bands when `layered`.
+fn new_tank_layered(preset: &str, include_devices: bool, layered: bool) -> Result<WebTank, String> {
     WebTank::from_new_tank(
         128,
         72,
@@ -1658,6 +1663,7 @@ fn new_tank(preset: &str, include_devices: bool) -> Result<WebTank, String> {
         preset,
         0.8,
         include_devices,
+        layered,
         true,
         12,
         4.0,
@@ -1702,6 +1708,25 @@ fn planted_new_tanks_have_plants_and_optional_devices() {
             new_tank(preset, true).unwrap().state_hash(),
             "{preset}"
         );
+    }
+}
+
+#[test]
+fn layered_new_tanks_build_bands_only_when_asked() {
+    for preset in ["artificial", "nature", "iwagumi", "dutch"] {
+        let plain = new_tank_layered(preset, true, false).unwrap();
+        let deep = new_tank_layered(preset, true, true).unwrap();
+        assert_eq!(
+            plain.state_hash(),
+            new_tank(preset, true).unwrap().state_hash()
+        );
+        assert_ne!(plain.state_hash(), deep.state_hash(), "{preset}");
+        assert_eq!(
+            deep.state_hash(),
+            new_tank_layered(preset, true, true).unwrap().state_hash(),
+            "{preset}"
+        );
+        assert_eq!(deep.tank.world().build_band(), None, "{preset}");
     }
 }
 
@@ -1753,8 +1778,9 @@ fn new_tank_rejects_bad_input() {
             .err()
             .is_some_and(|e| e.contains("nope"))
     );
-    let build =
-        |w, h, level| WebTank::from_new_tank(w, h, 0, "empty", level, true, false, 10, 1.0, 1, 1);
+    let build = |w, h, level| {
+        WebTank::from_new_tank(w, h, 0, "empty", level, true, false, false, 10, 1.0, 1, 1)
+    };
     assert!(build(0, 10, 0.9).is_err());
     assert!(build(10, MAX_GRID_SIDE + 1, 0.9).is_err());
     assert!(build(10, 10, 1.5).is_err());
@@ -1764,8 +1790,10 @@ fn new_tank_rejects_bad_input() {
 
 #[test]
 fn new_tank_clamps_cap_and_time_ratio_and_saves_them() {
-    let t = WebTank::from_new_tank(128, 72, 1, "empty", 0.9, true, false, 60_000, 1e9, 512, 288)
-        .unwrap();
+    let t = WebTank::from_new_tank(
+        128, 72, 1, "empty", 0.9, true, false, false, 60_000, 1e9, 512, 288,
+    )
+    .unwrap();
     assert_eq!(t.creature_cap(), t.max_creature_cap());
     assert!((t.time_ratio() - desktank_sim::MAX_TIME_RATIO).abs() < f32::EPSILON);
     let back = WebTank::from_save(&t.export_save(), 512, 288).unwrap();

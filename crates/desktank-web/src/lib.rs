@@ -242,6 +242,8 @@ impl WebTank {
     /// settings (`population_cap`, `time_ratio` clamp like
     /// [`WebTank::set_creature_cap`] and [`WebTank::set_time_ratio`]).
     /// `include_devices` places the preset's starter devices, if it has any.
+    /// `layered` lays the preset out in depth bands, for advanced building
+    /// ([`NewTankConfig::layered`]).
     ///
     /// # Errors
     ///
@@ -256,6 +258,7 @@ impl WebTank {
         preset: &str,
         water_level: f32,
         include_devices: bool,
+        layered: bool,
         easy_mode: bool,
         population_cap: u16,
         time_ratio: f32,
@@ -274,6 +277,7 @@ impl WebTank {
             },
             preset,
             include_devices,
+            layered,
             easy_mode,
             population_cap,
             time_ratio,

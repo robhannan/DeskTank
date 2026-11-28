@@ -622,7 +622,7 @@ async function showPreview(d: NewTankDraft) {
   showDimensions(cols, rows);
   let next: WebTank;
   try {
-    next = WebTank.fromNewTank(cols, rows, d.seed, d.preset, d.waterLevel / 100, d.devices, d.easyMode, d.cap, d.timeRatio, w, h);
+    next = WebTank.fromNewTank(cols, rows, d.seed, d.preset, d.waterLevel / 100, d.devices, settings.building, d.easyMode, d.cap, d.timeRatio, w, h);
   } catch (err) {
     notice(`Couldn't preview the new tank: ${err}`);
     return;
@@ -637,7 +637,7 @@ async function showPreview(d: NewTankDraft) {
 // The draft fields that shape the generated tank; the rest are settings the
 // preview takes without being rebuilt.
 function layoutKey(d: NewTankDraft) {
-  return JSON.stringify([d.scale, d.preset, d.seed, d.waterLevel, d.devices]);
+  return JSON.stringify([d.scale, d.preset, d.seed, d.waterLevel, d.devices, settings.building]);
 }
 
 // A control changed: rebuild the preview from the controls, or only apply

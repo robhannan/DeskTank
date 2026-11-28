@@ -3,8 +3,8 @@
 
 use desktank_sim::species::CELLS_PER_CM;
 use desktank_sim::{
-    DEFAULT_CREATURE_CAP, DeviceKind, MAX_CREATURE_CAP, MAX_TIME_RATIO, NewTankConfig, TankPreset,
-    World, WorldConfig, dimensions_cm, save,
+    DEFAULT_CREATURE_CAP, DEPTH_BANDS, DeviceKind, MAX_CREATURE_CAP, MAX_TIME_RATIO, NewTankConfig,
+    TankPreset, World, WorldConfig, dimensions_cm, save,
 };
 
 fn config(preset: TankPreset, width: usize, height: usize, seed: u64) -> NewTankConfig {
@@ -366,5 +366,38 @@ fn artificial_ornament_survives_a_save_and_holds_still() {
             w.tick();
         }
         assert_eq!(ornament_bodies(&w), before, "seed {seed}: ornament moved");
+    }
+}
+
+#[test]
+fn layered_artificial_sets_hardscape_midground_and_devices_at_the_back() {
+    for (width, height) in [(160, 90), (320, 180), (640, 360)] {
+        for seed in [0, 3, 9] {
+            let plain = config(TankPreset::Artificial, width, height, seed);
+            let mut c = plain;
+            c.layered = true;
+            let (a, b) = (plain.build().unwrap(), c.build().unwrap());
+            let what = format!("{width}x{height} seed {seed}");
+            // Bands change nothing about where things go.
+            assert_eq!(a.bodies().count(), b.bodies().count(), "{what}");
+            assert_eq!(a.material_counts(), b.material_counts(), "{what}");
+            assert_eq!(b.state_hash(), c.build().unwrap().state_hash(), "{what}");
+            assert_eq!(b.build_band(), None, "{what}");
+            assert_ne!(a.state_hash(), b.state_hash(), "{what}");
+            for body in b.bodies() {
+                assert!((2..=5).contains(&body.bands.0), "{what}: {:?}", body.bands);
+            }
+            // Devices keep their default depth, against the back glass.
+            for (d, p) in b.devices().zip(a.devices()) {
+                assert_eq!(d.bands.1, DEPTH_BANDS - 1, "{what}");
+                assert_eq!(d.bands, p.bands, "{what}");
+            }
+            let back = save::decode(
+                &save::encode(&b),
+                desktank_sim::MaterialTable::builtin().unwrap(),
+            )
+            .unwrap();
+            assert_eq!(back.state_hash(), b.state_hash(), "{what}");
+        }
     }
 }
