@@ -21,7 +21,11 @@
 //! palette steps through the sub-categories, on into the next category. A device
 //! (bubbler, filter outlet) is placed once per click. `F` cycles a debug
 //! tint of the nutrient, CO₂ and light fields; `U` toggles the centimetre
-//! ruler overlay (`--ruler` starts with it on); `W` changes the water and
+//! ruler overlay (`--ruler` starts with it on); with `[building] advanced =
+//! true` (advanced building) things are built in one of the eight depth layers
+//! and the layers in front of it are ghosted or hidden: `Page Up` and `Page
+//! Down` move the layer nearer and further, `V` switches ghosted and hidden,
+//! and the title bar shows the layer; `W` changes the water and
 //! `Q` shows the water quality in the title bar. `--time HH:MM` lights the
 //! tank for that time of day (default noon). `--daylight-schedule location`
 //! with `--latitude` and `--longitude` (or the `[daylight]` config) sets
@@ -82,8 +86,8 @@ use desktank_platform::{
     process_stats,
 };
 use desktank_render::{
-    BrushPreview, Card, Gpu, GpuOptions, Inspected, Magnifier, Palette, PaletteHit, PaletteMorphs,
-    Tank, TankConfig, TankSurface, wgpu,
+    BrushPreview, Building, Card, FrontBands, Gpu, GpuOptions, Inspected, Magnifier, Palette,
+    PaletteHit, PaletteMorphs, Tank, TankConfig, TankSurface, wgpu,
 };
 use desktank_sim::cheats::{self, CheatKey, Konami};
 use desktank_sim::tools::{
@@ -100,7 +104,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
 use crate::InteractState;
-use crate::config::{self, CliOverrides, Config, Daylight, Life};
+use crate::config::{self, CliOverrides, Config, Daylight, FrontLayers, Life};
 use crate::ipc::{self, Reply, Request};
 use crate::persist::Persistence;
 use desktank_sim::scene;
@@ -365,6 +369,10 @@ struct Running {
     /// The device inspect last showed, which `R` rinses
     /// and `I` toggles the intake guard on.
     inspected_device: Option<DeviceId>,
+    /// Advanced building (`[building]`; Page Up and Page Down move the
+    /// layer, V ghosts or hides the layers in front): the layer built in
+    /// and what is in front of it, or `None` while off.
+    building: Option<Building>,
 }
 
 /// The cheat's one-line text field in the title bar.
@@ -449,6 +457,7 @@ impl Running {
             naming: None,
             inspected: None,
             inspected_device: None,
+            building: None,
         };
         // Every window can name creatures, in the inspect card.
         s.tank.set_inspect_naming(true);
@@ -456,6 +465,56 @@ impl Running {
         (s.open, s.open_sub) = s.selection().map_or((0, 0), |(t, sub, _)| (t, sub));
         s.sync_overlay();
         Ok(s)
+    }
+
+    /// The window's title when nothing else is shown there: with advanced
+    /// building on, the layer built in (1 is the front glass) and what the
+    /// layers in front of it look like.
+    fn base_title(&self) -> String {
+        self.building.map_or_else(
+            || "DeskTank".to_owned(),
+            |b| {
+                let front = match b.front {
+                    FrontBands::Ghost => "ghosted",
+                    FrontBands::Hide => "hidden",
+                };
+                format!(
+                    "DeskTank — layer {} of {} · front {front}",
+                    u16::from(b.band) + 1,
+                    desktank_sim::DEPTH_BANDS
+                )
+            },
+        )
+    }
+
+    /// Turns advanced building on (`Some`) or off: things are built in the
+    /// band and the bands in front of it are ghosted or hidden.
+    fn set_building(&mut self, building: Option<Building>) {
+        self.building = building;
+        self.tools.set_active_band(building.map(|b| b.band));
+        self.tank.set_building(building);
+        self.window.set_title(&self.base_title());
+    }
+
+    /// Moves the layer built in `steps` bands towards the back (negative:
+    /// the front glass), stopping at the glass.
+    fn step_building_band(&mut self, steps: i8) {
+        let Some(b) = self.building else { return };
+        let band = b
+            .band
+            .saturating_add_signed(steps)
+            .min(desktank_sim::DEPTH_BANDS - 1);
+        self.set_building(Some(Building { band, ..b }));
+    }
+
+    /// Switches the layers in front between ghosted and hidden.
+    fn toggle_building_front(&mut self) {
+        let Some(b) = self.building else { return };
+        let front = match b.front {
+            FrontBands::Ghost => FrontBands::Hide,
+            FrontBands::Hide => FrontBands::Ghost,
+        };
+        self.set_building(Some(Building { front, ..b }));
     }
 
     fn surface_visible(&self) -> bool {
@@ -746,10 +805,9 @@ impl Running {
             }
             Inspection::Cell { .. } | Inspection::Plant { .. } => None,
         };
-        self.window.set_title(&hint.map_or_else(
-            || "DeskTank".to_owned(),
-            |hint| format!("DeskTank — {hint}"),
-        ));
+        self.window.set_title(
+            &hint.map_or_else(|| self.base_title(), |hint| format!("DeskTank — {hint}")),
+        );
     }
 
     /// Shows the open cheat field in the title bar, after `note` (the last
@@ -918,7 +976,7 @@ impl Running {
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => {
                 self.field = None;
-                self.window.set_title("DeskTank");
+                self.window.set_title(&self.base_title());
             }
             Key::Named(NamedKey::Enter) => {
                 // Kept on failure, to fix a typo.
@@ -1094,7 +1152,7 @@ impl Running {
             if self.shown.is_none_or(|(_, _, s, _)| s != selected) {
                 // A new tool clears the last inspection from the title and
                 // the drawn card, so it can't catch the new tool's clicks.
-                self.window.set_title("DeskTank");
+                self.window.set_title(&self.base_title());
                 self.forget_inspected();
                 self.tank.set_inspected(None);
             }
@@ -1186,6 +1244,17 @@ fn apply_daylight(tank: &mut Tank, daylight: Daylight) {
     tank.set_daylight_schedule(
         daylight.schedule_at(local_date_time(), daylight.manual_coordinates()),
     );
+}
+
+/// Advanced building from the `[building]` table: `None` unless `advanced`.
+fn building_of(table: config::Building) -> Option<Building> {
+    table.advanced.then(|| Building {
+        band: table.layer.clamp(1, config::LAYERS) - 1,
+        front: match table.front {
+            FrontLayers::Ghost => FrontBands::Ghost,
+            FrontLayers::Hide => FrontBands::Hide,
+        },
+    })
 }
 
 fn apply_life(world: &mut World, life: Life, previous: Life) {
@@ -1302,6 +1371,7 @@ impl ApplicationHandler<Wake> for App {
                 apply_daylight(&mut s.tank, self.settings.daylight);
                 s.tank.set_oled(self.settings.display.oled);
                 s.tank.set_ruler(self.ruler);
+                s.set_building(building_of(self.settings.building));
                 s.tank.set_sway(self.settings.plants.sway);
                 s.tank
                     .set_allow_sway_on_battery(self.settings.plants.sway_on_battery);
@@ -1366,6 +1436,9 @@ impl ApplicationHandler<Wake> for App {
                 }
                 if settings.daylight != self.settings.daylight {
                     apply_daylight(&mut s.tank, settings.daylight);
+                }
+                if settings.building != self.settings.building {
+                    s.set_building(building_of(settings.building));
                 }
             }
             self.settings = settings;
@@ -1516,6 +1589,23 @@ impl ApplicationHandler<Wake> for App {
                             format!("DeskTank — devices go on the {side} glass")
                         };
                         s.window.set_title(&title);
+                    }
+                    // Advanced building: Page Up builds one layer nearer the
+                    // front glass, Page Down one further back, and V ghosts
+                    // or hides the layers in front.
+                    Key::Named(NamedKey::PageUp) if s.building.is_some() => {
+                        s.step_building_band(-1);
+                    }
+                    Key::Named(NamedKey::PageDown) if s.building.is_some() => {
+                        s.step_building_band(1);
+                    }
+                    Key::Character(c)
+                        if c.eq_ignore_ascii_case("v")
+                            && !event.repeat
+                            && !s.command()
+                            && s.building.is_some() =>
+                    {
+                        s.toggle_building_front();
                     }
                     Key::Character(c) if c.eq_ignore_ascii_case("w") => {
                         let siphoned = s.tank.world_mut().water_change();
@@ -1848,6 +1938,26 @@ mod tests {
         assert_eq!(size_key(Tool::Pour, "]", super_key), None);
         assert_eq!(size_key(Tool::Magnify, "=", ctrl), None);
         assert_eq!(size_key(Tool::Magnify, "]", super_key), None);
+    }
+
+    #[test]
+    fn building_table_turns_into_an_active_band_only_when_advanced() {
+        use crate::config::Building as Table;
+
+        assert_eq!(building_of(Table::default()), None);
+        let on = |layer, front| {
+            building_of(Table {
+                advanced: true,
+                layer,
+                front,
+            })
+        };
+        // Layers are shown 1-based (1 is the front glass); bands are 0-based.
+        let ghost = on(4, FrontLayers::Ghost).unwrap();
+        assert_eq!((ghost.band, ghost.front), (3, FrontBands::Ghost));
+        let back = on(8, FrontLayers::Hide).unwrap();
+        assert_eq!((back.band, back.front), (7, FrontBands::Hide));
+        assert_eq!(on(1, FrontLayers::Ghost).map(|b| b.band), Some(0));
     }
 
     #[test]

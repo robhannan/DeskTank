@@ -28,6 +28,7 @@ pub struct Config {
     pub overlay: Overlay,
     pub daylight: Daylight,
     pub display: Display,
+    pub building: Building,
 }
 
 impl Default for Config {
@@ -40,6 +41,7 @@ impl Default for Config {
             overlay: Overlay::default(),
             daylight: Daylight::default(),
             display: Display::default(),
+            building: Building::default(),
         }
     }
 }
@@ -83,6 +85,46 @@ pub struct Display {
     /// OLED mode: the opaque tank's water, air and letterbox are true black
     /// (sRGB 0,0,0). The click-through overlay ignores it.
     pub oled: bool,
+}
+
+/// What advanced building does to the layers in front of the one built in.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum FrontLayers {
+    /// Drawn see-through, so their outlines stay readable.
+    #[default]
+    Ghost,
+    /// Not drawn.
+    Hide,
+}
+
+/// The deepest layer number (the back glass): there are eight depth bands.
+pub const LAYERS: u8 = desktank_sim::DEPTH_BANDS;
+
+/// The `[building]` table: advanced building in the interactive window,
+/// where things are built in one depth layer and the layers in front of it
+/// are ghosted or hidden. The wallpaper, screensaver, lock screen and
+/// overlay never ghost. The keys (Page Up, Page Down, V) change the layer
+/// and the front mode for the session; these are what the window starts with.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Building {
+    /// Advanced building starts on.
+    pub advanced: bool,
+    /// The layer built in, 1 (the front glass) to 8 (the back).
+    pub layer: u8,
+    /// What the layers in front of it look like.
+    pub front: FrontLayers,
+}
+
+impl Default for Building {
+    fn default() -> Self {
+        Self {
+            advanced: false,
+            layer: LAYERS / 2,
+            front: FrontLayers::Ghost,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
@@ -242,6 +284,9 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
     if !(config.overlay.tint.is_finite() && (0.0..=1.0).contains(&config.overlay.tint)) {
         return Err(ConfigError::Value("overlay.tint must be in 0.0..=1.0"));
     }
+    if !(1..=LAYERS).contains(&config.building.layer) {
+        return Err(ConfigError::Value("building.layer must be in 1..=8"));
+    }
     let daylight = config.daylight;
     if daylight.latitude.is_some() != daylight.longitude.is_some() {
         return Err(ConfigError::Value(
@@ -344,6 +389,15 @@ mod tests {
         assert_eq!(defaults.display, Display { oled: false });
         assert_eq!(parse("[display]").unwrap().display, Display::default());
         assert_eq!(
+            defaults.building,
+            Building {
+                advanced: false,
+                layer: 4,
+                front: FrontLayers::Ghost
+            }
+        );
+        assert_eq!(parse("[building]").unwrap().building, Building::default());
+        assert_eq!(
             parse("[power]\nac_fps = 60").unwrap().power.battery_fps,
             defaults.power.battery_fps
         );
@@ -435,6 +489,11 @@ mod tests {
             "[overlay]\nextra = 1",
             "[daylight]\nextra = 1",
             "[display]\nextra = 1",
+            "[building]\nextra = 1",
+            "[building]\nadvanced = \"yes\"",
+            "[building]\nfront = \"Hide\"",
+            "[building]\nfront = \"behind\"",
+            "[building]\nlayer = \"back\"",
             "[display]\noled = \"yes\"",
             "[daylight]\nschedule = \"sunny\"",
             "[daylight]\nschedule = \"Location\"",
@@ -458,9 +517,34 @@ mod tests {
             "[power]\nmin_battery_percent = 101",
             "[life]\npopulation_cap = 0",
             "[life]\npopulation_cap = 129",
+            "[building]\nlayer = 0",
+            "[building]\nlayer = 9",
         ] {
             assert!(matches!(parse(text), Err(ConfigError::Value(_))), "{text}");
         }
+    }
+
+    #[test]
+    fn building_table_sets_advanced_building() {
+        let config = parse("[building]\nadvanced = true\nlayer = 8\nfront = 'hide'").unwrap();
+        assert_eq!(
+            config.building,
+            Building {
+                advanced: true,
+                layer: 8,
+                front: FrontLayers::Hide
+            }
+        );
+        // Each key defaults on its own.
+        let config = parse("[building]\nlayer = 1").unwrap();
+        assert_eq!(
+            config.building,
+            Building {
+                layer: 1,
+                ..Building::default()
+            }
+        );
+        assert!(!config.building.advanced);
     }
 
     #[test]
