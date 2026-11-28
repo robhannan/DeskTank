@@ -2219,7 +2219,9 @@ impl World {
                 let m = self.cells[i].material;
                 if !self.creatures.swim[usize::from(m.0)] {
                     if self.plants.part(m).is_none()
-                        && self.device_cell_bands(i).is_none()
+                        && self
+                            .device_cell_bands(i)
+                            .is_none_or(|bands| bands == (0, DEPTH_BANDS - 1))
                         && self
                             .rigid_bands(i)
                             .is_none_or(|bands| bands == (0, DEPTH_BANDS - 1))

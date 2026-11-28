@@ -393,3 +393,18 @@ fn a_device_blocks_creatures_only_in_its_bands() {
         );
     }
 }
+
+#[test]
+fn a_rock_built_in_a_band_hashes_differently_from_one_built_without() {
+    let build = |band: Option<u8>| {
+        let mut w = tank(11);
+        let mut tools = Tools::new(id(&w, "rock"));
+        tools.set_active_band(band);
+        pour_rock(&mut w, &mut tools, 60, 40);
+        w
+    };
+    let plain = build(None);
+    let chosen = build(Some(0));
+    assert_ne!(plain.state_hash(), chosen.state_hash());
+    assert_eq!(reload(&chosen).state_hash(), chosen.state_hash());
+}

@@ -533,6 +533,7 @@ impl World {
         self.hash_plants(&mut h);
         self.hash_masks(&mut h);
         self.hash_devices(&mut h);
+        self.hash_body_fronts(&mut h);
         // Only a tank off real time hashes its ratio, so others hash as
         // before version 19.
         if self.time_ratio.to_bits() != DEFAULT_TIME_RATIO.to_bits() || self.life_accum != 0 {

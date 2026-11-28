@@ -38,6 +38,7 @@ use shape::{Shape, TURN, to_i64};
 
 use super::persist::{rect_from_v1, rect_v1};
 use super::{DEPTH_BANDS, World, default_band};
+use crate::hash::Fnv64;
 use crate::save::{SaveError, v1, v10};
 
 /// Ticks a body stays still after cells were last poured into it, so a
@@ -171,6 +172,18 @@ fn body_bands(seed: u64, id: u16, short_side: usize, chosen: Option<u8>) -> (u8,
 }
 
 impl World {
+    /// Hashes the bodies built in a chosen band (#188); a tank with none
+    /// hashes as before version 21.
+    pub(super) fn hash_body_fronts(&self, h: &mut Fnv64) {
+        for (id, b) in &self.bodies {
+            if let Some(front) = b.chosen_front {
+                h.write(b"f");
+                h.write(&id.to_le_bytes());
+                h.write(&[front]);
+            }
+        }
+    }
+
     /// Inclusive front and back bands of the rigid cell at index `i`.
     /// Rigid cells without a body (if ids run out) span the whole tank.
     #[must_use]
