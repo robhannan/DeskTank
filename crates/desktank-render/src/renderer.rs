@@ -213,6 +213,9 @@ pub struct Renderer {
     variety_stones: [bool; palette::SIDE],
     /// Whether any cell holds one, as of the last upload that changed cells.
     stone_varieties_visible: bool,
+    /// Advanced building as of the last frame (the split grid draws
+    /// `fs_building_ground` while it is on).
+    building: Option<Building>,
     /// The rectangle of cells covering every plant (none: no plants), so the
     /// split grid's plant passes only draw where a plant is.
     plant_area: Option<desktank_sim::Rect>,
@@ -353,6 +356,7 @@ impl Renderer {
             plant_parts,
             variety_stones: palette::variety_stones(world.materials()),
             stone_varieties_visible: false,
+            building: None,
             plant_area: None,
             wide_blades: false,
             view: Vec::new(),
@@ -461,6 +465,26 @@ impl Renderer {
             } else {
                 self.pipelines.carpets = pipeline;
             }
+        }
+    }
+
+    /// Makes the split grid's advanced building pass (`fs_building_ground`)
+    /// the first time building is on.
+    fn create_building_ground_pipeline(&mut self, gpu: &Gpu) {
+        if gpu.split_grid && self.building.is_some() && self.pipelines.building_ground.is_none() {
+            self.pipelines.building_ground = Some(create_tank_pipeline(
+                &gpu.device,
+                &self.pipeline_layout,
+                &self.shader,
+                self.format,
+                "tank fs_building_ground",
+                "fs_building_ground",
+                Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                &[(
+                    "FRONT_IN_LAYERS",
+                    f64::from(front_in_layers(self.format, gpu.split_grid)),
+                )],
+            ));
         }
     }
 
@@ -1079,6 +1103,8 @@ impl Renderer {
             ),
             ..layout
         };
+        self.building = overlay.building;
+        self.create_building_ground_pipeline(gpu);
         // With a camera the tank draws without the overlay, which draws in
         // screen space afterwards (the field tint belongs to the tank).
         let tank_overlay = if camera.is_some() {
@@ -1439,6 +1465,12 @@ impl Renderer {
                     && scale >= 2
                 {
                     pass.set_pipeline(stone);
+                    pass.draw(0..3, 0..1);
+                }
+                if let Some(building) = &pipelines.building_ground
+                    && self.building.is_some()
+                {
+                    pass.set_pipeline(building);
                     pass.draw(0..3, 0..1);
                 }
                 if let Some(film) = &pipelines.ground_film
@@ -2101,6 +2133,11 @@ struct Pipelines {
     /// The split grid's algae over the ground (`fs_ground_film`), drawn after `fs_ground`
     /// only while a coat or a rear or side film shows.
     ground_film: Option<wgpu::RenderPipeline>,
+    /// The split grid's advanced building over the ground
+    /// (`fs_building_ground`: the water showing through the rigid bodies in
+    /// front of the active band), drawn after `fs_ground` and the stone
+    /// varieties while building is on; made the first time it is.
+    building_ground: Option<wgpu::RenderPipeline>,
     sprites: Vec<wgpu::RenderPipeline>,
     /// The split grid's epiphyte blades (`fs_epiphytes`), drawn over the
     /// plant passes, and their occlusion of sprites; each is created on
@@ -2278,6 +2315,7 @@ fn create_pipelines(
                 &constants,
             )
         }),
+        building_ground: None,
         sprites: sprite_entries
             .iter()
             .map(|entry| {
