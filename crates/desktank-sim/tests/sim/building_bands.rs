@@ -328,6 +328,14 @@ fn a_device_lies_against_the_back_glass_unless_built_in_a_band() {
         (DEPTH_BANDS - 1, DEPTH_BANDS - 1)
     );
 
+    // A HOB filter hangs on the back glass whatever band is chosen.
+    let back_glass = w.device_bands_for(DeviceKind::HobFilter, None);
+    assert_eq!(back_glass.1, DEPTH_BANDS - 1);
+    assert_eq!(
+        w.device_bands_for(DeviceKind::HobFilter, Some(0)),
+        back_glass
+    );
+
     // The tools' ghost shows the bands the click would build in.
     let mut tools = Tools::new(id(&w, "rock"));
     tools.select(PaletteItem::Tool(Tool::Place(Placeable::SpongeFilter)));

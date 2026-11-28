@@ -173,12 +173,16 @@ impl World {
     /// The depth bands a `kind` built in `band` occupies, as its art's
     /// short side gives (one band per four cells, at least one, like a
     /// rigid body): from `band` back, or with no band chosen, ending at the
-    /// back glass ([`DEPTH_BANDS`] − 1). The renderer shows a ghost in these.
+    /// back glass ([`DEPTH_BANDS`] − 1). A rim-mounted device (the HOB
+    /// filter) hangs on the back glass, so it ignores `band`. The renderer
+    /// shows a ghost in these.
     #[must_use]
     pub fn device_bands_for(&self, kind: DeviceKind, band: Option<u8>) -> (u8, u8) {
-        let (w, h) = self.devices.kinds.get(kind).size;
+        let art = self.devices.kinds.get(kind);
+        let (w, h) = art.size;
         let width = super::bodies::band_width(w.min(h));
         let back = DEPTH_BANDS - 1;
+        let band = band.filter(|_| art.mount != Mount::Rim);
         match band {
             Some(b) => {
                 let front = b.min(back);
@@ -1068,14 +1072,22 @@ impl World {
     /// save doesn't list keeps the default.
     pub(super) fn load_device_bands(&mut self, saved: &[(u16, [u8; 2])]) -> Result<(), SaveError> {
         for &(id, [front, back]) in saved {
-            let Some(d) = self.devices.table.get_mut(&id) else {
+            let Some(kind) = self.devices.table.get(&id).map(|d| d.kind) else {
                 return Err(SaveError::Invalid(format!("bands for missing device {id}")));
             };
-            if front > back || back >= DEPTH_BANDS {
+            // A rim-mounted device only ever hangs on the back glass.
+            let rim = self.devices.kinds.get(kind).mount == Mount::Rim;
+            if front > back
+                || back >= DEPTH_BANDS
+                || (rim && (front, back) != self.device_bands_for(kind, None))
+            {
                 return Err(SaveError::Invalid(format!(
                     "device {id}: bands {front}..={back}"
                 )));
             }
+            let Some(d) = self.devices.table.get_mut(&id) else {
+                continue;
+            };
             d.bands = (front, back);
         }
         Ok(())
