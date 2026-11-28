@@ -502,7 +502,7 @@ impl World {
     /// seedlings derive a band from the seed and their id; devices lie against
     /// the back glass). Each built thing keeps its band through settling,
     /// splitting and save and load. Placement tools set it per stroke
-    /// ([`crate::Tools::set_active_band`]); presets and scripts call this
+    /// ([`crate::tools::Tools::set_active_band`]); presets and scripts call this
     /// directly and clear it when done. Transient: not saved, not hashed.
     pub fn set_build_band(&mut self, band: Option<u8>) {
         self.build_band = band.map(|b| b.min(DEPTH_BANDS - 1));
