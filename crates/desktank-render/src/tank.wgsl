@@ -507,6 +507,9 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     var rgb = vec3<f32>(0.0);
     var alpha = 1.0;
     var ground_texel = texel;
+    // The cell `ground_texel` is from (its band tells how advanced building
+    // draws a rigid body there).
+    var ground_at = at;
     var water_behind = false;
     var need_ground = true;
     var plant_rgb = vec3<f32>(0.0);
@@ -528,7 +531,12 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                 // Advanced building: a plant in front of the active band
                 // fades over what is behind it.
                 let behind = behind_source(plain, at, quarter);
-                ground_texel = select(textureLoad(cells, behind, 0), open_texel(at), behind.x < 0);
+                if behind.x < 0 {
+                    ground_texel = open_texel(at);
+                } else {
+                    ground_texel = textureLoad(cells, behind, 0);
+                    ground_at = behind;
+                }
             } else if art.cover.x >= 0 && src.from_sway {
                 // An epiphyte blade drawn from another cell shows what the
                 // split ground pass shows behind the pixel's own plant
@@ -538,6 +546,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                     water_behind = true;
                 } else {
                     ground_texel = textureLoad(cells, behind, 0);
+                    ground_at = behind;
                 }
                 if plain.part == PART_RHIZOME {
                     // The rhizome under the blade, which the split grid's
@@ -556,6 +565,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                 let nbr = behind_cell(at, quarter);
                 if nbr.x >= 0 {
                     ground_texel = textureLoad(cells, nbr, 0);
+                    ground_at = nbr;
                 } else if overlay_enabled() || src.swayed_away || stem_leaf_cell(src.texel, src.part) {
                     water_behind = true;
                 } else {
@@ -570,6 +580,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let nbr = behind_cell(at, quarter);
         if nbr.x >= 0 {
             ground_texel = textureLoad(cells, nbr, 0);
+            ground_at = nbr;
         } else {
             water_behind = true;
         }
@@ -586,17 +597,18 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                 bg = ground(at, ground_texel, quarter);
             }
         }
+        var rigid = 1.0;
         if !water_behind {
             // Advanced building: a rigid body in front of the active band
-            // fades towards the water.
-            let rigid = rigid_fade(at, texel);
+            // (also one behind a plant) fades towards the water.
+            rigid = rigid_fade(ground_at, ground_texel);
             if rigid < 1.0 {
                 let open = open_bg(at, quarter);
                 bg = vec4<f32>(mix(open.rgb, bg.rgb, rigid), mix(open.a, bg.a, rigid));
             }
         }
         var under = 1.0;
-        let film = ground_film(at, ground_texel, quarter, water_behind, &under);
+        let film = ground_film(at, ground_texel, quarter, water_behind, rigid, &under);
         bg = vec4<f32>(mix(bg.rgb, film.rgb, film.a), bg.a);
         if overlay_enabled() && plant_alpha > 0.0 {
             // Match the split passes: blend in the attachment's colour space.
@@ -664,10 +676,10 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         ground_texel = textureLoad(cells, source, 0);
     }
     var bg = ground(at, ground_texel, quarter);
-    let rigid = rigid_fade(at, ground_texel);
-    if rigid < 1.0 && all(source == at) {
-        // Advanced building: a rigid body in front of the active band fades
-        // towards the water.
+    let rigid = rigid_fade(source, ground_texel);
+    if rigid < 1.0 {
+        // Advanced building: a rigid body in front of the active band (also
+        // one behind a plant) fades towards the water.
         let open = open_bg(at, quarter);
         bg = vec4<f32>(mix(open.rgb, bg.rgb, rigid), mix(open.a, bg.a, rigid));
     }
@@ -689,6 +701,7 @@ fn fs_stone_varieties(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f3
     }
     var texel = textureLoad(cells, at, 0);
     var style = style_of(texel);
+    var rock_at = at;
     let quarter = quarter_of(grid_pos, cell);
     // A variety can show in its own cell, or behind a plant.
     if part_of(texel) >= 0 {
@@ -698,12 +711,13 @@ fn fs_stone_varieties(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f3
         }
         texel = textureLoad(cells, source, 0);
         style = style_of(texel);
+        rock_at = source;
     }
     if !is_stone_variety(style) {
         discard;
     }
     var bg = stone_variety(at, texel, quarter, style);
-    let rigid = rigid_fade(at, texel);
+    let rigid = rigid_fade(rock_at, texel);
     if rigid < 1.0 {
         let open = open_bg(at, quarter);
         bg = vec4<f32>(mix(open.rgb, bg.rgb, rigid), mix(open.a, bg.a, rigid));
@@ -728,20 +742,24 @@ fn fs_ground_film(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let texel = textureLoad(cells, at, 0);
     let quarter = quarter_of(grid_pos, cell);
     var ground_texel = texel;
+    var ground_at = at;
     var water_behind = false;
     let src = grid_source(grid_pos, at, texel, quarter);
     if (src.part >= 0 && !src.from_sway) || src.swayed_away {
         let nbr = behind_cell(at, quarter);
         if nbr.x >= 0 {
             ground_texel = textureLoad(cells, nbr, 0);
-        } else if src.swayed_away || overlay_enabled() || stem_leaf_cell(src.texel, src.part) {
+            ground_at = nbr;
+        } else if src.swayed_away || overlay_enabled() || stem_leaf_cell(src.texel, src.part)
+            || building_front(band_at(src.at)) {
             water_behind = true;
         } else {
             discard;
         }
     }
     var under = 1.0;
-    let film = ground_film(at, ground_texel, quarter, water_behind, &under);
+    let rigid = select(rigid_fade(ground_at, ground_texel), 1.0, water_behind);
+    let film = ground_film(at, ground_texel, quarter, water_behind, rigid, &under);
     if film.a <= 0.0 {
         discard;
     }
@@ -1164,11 +1182,14 @@ fn film_over(top: vec4<f32>, bottom: vec4<f32>) -> vec4<f32> {
 // detritus, stone and wood) and its strands over water. fs_main blends it
 // over ground(); the split grid draws it in fs_ground_film, since fs_ground
 // has no registers to spare. `under` gets the opacity of what it lies over.
+// `fade` is the opacity advanced building leaves a rigid body (`rigid_fade`):
+// its coat fades with it.
 fn ground_film(
     at: vec2<i32>,
     t: vec4<f32>,
     quarter: vec2<i32>,
     water_behind: bool,
+    fade: f32,
     under: ptr<function, f32>,
 ) -> vec4<f32> {
     *under = 1.0;
@@ -1239,7 +1260,8 @@ fn ground_film(
     if !host || (!coarse_1x && style == STYLE_DETRITUS) {
         return vec4<f32>(0.0);
     }
-    return host_coat(at, p, rigid, !rigid);
+    let coat = host_coat(at, p, rigid, !rigid);
+    return vec4<f32>(coat.rgb, coat.a * fade);
 }
 
 // The glass film of one field block (8x8 cells): the front, back, left and
@@ -4728,7 +4750,8 @@ fn sprite_skipped(v: SpriteOut, p: vec2<f32>) -> bool {
         return true;
     }
     // Advanced building hides what is in front of the active band.
-    if v.look.x < 3.5 && building_fade(v.band) <= 0.0 {
+    // (A placement ghost, looks 3 and up, never is.)
+    if v.look.x < 2.5 && building_fade(v.band) <= 0.0 {
         return true;
     }
     // Plant and ornament ghosts have their own colour and coverage.

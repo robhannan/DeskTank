@@ -1548,9 +1548,10 @@ impl ApplicationHandler<Wake> for App {
                             Some(Flow) => None,
                         };
                         s.tank.set_field_overlay(next);
-                        let title = next.map_or("DeskTank".to_owned(), |f| {
-                            format!("DeskTank — {} field", f.name())
-                        });
+                        let title = next.map_or_else(
+                            || s.base_title(),
+                            |f| format!("DeskTank — {} field", f.name()),
+                        );
                         s.window.set_title(&title);
                     }
                     // U toggles the centimetre ruler overlay (R is the filter
@@ -1564,11 +1565,12 @@ impl ApplicationHandler<Wake> for App {
                         let next = !s.tank.ruler();
                         s.tank.set_ruler(next);
                         s.window.request_redraw();
-                        s.window.set_title(if next {
-                            "DeskTank — ruler overlay (cm)"
+                        let title = if next {
+                            "DeskTank — ruler overlay (cm)".to_owned()
                         } else {
-                            "DeskTank"
-                        });
+                            s.base_title()
+                        };
+                        s.window.set_title(&title);
                     }
                     // X mirrors the next flippable device placed onto the other
                     // glass (D27), or a whole plant left to right; the ghost
