@@ -595,8 +595,10 @@ impl Renderer {
             );
         };
         for (&id, &pose) in &next {
+            // A new slot needs the pose even when the body's pose is unchanged
+            // (a body that had no slot while every slot was taken).
             if let Some(&slot) = self.ornament_slots.get(&id)
-                && self.ornament_poses.get(&id) != Some(&pose)
+                && (changed.contains(&id) || self.ornament_poses.get(&id) != Some(&pose))
             {
                 update(usize::from(slot), pose);
             }
