@@ -38,6 +38,7 @@ use shape::{Shape, TURN, to_i64};
 
 use super::persist::{rect_from_v1, rect_v1};
 use super::{DEPTH_BANDS, World, default_band};
+use crate::hash::Fnv64;
 use crate::save::{SaveError, v1, v10};
 
 /// Ticks a body stays still after cells were last poured into it, so a
@@ -81,6 +82,9 @@ pub struct BodyInfo {
     /// How far it has turned since its shape last changed, in 1/65536 turn
     /// clockwise (0..65536).
     pub angle: u16,
+    /// Inclusive front and back depth bands it occupies (0 at the front
+    /// glass).
+    pub bands: (u8, u8),
 }
 
 /// Tidying a body needs after edits; later variants include earlier ones.
@@ -109,8 +113,12 @@ pub(super) struct Body {
     held_until: u64,
     /// Its shape at angle 0 (rebuilt whenever its cells change by edits).
     shape: Shape,
-    /// Inclusive depth range, derived from the seed, id and reference shape.
+    /// Inclusive depth range: derived from the seed, id and reference shape,
+    /// or from `chosen_front` when the builder picked a band.
     bands: (u8, u8),
+    /// The front band it was built in ([`World::set_build_band`]), if any.
+    /// Splits inherit it.
+    chosen_front: Option<u8>,
     /// World cell where the shape's bitmap corner is drawn.
     anchor: (i64, i64),
     /// Angle the cells are drawn at, a multiple of the raster step.
@@ -141,10 +149,21 @@ fn bounds_short_side(bounds: Rect) -> usize {
     (bounds.x1 - bounds.x0).min(bounds.y1 - bounds.y0)
 }
 
-/// One band per four cells of the shorter reference dimension, rounded up.
-fn body_bands(seed: u64, id: u16, short_side: usize) -> (u8, u8) {
+/// One band per four cells of the shorter reference dimension, rounded up
+/// (at least one, at most all of them).
+pub(super) fn band_width(short_side: usize) -> u8 {
     let width = short_side.div_ceil(4).clamp(1, usize::from(DEPTH_BANDS));
-    let width = u8::try_from(width).unwrap_or(DEPTH_BANDS);
+    u8::try_from(width).unwrap_or(DEPTH_BANDS)
+}
+
+/// A body's depth range: from the band it was built in (`chosen`, its front
+/// band) if it has one, else around a band derived from the seed and id.
+fn body_bands(seed: u64, id: u16, short_side: usize, chosen: Option<u8>) -> (u8, u8) {
+    let width = band_width(short_side);
+    if let Some(front) = chosen {
+        let front = front.min(DEPTH_BANDS - 1);
+        return (front, (front + width - 1).min(DEPTH_BANDS - 1));
+    }
     let centre = default_band(seed, u32::from(id), (0, DEPTH_BANDS - 1));
     let front = centre
         .saturating_sub((width - 1) / 2)
@@ -153,6 +172,18 @@ fn body_bands(seed: u64, id: u16, short_side: usize) -> (u8, u8) {
 }
 
 impl World {
+    /// Hashes the bodies built in a chosen band (#188); a tank with none
+    /// hashes as before version 21.
+    pub(super) fn hash_body_fronts(&self, h: &mut Fnv64) {
+        for (id, b) in &self.bodies {
+            if let Some(front) = b.chosen_front {
+                h.write(b"f");
+                h.write(&id.to_le_bytes());
+                h.write(&[front]);
+            }
+        }
+    }
+
     /// Inclusive front and back bands of the rigid cell at index `i`.
     /// Rigid cells without a body (if ids run out) span the whole tank.
     #[must_use]
@@ -265,7 +296,8 @@ impl World {
         let id = match *body {
             Some(id) if self.bodies.get(&id).is_some_and(|b| b.material == material) => id,
             _ => {
-                let id = self.new_body(material, false);
+                let chosen = self.build_band;
+                let id = self.new_body(material, false, chosen);
                 *body = (id != 0).then_some(id);
                 id
             }
@@ -316,7 +348,7 @@ impl World {
         let Some(b) = self.bodies.get_mut(&id) else {
             return;
         };
-        let updated = body_bands(self.seed, id, bounds_short_side(b.bounds));
+        let updated = body_bands(self.seed, id, bounds_short_side(b.bounds), b.chosen_front);
         let old = std::mem::replace(&mut b.bands, updated);
         if old.0 != updated.0 {
             for i in b.cells.clone() {
@@ -490,8 +522,9 @@ impl World {
         }
     }
 
-    /// A fresh, empty body; 0 if every id is taken.
-    fn new_body(&mut self, material: MaterialId, anchored: bool) -> u16 {
+    /// A fresh, empty body built in `chosen` (its front band), if any; 0 if
+    /// every id is taken.
+    fn new_body(&mut self, material: MaterialId, anchored: bool, chosen: Option<u8>) -> u16 {
         // Every id taken: fail at once rather than scanning per cell.
         if self.bodies.len() >= usize::from(u16::MAX) {
             return 0;
@@ -509,7 +542,8 @@ impl World {
                     awake: true,
                     held_until: 0,
                     shape: Shape::default(),
-                    bands: body_bands(self.seed, id, 0),
+                    bands: body_bands(self.seed, id, 0, chosen),
+                    chosen_front: chosen,
                     anchor: (0, 0),
                     drawn: 0,
                     pos: (0, 0),
@@ -565,9 +599,10 @@ impl World {
         b.awake = true;
         b.still = 0;
         let (anchored, held_until, vel) = (b.anchored, b.held_until, b.vel);
+        let chosen = b.chosen_front;
         self.reshape(id);
         for piece in pieces {
-            let new = self.new_body(material, anchored);
+            let new = self.new_body(material, anchored, chosen);
             for &i in &piece {
                 self.cells[i].state = new;
                 self.mark_visual(i % self.width, i / self.width);
@@ -602,7 +637,7 @@ impl World {
             })
             .collect();
         let (shape, anchor) = Shape::new(&cells);
-        let bands = body_bands(self.seed, id, shape.short_side());
+        let bands = body_bands(self.seed, id, shape.short_side(), b.chosen_front);
         if b.bands.0 != bands.0 {
             // Retained cells may change the front band they send to the
             // renderer without changing their material or outline.
@@ -942,6 +977,34 @@ impl World {
         Ok(())
     }
 
+    /// The front bands bodies were built in, by id, as saved (version 21).
+    pub(super) fn save_body_fronts(&self) -> Vec<(u16, u8)> {
+        self.bodies
+            .iter()
+            .filter_map(|(&id, b)| Some((id, b.chosen_front?)))
+            .collect()
+    }
+
+    /// Restores the bodies' built-in bands (after [`World::load_bodies`]).
+    pub(super) fn load_body_fronts(&mut self, saved: &[(u16, u8)]) -> Result<(), SaveError> {
+        for &(id, front) in saved {
+            let Some(b) = self.bodies.get_mut(&id) else {
+                return Err(SaveError::Invalid(format!("band for missing body {id}")));
+            };
+            if front >= DEPTH_BANDS {
+                return Err(SaveError::Invalid(format!("body {id}: band {front}")));
+            }
+            let short_side = if b.pending == Pending::None {
+                b.shape.short_side()
+            } else {
+                bounds_short_side(b.bounds)
+            };
+            b.chosen_front = Some(front);
+            b.bands = body_bands(self.seed, id, short_side, b.chosen_front);
+        }
+        Ok(())
+    }
+
     /// Restores the body table from a save.
     pub(super) fn load_bodies(&mut self, saved: Vec<v1::Body>) -> Result<(), SaveError> {
         let invalid = |what: &str, id: u16| SaveError::Invalid(format!("body {id}: {what}"));
@@ -1000,7 +1063,8 @@ impl World {
                     pending,
                     awake: b.awake,
                     held_until: b.held_until,
-                    bands: body_bands(self.seed, id, short_side),
+                    bands: body_bands(self.seed, id, short_side, None),
+                    chosen_front: None,
                     shape,
                     anchor: b.anchor,
                     drawn: b.drawn,
@@ -1025,6 +1089,7 @@ fn info(id: u16, b: &Body) -> BodyInfo {
         anchored: b.anchored,
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0..TURN
         angle: b.angle.rem_euclid(TURN) as u16,
+        bands: b.bands,
     }
 }
 

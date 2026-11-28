@@ -523,6 +523,11 @@ pub struct Device {
     pub maturity: f32,
     /// Whether the intake guard is fitted (protects fry and small shrimp).
     pub intake_guard: bool,
+    /// Inclusive front and back depth bands it occupies (0 at the front
+    /// glass), like a rigid body's (D21): by default against the back glass,
+    /// or from the band it was built in. Creatures pass in front of and
+    /// behind it.
+    pub bands: (u8, u8),
 }
 
 impl Device {
@@ -751,6 +756,7 @@ mod tests {
             media_load: 0.0,
             maturity: 0.0,
             intake_guard: false,
+            bands: (0, 7),
         };
         assert_eq!(d(false).nozzle(art), Some((113, 58)));
         assert_eq!(d(true).nozzle(art), Some((100, 58)));
@@ -833,6 +839,7 @@ mod tests {
             media_load: 0.0,
             maturity: 0.0,
             intake_guard: false,
+            bands: (0, 7),
         };
         let flipped = Device {
             facing_left: true,
@@ -891,6 +898,7 @@ mod tests {
             media_load: 0.0,
             maturity: 0.0,
             intake_guard: false,
+            bands: (0, 7),
         };
         // At the art's own height nothing stretches.
         assert_eq!(d(false, 28).span(art), 28);
@@ -960,6 +968,7 @@ mod tests {
             media_load: 0.0,
             maturity: 0.0,
             intake_guard: false,
+            bands: (0, 7),
         };
         assert!(d.intakes(art).all(|(_, y)| y == 77));
         assert_eq!(d.intake_outward(art, 43, 77), [0.0, -1.0]);

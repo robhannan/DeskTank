@@ -1696,7 +1696,9 @@ impl World {
             }
             let back_row = d.back_band_row(art);
             for (ix, iy) in d.intakes(art) {
-                let band = back_row.and_then(|r| (iy >= r).then_some(DEPTH_BANDS - 1));
+                // Suction reaches fry in any band, except at an intake in
+                // the device's back band alone (a HOB filter's strainer).
+                let band = back_row.and_then(|r| (iy >= r).then_some(d.bands.1));
                 intakes.push((d.id, ix, iy, band));
             }
         }
@@ -2217,7 +2219,9 @@ impl World {
                 let m = self.cells[i].material;
                 if !self.creatures.swim[usize::from(m.0)] {
                     if self.plants.part(m).is_none()
-                        && self.device_cell_band(i).is_none()
+                        && self
+                            .device_cell_bands(i)
+                            .is_none_or(|bands| bands == (0, DEPTH_BANDS - 1))
                         && self
                             .rigid_bands(i)
                             .is_none_or(|bands| bands == (0, DEPTH_BANDS - 1))
@@ -2760,8 +2764,8 @@ impl World {
                 (front..=back).contains(&band)
             }
             (Some(band), None) => self
-                .device_cell_band(i)
-                .is_none_or(|dev_band| dev_band.abs_diff(band) <= BAND_REACH),
+                .device_cell_bands(i)
+                .is_none_or(|(front, back)| (front..=back).contains(&band)),
             _ => true,
         }
     }

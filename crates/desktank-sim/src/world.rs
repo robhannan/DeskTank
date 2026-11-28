@@ -278,6 +278,10 @@ pub struct World {
     life_accum: u32,
     /// Life ticks the most recent [`World::tick`] advanced.
     life_ticks: u32,
+    /// Depth band that new rigid bodies, ornaments, plants and devices are
+    /// built in ([`World::set_build_band`]). Not saved and not hashed: the
+    /// built things keep their own band.
+    build_band: Option<u8>,
 }
 
 impl World {
@@ -398,6 +402,7 @@ impl World {
             time_ratio: DEFAULT_TIME_RATIO,
             life_accum: 0,
             life_ticks: 1,
+            build_band: None,
         };
         world.init_life();
         Ok(world)
@@ -490,6 +495,26 @@ impl World {
         counts
     }
 
+    /// Sets the depth band (0 at the front glass, [`DEPTH_BANDS`] − 1 at the
+    /// back; clamped) that rigid bodies, ornaments, plants (whole plants,
+    /// pieces and seeds poured as plant cells) and devices placed from now on
+    /// are built in, or `None` to build as before (bodies, plants and
+    /// seedlings derive a band from the seed and their id; devices lie against
+    /// the back glass). Each built thing keeps its band through settling,
+    /// splitting and save and load. Placement tools set it per stroke
+    /// ([`crate::tools::Tools::set_active_band`]); presets and scripts call this
+    /// directly and clear it when done. Transient: not saved, not hashed.
+    pub fn set_build_band(&mut self, band: Option<u8>) {
+        self.build_band = band.map(|b| b.min(DEPTH_BANDS - 1));
+    }
+
+    /// The band new things are built in, if one is set
+    /// ([`World::set_build_band`]).
+    #[must_use]
+    pub fn build_band(&self) -> Option<u8> {
+        self.build_band
+    }
+
     /// A stable 64-bit hash of the size, tick, every cell, the nutrient
     /// and CO₂ fields, the algae film, the creatures, the plant table and the devices.
     #[must_use]
@@ -508,6 +533,7 @@ impl World {
         self.hash_plants(&mut h);
         self.hash_masks(&mut h);
         self.hash_devices(&mut h);
+        self.hash_body_fronts(&mut h);
         // Only a tank off real time hashes its ratio, so others hash as
         // before version 19.
         if self.time_ratio.to_bits() != DEFAULT_TIME_RATIO.to_bits() || self.life_accum != 0 {

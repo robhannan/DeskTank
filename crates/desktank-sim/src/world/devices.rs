@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{LIFE_DAY_SECONDS, TICKS_PER_SECOND, World, WorldError};
+use super::{DEPTH_BANDS, LIFE_DAY_SECONDS, TICKS_PER_SECOND, World, WorldError};
 use crate::device::{
     Device, DeviceId, DeviceKind, DeviceKinds, DeviceStatus, MAX_DEVICES, Mount, RinseKind,
 };
@@ -163,6 +163,35 @@ impl World {
         self.devices.values()
     }
 
+    /// The inclusive front and back depth bands of device `id`, if it is in
+    /// the tank ([`Device::bands`]).
+    #[must_use]
+    pub fn device_bands(&self, id: DeviceId) -> Option<(u8, u8)> {
+        self.device(id).map(|d| d.bands)
+    }
+
+    /// The depth bands a `kind` built in `band` occupies, as its art's
+    /// short side gives (one band per four cells, at least one, like a
+    /// rigid body): from `band` back, or with no band chosen, ending at the
+    /// back glass ([`DEPTH_BANDS`] − 1). A rim-mounted device (the HOB
+    /// filter) hangs on the back glass, so it ignores `band`. The renderer
+    /// shows a ghost in these.
+    #[must_use]
+    pub fn device_bands_for(&self, kind: DeviceKind, band: Option<u8>) -> (u8, u8) {
+        let art = self.devices.kinds.get(kind);
+        let (w, h) = art.size;
+        let width = super::bodies::band_width(w.min(h));
+        let back = DEPTH_BANDS - 1;
+        let band = band.filter(|_| art.mount != Mount::Rim);
+        match band {
+            Some(b) => {
+                let front = b.min(back);
+                (front, (front + width - 1).min(back))
+            }
+            None => (back + 1 - width, back),
+        }
+    }
+
     /// The device `id`, if it is in the tank.
     #[must_use]
     pub fn device(&self, id: DeviceId) -> Option<&Device> {
@@ -250,9 +279,10 @@ impl World {
                 (x0, flip)
             }
         };
+        let bands = self.device_bands_for(kind, self.build_band);
         let at = |y0: i64| Device {
             y: usize::try_from(y0).unwrap_or(0),
-            ..Self::blank_device(kind, x0, h, facing_left)
+            ..Self::blank_device(kind, x0, h, facing_left, bands)
         };
         if art.mount == Mount::Rim {
             let dev = at(0);
@@ -304,7 +334,13 @@ impl World {
 
     /// A device of `kind` at column `x` with no id, load or maturity, and
     /// a box `height` rows tall (its anchor row is set by the caller).
-    fn blank_device(kind: DeviceKind, x: usize, height: usize, facing_left: bool) -> Device {
+    fn blank_device(
+        kind: DeviceKind,
+        x: usize,
+        height: usize,
+        facing_left: bool,
+        bands: (u8, u8),
+    ) -> Device {
         Device {
             id: DeviceId(0),
             kind,
@@ -315,6 +351,7 @@ impl World {
             media_load: 0.0,
             maturity: 0.0,
             intake_guard: false,
+            bands,
         }
     }
 
@@ -337,9 +374,10 @@ impl World {
         } else {
             (self.height.saturating_sub(h), h)
         };
+        let bands = self.device_bands_for(kind, self.build_band);
         let make = |x: usize| Device {
             y: y0,
-            ..Self::blank_device(kind, x, span, facing_left)
+            ..Self::blank_device(kind, x, span, facing_left, bands)
         };
         let fits = |dev: &Device| {
             w <= self.width
@@ -648,21 +686,34 @@ impl World {
         }
     }
 
-    /// Depth band of device cell `i` if it belongs to a submerged device
-    /// section restricted to a single depth band (e.g. a HOB filter's
-    /// back-band intake tube below the water line). Returns `None` for
-    /// non-device cells, above-water cells (preserving air as a barrier in
-    /// every band), and device sections that are solid in every depth band.
+    /// The inclusive depth bands of device cell `i` if it belongs to a
+    /// submerged device: the device's bands, or only its back band for the
+    /// rows of a section restricted to it (e.g. a HOB filter's intake tube
+    /// below the water line). Returns `None` for non-device cells and
+    /// above-water cells (preserving air as a barrier in every band).
     #[inline]
-    pub(super) fn device_cell_band(&self, i: usize) -> Option<u8> {
+    pub(super) fn device_cell_bands(&self, i: usize) -> Option<(u8, u8)> {
         let c = self.cells[i];
         if Some(c.material) != self.devices.material {
             return None;
         }
         let d = self.devices.table.get(&c.state)?;
-        let from_row = d.back_band_row(self.devices.kinds.get(d.kind))?;
         let y = i / self.width;
-        (y >= from_row && y >= self.surface_row).then_some(super::creatures::DEPTH_BANDS - 1)
+        (y >= self.surface_row).then(|| self.device_row_bands(d, y))
+    }
+
+    /// The bands the device's footprint occupies at world row `y`: its back
+    /// band alone from the row its art puts in the back band
+    /// ([`Device::back_band_row`]), else all of its bands.
+    pub(super) fn device_row_bands(&self, d: &Device, y: usize) -> (u8, u8) {
+        let back_only = d
+            .back_band_row(self.devices.kinds.get(d.kind))
+            .is_some_and(|from| y >= from);
+        if back_only {
+            (d.bands.1, d.bands.1)
+        } else {
+            d.bands
+        }
     }
 
     /// Active surface-ripple zones `[x0, x1_exclusive, spillway_y, strength]`
@@ -1002,7 +1053,44 @@ impl World {
             h.write(&d.media_load.to_bits().to_le_bytes());
             h.write(&d.maturity.to_bits().to_le_bytes());
             h.write(&[u8::from(d.intake_guard)]);
+            // Devices in their default bands hash as before version 21.
+            if d.bands != self.device_bands_for(d.kind, None) {
+                h.write(&[b'b', d.bands.0, d.bands.1]);
+            }
         }
+    }
+
+    /// Each device's depth bands by id, as saved (version 21).
+    pub(super) fn save_device_bands(&self) -> Vec<(u16, [u8; 2])> {
+        self.devices
+            .values()
+            .map(|d| (d.id.0, [d.bands.0, d.bands.1]))
+            .collect()
+    }
+
+    /// Restores devices' depth bands (after [`World::load_devices`]); one a
+    /// save doesn't list keeps the default.
+    pub(super) fn load_device_bands(&mut self, saved: &[(u16, [u8; 2])]) -> Result<(), SaveError> {
+        for &(id, [front, back]) in saved {
+            let Some(kind) = self.devices.table.get(&id).map(|d| d.kind) else {
+                return Err(SaveError::Invalid(format!("bands for missing device {id}")));
+            };
+            // A rim-mounted device only ever hangs on the back glass.
+            let rim = self.devices.kinds.get(kind).mount == Mount::Rim;
+            if front > back
+                || back >= DEPTH_BANDS
+                || (rim && (front, back) != self.device_bands_for(kind, None))
+            {
+                return Err(SaveError::Invalid(format!(
+                    "device {id}: bands {front}..={back}"
+                )));
+            }
+            let Some(d) = self.devices.table.get_mut(&id) else {
+                continue;
+            };
+            d.bands = (front, back);
+        }
+        Ok(())
     }
 
     pub(super) fn save_devices(&self) -> (Vec<v12::Device>, u16) {
@@ -1072,6 +1160,7 @@ impl World {
             };
             let art = self.devices.kinds.get(kind);
             let (x, y) = (s.x as usize, s.y as usize);
+            let bands = self.device_bands_for(kind, None);
             let d = Device {
                 id: DeviceId(s.id),
                 kind,
@@ -1088,6 +1177,7 @@ impl World {
                 media_load,
                 maturity,
                 intake_guard,
+                bands,
             };
             if s.id == 0
                 || d.x + art.size.0 > self.width

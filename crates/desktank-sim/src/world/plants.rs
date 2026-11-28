@@ -203,6 +203,10 @@ pub struct PlantInfo {
     pub colour: f32,
     /// Clockwise ball rotation, in 1/256 turns. Zero for other forms.
     pub roll: u8,
+    /// Its own depth band, 0 at the front glass: the one it was built in, or
+    /// the one derived from the world seed and its id (D21). The bands of
+    /// its cells spread from it.
+    pub band: u8,
 }
 
 impl PlantInfo {
@@ -254,6 +258,10 @@ pub(super) struct Plant {
     pending: bool,
     /// Updates to skip before looking for somewhere to grow again.
     idle: u8,
+    /// The depth band it was built in ([`World::set_build_band`]), if any,
+    /// replacing the one derived from the seed and its id. Runners, buds and
+    /// fragments inherit it.
+    band: Option<u8>,
 }
 
 /// Health and colouration steps that change a plant's look: a declining
@@ -600,10 +608,13 @@ impl World {
 
     /// What plant `id`'s cell bands follow from: its own band and form.
     fn plant_depth(&self, id: u16) -> PlantDepth {
+        let p = self.plants.table.get(&id);
         // Below DEPTH_BANDS (8): exact.
         #[allow(clippy::cast_possible_truncation)]
-        let base = (self.band_mix(id, 0) % u64::from(DEPTH_BANDS)) as i32;
-        let p = self.plants.table.get(&id);
+        let base = p.and_then(|p| p.band).map_or_else(
+            || (self.band_mix(id, 0) % u64::from(DEPTH_BANDS)) as i32,
+            i32::from,
+        );
         let shape = match p
             .and_then(|p| self.plants.species.get(p.species))
             .map(|s| &s.form)
@@ -921,6 +932,7 @@ impl World {
                 .filter(|s| s.form.ball().is_some())
                 .and_then(|_| self.plants.rafts.get(&id))
                 .map_or(0, |r| (r.roll >> 8) as u8),
+            band: u8::try_from(self.plant_depth(id).base).unwrap_or(0),
         }
     }
 
@@ -958,6 +970,30 @@ impl World {
                 })
                 .collect(),
         }
+    }
+
+    /// The depth bands plants were built in, by id, as saved (version 21).
+    pub(super) fn save_plant_bands(&self) -> Vec<(u16, u8)> {
+        self.plants
+            .table
+            .iter()
+            .filter_map(|(&id, p)| Some((id, p.band?)))
+            .collect()
+    }
+
+    /// Restores the plants' built-in bands (after [`World::load_plants`]).
+    pub(super) fn load_plant_bands(&mut self, saved: &[(u16, u8)]) -> Result<(), SaveError> {
+        for &(id, band) in saved {
+            let Some(p) = self.plants.table.get_mut(&id) else {
+                return Err(SaveError::Invalid(format!("band for missing plant {id}")));
+            };
+            if band >= DEPTH_BANDS {
+                return Err(SaveError::Invalid(format!("plant {id}: band {band}")));
+            }
+            p.band = Some(band);
+        }
+        self.plants.version += 1;
+        Ok(())
     }
 
     /// Restores the plant table from a save.
@@ -999,6 +1035,7 @@ impl World {
                     counts: p.counts,
                     pending: p.pending,
                     idle: p.idle,
+                    band: None,
                 },
             );
         }
@@ -1072,6 +1109,10 @@ impl World {
             h.write(&p.generation.to_le_bytes());
             h.write(&p.last_update.to_le_bytes());
             h.write(&[p.idle]);
+            // A plant with a derived band hashes as before version 21.
+            if let Some(band) = p.band {
+                h.write(&[b'b', band]);
+            }
         }
         h.write(&self.plants.next_id.to_le_bytes());
         h.write(&self.plants.cursor.to_le_bytes());
@@ -1140,6 +1181,24 @@ impl World {
     /// runner-rooted child) of `parent`. Returns its id, or 0 if the tank is
     /// at its cap.
     fn new_plant(&mut self, species: PlantSpeciesId, base: usize, parent: Option<u16>) -> u16 {
+        // A fragment or child keeps its parent's band; a plant put down by
+        // the builder gets the band being built in.
+        let band = match parent {
+            Some(p) => self.plants.table.get(&p).and_then(|p| p.band),
+            None => self.build_band,
+        };
+        self.new_plant_in(species, base, parent, band)
+    }
+
+    /// [`World::new_plant`] with its own band (`None`: derived from the seed
+    /// and its id), whatever is being built.
+    fn new_plant_in(
+        &mut self,
+        species: PlantSpeciesId,
+        base: usize,
+        parent: Option<u16>,
+        band: Option<u8>,
+    ) -> u16 {
         let plants = &mut self.plants;
         if plants.table.len() >= plants.cap.min(usize::from(u16::MAX)) {
             return 0;
@@ -1172,6 +1231,7 @@ impl World {
                     counts: [0; 3],
                     pending: false,
                     idle: 0,
+                    band,
                 });
                 let drifts = plants.species.get(species).is_some_and(|s| s.form.drifts());
                 if drifts {
@@ -1681,7 +1741,9 @@ impl World {
         if !clustered && !self.life.chance(1.0 - powu(keep, k)) {
             return true;
         }
-        let id = self.new_plant(s.id, i, None);
+        // A seedling takes the band its world seed and id give it, not the
+        // one being built in: a seed poured earlier has long since drifted.
+        let id = self.new_plant_in(s.id, i, None, None);
         if id == 0 {
             return true;
         }

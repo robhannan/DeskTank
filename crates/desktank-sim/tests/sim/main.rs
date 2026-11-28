@@ -7,6 +7,7 @@ mod bodies;
 mod breathing;
 mod breeding;
 mod bubbler;
+mod building_bands;
 mod catch_up;
 mod crabs;
 mod creatures;
