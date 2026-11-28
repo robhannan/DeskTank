@@ -28,6 +28,7 @@ mod ornaments;
 mod plant_appearance;
 mod plant_forms;
 mod plant_individuals;
+mod planted_presets;
 mod plants;
 mod presets;
 mod propagules;

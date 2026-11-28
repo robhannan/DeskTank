@@ -1683,11 +1683,38 @@ fn tank_presets_list_every_preset() {
     }
     assert!(list.iter().any(|l| l.starts_with("empty\t")));
     assert!(list.iter().any(|l| l.starts_with("artificial\t")));
+    for id in ["nature", "iwagumi", "dutch"] {
+        assert!(list.iter().any(|l| l.starts_with(&format!("{id}\t"))));
+    }
+}
+
+#[test]
+fn planted_new_tanks_have_plants_and_optional_devices() {
+    for preset in ["nature", "iwagumi", "dutch"] {
+        let with = new_tank(preset, true).unwrap();
+        let without = new_tank(preset, false).unwrap();
+        assert!(with.tank.world().plant_count() > 0, "{preset}");
+        assert!(with.tank.world().devices().count() > 0, "{preset}");
+        assert_eq!(without.tank.world().devices().count(), 0, "{preset}");
+        assert!(without.tank.world().plant_count() > 0, "{preset}");
+        assert_eq!(
+            with.state_hash(),
+            new_tank(preset, true).unwrap().state_hash(),
+            "{preset}"
+        );
+    }
 }
 
 #[test]
 fn new_tank_applies_the_initial_settings() {
-    for preset in ["empty", "artificial", "Artificial"] {
+    for preset in [
+        "empty",
+        "nature",
+        "iwagumi",
+        "dutch",
+        "artificial",
+        "Artificial",
+    ] {
         let t = new_tank(preset, true).unwrap();
         let w = t.tank.world();
         assert_eq!((w.width(), w.height()), (128, 72));

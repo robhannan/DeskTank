@@ -34,7 +34,13 @@ fn rock_bodies(w: &World) -> Vec<desktank_sim::BodyInfo> {
 fn presets_have_stable_ids_names_and_descriptions() {
     assert_eq!(
         TankPreset::ALL,
-        &[TankPreset::Empty, TankPreset::Artificial]
+        &[
+            TankPreset::Empty,
+            TankPreset::Nature,
+            TankPreset::Iwagumi,
+            TankPreset::Dutch,
+            TankPreset::Artificial,
+        ]
     );
     assert_eq!(TankPreset::default(), TankPreset::Empty);
     for (preset, id, name) in [

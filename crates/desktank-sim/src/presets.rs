@@ -4,7 +4,10 @@
 //! A [`NewTankConfig`] builds a [`World`] deterministically from its seed, so
 //! the desktop app, the web build and the Android Dream make the same tank
 //! for the same choices. Presets only lay out materials, hardscape and
-//! devices; they hold no OS or GPU code (SPEC §2.1).
+//! devices, and the planted ones whole plants ([`planted`]); they hold no OS
+//! or GPU code (SPEC §2.1).
+
+mod planted;
 
 use rand_core::Rng;
 use rand_pcg::Pcg32;
@@ -22,6 +25,15 @@ pub enum TankPreset {
     /// Water and air only.
     #[default]
     Empty,
+    /// A Nature aquascape: a sloped aquasoil bed, a driftwood and rock focal
+    /// point, stems, rosettes, a carpet or sand, epiphytes and moss.
+    Nature,
+    /// An Iwagumi: one main stone and a few smaller ones of the same kind
+    /// on sloped aquasoil, over a low carpet.
+    Iwagumi,
+    /// A Dutch aquascape: a terraced bed planted edge to edge with dense,
+    /// contrasting streets of one species each and no hardscape.
+    Dutch,
     /// A contoured gravel bed with rock accents, one random ornament and,
     /// optionally, starter equipment: no plants or creatures.
     Artificial,
@@ -29,13 +41,22 @@ pub enum TankPreset {
 
 impl TankPreset {
     /// Every preset, in the order a picker lists them.
-    pub const ALL: &'static [Self] = &[Self::Empty, Self::Artificial];
+    pub const ALL: &'static [Self] = &[
+        Self::Empty,
+        Self::Nature,
+        Self::Iwagumi,
+        Self::Dutch,
+        Self::Artificial,
+    ];
 
     /// Its stable slug, for settings, command lines and URLs.
     #[must_use]
     pub fn id(&self) -> &'static str {
         match self {
             Self::Empty => "empty",
+            Self::Nature => "nature",
+            Self::Iwagumi => "iwagumi",
+            Self::Dutch => "dutch",
             Self::Artificial => "artificial",
         }
     }
@@ -45,6 +66,9 @@ impl TankPreset {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Empty => "Empty",
+            Self::Nature => "Nature",
+            Self::Iwagumi => "Iwagumi",
+            Self::Dutch => "Dutch",
             Self::Artificial => "Artificial",
         }
     }
@@ -54,6 +78,15 @@ impl TankPreset {
     pub fn description(&self) -> &'static str {
         match self {
             Self::Empty => "A tank of clean water and nothing else: build it from scratch.",
+            Self::Nature => {
+                "Driftwood and rock on sloped aquasoil, with stems, rosettes, moss and ferns."
+            }
+            Self::Iwagumi => {
+                "A main stone and its companions on sloped aquasoil over a low carpet."
+            }
+            Self::Dutch => {
+                "Terraced aquasoil planted edge to edge with streets of contrasting plants."
+            }
             Self::Artificial => {
                 "A coloured gravel bed with a few rocks, a random ornament, a filter and a bubbler. No plants."
             }
@@ -139,6 +172,13 @@ impl NewTankConfig {
         let mut world = World::new(self.world, materials)?;
         match self.preset {
             TankPreset::Empty => {}
+            TankPreset::Nature => {
+                planted::nature(&mut world, self.world.seed, self.include_devices)?;
+            }
+            TankPreset::Iwagumi => {
+                planted::iwagumi(&mut world, self.world.seed, self.include_devices)?;
+            }
+            TankPreset::Dutch => planted::dutch(&mut world, self.world.seed, self.include_devices)?,
             TankPreset::Artificial => {
                 artificial(&mut world, self.world.seed, self.include_devices)?;
             }
