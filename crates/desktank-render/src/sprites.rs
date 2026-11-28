@@ -1349,6 +1349,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::float_cmp)] // bands are small whole numbers
     fn instances_carry_the_band_advanced_building_compares() {
         let mut w = World::new(
             WorldConfig {

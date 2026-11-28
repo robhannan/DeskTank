@@ -270,7 +270,7 @@
   `layer` 1–8 and `front` = `"ghost"` or `"hide"`, reloaded when the file
   changes); the keys change the layer and mode for the session only.
   Ghosted plant cells, rigid bodies, creatures and devices in front of
-  the active band keep about 30% of their opacity (outlines stay
+  the active band keep about a third of their opacity (outlines stay
   readable); hidden ones are not drawn. Neither occludes sprites behind it
   any more, so a fish behind a hidden rock shows. Placement previews
   stay fully visible. The renderer needs no second pass, texture or

@@ -2853,8 +2853,8 @@ fn epiphyte_leaves_hide_creatures_the_same_in_both_grids() {
     );
 }
 
-fn building(band: u8, front: desktank_render::FrontBands) -> Option<desktank_render::Building> {
-    Some(desktank_render::Building { band, front })
+fn building(band: u8, front: desktank_render::FrontBands) -> desktank_render::Building {
+    desktank_render::Building { band, front }
 }
 
 /// The largest difference in any byte of two renders.
@@ -2926,7 +2926,7 @@ fn building_hides_and_ghosts_what_is_in_front_of_the_active_band() {
         let off = render_sized(gpu, &mut tank, format, size);
         // Building in the back band: the rock, its fish and everything else
         // in front of it are in front.
-        tank.set_building(building(back, Hide));
+        tank.set_building(Some(building(back, Hide)));
         let hidden = render_sized(gpu, &mut tank, format, size);
         let mut empty = make(false, false);
         let water = render_sized(gpu, &mut empty, format, size);
@@ -2939,7 +2939,7 @@ fn building_hides_and_ghosts_what_is_in_front_of_the_active_band() {
             "split={split_grid}: hiding the bands in front leaves bare water (off by {worst})"
         );
 
-        tank.set_building(building(back, Ghost));
+        tank.set_building(Some(building(back, Ghost)));
         let ghosted = render_sized(gpu, &mut tank, format, size);
         let at = |img: &[u8], x: usize, y: usize| {
             let i = (y * size.0 as usize + x) * 4;
@@ -2959,7 +2959,7 @@ fn building_hides_and_ghosts_what_is_in_front_of_the_active_band() {
 
         // Building in the rock's own band or in front of it changes nothing
         // that is behind the active band.
-        tank.set_building(building(front, Hide));
+        tank.set_building(Some(building(front, Hide)));
         let level = render_sized(gpu, &mut tank, format, size);
         let own = (24 * 4..25 * 4).all(|row| at(&level, x, row) == at(&off, x, row));
         assert!(own, "split={split_grid}: the active band's rock stays");
@@ -3016,14 +3016,14 @@ fn building_fades_plants_in_front_and_stops_them_hiding_creatures() {
         let mut bare = make(false);
         let water = render(gpu, &mut bare, format);
         assert!(off != water, "split={split_grid}: the leaves show");
-        tank.set_building(building(back, Hide));
+        tank.set_building(Some(building(back, Hide)));
         let hidden = render(gpu, &mut tank, format);
         let worst = max_diff(&hidden, &water);
         assert!(
             worst <= 16,
             "split={split_grid}: hidden plants leave bare water (off by {worst})"
         );
-        tank.set_building(building(back, Ghost));
+        tank.set_building(Some(building(back, Ghost)));
         let ghosted = render(gpu, &mut tank, format);
         // Somewhere a leaf pixel is part way to the water.
         let faded = (0..W * H).any(|i| {
@@ -3100,13 +3100,13 @@ fn building_stops_a_hidden_or_ghosted_rock_hiding_a_fish_behind_it() {
         let fish_only = render_sized(gpu, &mut empty, format, size);
         assert!(max_diff(&off, &fish_only) > 8, "the rock hides the fish");
 
-        tank.set_building(building(band, Hide));
+        tank.set_building(Some(building(band, Hide)));
         let hidden = render_sized(gpu, &mut tank, format, size);
         assert!(
             max_diff(&hidden, &fish_only) <= 16,
             "split={split_grid}: with the rock hidden the fish shows"
         );
-        tank.set_building(building(band, Ghost));
+        tank.set_building(Some(building(band, Ghost)));
         let ghosted = render_sized(gpu, &mut tank, format, size);
         let fish_px = (22 * 4..27 * 4).any(|y: usize| {
             (36 * 4..45 * 4).any(|x: usize| {
@@ -3161,17 +3161,17 @@ fn building_hides_and_ghosts_a_device_in_front_of_the_active_band() {
         let water = render_sized(gpu, &mut empty, format, size);
         assert!(max_diff(&off, &water) > 16, "the bubbler shows");
         // Building in band 4: a device built in band 1 is in front.
-        tank.set_building(building(4, Hide));
+        tank.set_building(Some(building(4, Hide)));
         let hidden = render_sized(gpu, &mut tank, format, size);
         assert!(
             max_diff(&hidden, &water) <= 16,
             "split={split_grid}: the device in front is hidden"
         );
-        tank.set_building(building(4, Ghost));
+        tank.set_building(Some(building(4, Ghost)));
         let ghosted = render_sized(gpu, &mut tank, format, size);
         assert!(ghosted != off && ghosted != hidden);
         // Building in its own band leaves it as it was.
-        tank.set_building(building(1, Hide));
+        tank.set_building(Some(building(1, Hide)));
         assert!(render_sized(gpu, &mut tank, format, size) == off);
     }
 }

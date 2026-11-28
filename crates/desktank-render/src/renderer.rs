@@ -56,7 +56,7 @@ pub struct Building {
 }
 
 /// The opacity a ghosted band keeps.
-const GHOST_OPACITY: f32 = 0.3;
+const GHOST_OPACITY: f32 = 0.35;
 
 impl Building {
     /// The shader's `building` vec4: the active band plus one (0 when off,
@@ -2380,7 +2380,6 @@ mod tests {
             front: FrontBands::Ghost,
         }));
         assert_eq!(ghost, [4.0, GHOST_OPACITY, 0.0, 0.0]);
-        assert!(GHOST_OPACITY > 0.0 && GHOST_OPACITY < 1.0);
         let hide = Building::uniform(Some(Building {
             band: 0,
             front: FrontBands::Hide,

@@ -1279,14 +1279,15 @@ impl WebTank {
     pub fn set_building(&mut self, on: bool, band: u8, hide: bool) {
         let band = band.min(desktank_sim::DEPTH_BANDS - 1);
         self.tools.set_active_band(on.then_some(band));
-        self.tank.set_building(on.then_some(desktank_render::Building {
-            band,
-            front: if hide {
-                desktank_render::FrontBands::Hide
-            } else {
-                desktank_render::FrontBands::Ghost
-            },
-        }));
+        self.tank
+            .set_building(on.then_some(desktank_render::Building {
+                band,
+                front: if hide {
+                    desktank_render::FrontBands::Hide
+                } else {
+                    desktank_render::FrontBands::Ghost
+                },
+            }));
         self.sync_cursor();
     }
 

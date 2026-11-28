@@ -1251,6 +1251,7 @@ impl Tank {
     /// Draws a frame into `target` (`size` pixels of `format`, with
     /// `RENDER_ATTACHMENT` usage), e.g. an offscreen texture. Uploads the
     /// dirty rectangles first.
+    #[allow(clippy::too_many_lines)] // one frame's uploads and the draw's inputs
     pub fn render_to(
         &mut self,
         gpu: &Gpu,
