@@ -34,6 +34,49 @@ fn field_mode(field: Option<crate::FieldOverlay>) -> f32 {
     }
 }
 
+/// What advanced building does to the bands in front of the active one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FrontBands {
+    /// Drawn see-through, so their outlines stay readable.
+    #[default]
+    Ghost,
+    /// Not drawn at all.
+    Hide,
+}
+
+/// Advanced building (see [`crate::Tank::set_building`]): the active band
+/// and what to do with the bands in front of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Building {
+    /// The active band (0 is the front glass, [`desktank_sim::DEPTH_BANDS`] − 1
+    /// the back); a larger value counts as the back band.
+    pub band: u8,
+    /// How the bands in front of it are drawn.
+    pub front: FrontBands,
+}
+
+/// The opacity a ghosted band keeps.
+const GHOST_OPACITY: f32 = 0.3;
+
+impl Building {
+    /// The shader's `building` vec4: the active band plus one (0 when off,
+    /// so no band is in front) and the opacity the bands in front keep.
+    fn uniform(building: Option<Self>) -> [f32; 4] {
+        building.map_or([0.0; 4], |b| {
+            let opacity = match b.front {
+                FrontBands::Ghost => GHOST_OPACITY,
+                FrontBands::Hide => 0.0,
+            };
+            [
+                f32::from(b.band.min(desktank_sim::DEPTH_BANDS - 1) + 1),
+                opacity,
+                0.0,
+                0.0,
+            ]
+        })
+    }
+}
+
 /// What is drawn over the tank in one frame.
 #[derive(Clone, Copy)]
 pub struct Overlay {
@@ -52,15 +95,18 @@ pub struct Overlay {
     /// The centimetre ruler on the bottom and left edges: `Some` with the
     /// smallest art pixel in target pixels (0 for none) when shown.
     pub ruler: Option<u32>,
+    /// Advanced building: the bands in front of the active one are ghosted
+    /// or hidden.
+    pub building: Option<Building>,
 }
 
 /// Darkening of water at the floor relative to the surface.
 const DEPTH_DIM: f32 = 0.5;
 
-/// Size of the `View` uniform block in `tank.wgsl`, in bytes (272 base, the
+/// Size of the `View` uniform block in `tank.wgsl`, in bytes (288 base, the
 /// epiphyte boxes and 16 ripple vec4s).
 const VIEW_BYTES: u64 =
-    272 + (EPIPHYTE_BOXES as u64) * 16 + (desktank_sim::MAX_DEVICES as u64) * 16;
+    288 + (EPIPHYTE_BOXES as u64) * 16 + (desktank_sim::MAX_DEVICES as u64) * 16;
 /// How many boxes the shader tests a pixel against for epiphyte art: the
 /// bounds of the epiphyte plants, merged down to this many.
 const EPIPHYTE_BOXES: usize = 4;
@@ -878,6 +924,7 @@ impl Renderer {
             cursor,
             field,
             ruler,
+            building,
             ..
         } = overlay;
         let ruler = ruler.map_or([0.0; 4], |min_px| {
@@ -981,6 +1028,7 @@ impl Renderer {
             f32::from(oled_applies(overlay_water_alpha, oled)),
         ])
         .chain(ruler)
+        .chain(Building::uniform(building))
         .chain(ripple_slots.into_iter().flatten())
         .chain(epiphyte_boxes.into_iter().flatten())
         .flat_map(f32::to_le_bytes)
@@ -2123,11 +2171,12 @@ fn create_tank_pipeline(
 ) -> wgpu::RenderPipeline {
     // Per instance: top-left cell, size, atlas origin, mirror and turn,
     // frame size, look and fine atlas origin (vec2 each), then depth and
-    // the night glow and pitch rotation with upright body size (vec4s).
+    // the night glow and pitch rotation with upright body size (vec4s), and
+    // the band for advanced building.
     let attributes = wgpu::vertex_attr_array![
         0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Float32x2,
         4 => Float32x2, 5 => Float32x2, 6 => Float32x2, 7 => Float32,
-        8 => Float32x4, 9 => Float32x4
+        8 => Float32x4, 9 => Float32x4, 10 => Float32
     ];
     let instances = [Some(wgpu::VertexBufferLayout {
         array_stride: INSTANCE_BYTES,
@@ -2319,6 +2368,30 @@ mod tests {
         assert!(merged.contains(&r(0, 20)) && merged.contains(&r(100, 115)));
         assert_eq!(merge_boxes(boxes.clone(), 8), boxes);
         assert_eq!(merge_boxes(boxes, 1), vec![r(0, 310)]);
+    }
+
+    #[test]
+    fn building_packs_the_active_band_and_front_opacity() {
+        use super::{Building, FrontBands, GHOST_OPACITY};
+        // Off: band + 1 is 0, so nothing is in front of it.
+        assert_eq!(Building::uniform(None), [0.0; 4]);
+        let ghost = Building::uniform(Some(Building {
+            band: 3,
+            front: FrontBands::Ghost,
+        }));
+        assert_eq!(ghost, [4.0, GHOST_OPACITY, 0.0, 0.0]);
+        assert!(GHOST_OPACITY > 0.0 && GHOST_OPACITY < 1.0);
+        let hide = Building::uniform(Some(Building {
+            band: 0,
+            front: FrontBands::Hide,
+        }));
+        assert_eq!(hide, [1.0, 0.0, 0.0, 0.0]);
+        // Past the back band counts as the back band.
+        let back = Building::uniform(Some(Building {
+            band: 250,
+            front: FrontBands::Ghost,
+        }));
+        assert_eq!(back[0], f32::from(desktank_sim::DEPTH_BANDS));
     }
 
     #[test]
