@@ -109,6 +109,7 @@ struct Builder<'w> {
     salt: u64,
     /// Where its roots go (empty: hanging in water, a floater's).
     substrates: &'w [MaterialId],
+    band: u8,
     cells: Vec<Placed>,
     taken: BTreeMap<usize, usize>,
     /// Its base is in place (strict builds only).
@@ -116,13 +117,21 @@ struct Builder<'w> {
 }
 
 impl<'w> Builder<'w> {
-    fn new(w: &'w World, s: &'w PlantSpecies, key: u64, flip: bool, strict: bool) -> Self {
+    fn new(
+        w: &'w World,
+        s: &'w PlantSpecies,
+        key: u64,
+        flip: bool,
+        strict: bool,
+        band: u8,
+    ) -> Self {
         Self {
             w,
             strict,
             mir: if flip { -1 } else { 1 },
             salt: splitmix64((u64::from(s.id.0) << 56) ^ key),
             substrates: s.form.substrates().unwrap_or(&[]),
+            band,
             cells: Vec::new(),
             taken: BTreeMap::new(),
             core: true,
@@ -152,11 +161,8 @@ impl<'w> Builder<'w> {
     /// Whether the cell at `(x, y)` is substrate the plant roots in (any
     /// cell, for an ideal build).
     fn substrate(&self, x: i64, y: i64) -> bool {
-        self.index(x, y).is_some()
-            && (!self.strict
-                || self
-                    .material(x, y)
-                    .is_some_and(|m| self.substrates.contains(&m)))
+        self.index(x, y)
+            .is_some_and(|i| !self.strict || self.w.rootable(i, self.substrates, self.band))
     }
 
     /// Water with air above it (any cell, for an ideal build).
@@ -284,6 +290,18 @@ impl World {
         y: i64,
         flip: bool,
     ) -> Option<PlantGhost> {
+        self.plant_placement_in(species, stage, x, y, flip, self.build_band)
+    }
+
+    pub(crate) fn plant_placement_in(
+        &self,
+        species: PlantSpeciesId,
+        stage: PlantStage,
+        x: i64,
+        y: i64,
+        flip: bool,
+        chosen: Option<u8>,
+    ) -> Option<PlantGhost> {
         let table = Arc::clone(&self.plants.species);
         let s = table.get(species)?;
         let (px, py) = (
@@ -297,10 +315,11 @@ impl World {
             ),
             _ => (px, py),
         };
-        let snapped = self.plant_anchor(s, ax, ay);
+        let band = self.next_plant_band(chosen);
+        let snapped = self.plant_anchor(s, ax, ay, band);
         let cap_ok = self.plants.table.len() < self.plants.cap.min(usize::from(u16::MAX));
         let mut ghost = snapped.and_then(|(sx, sy)| {
-            let (cells, core) = self.build_plant(s, stage, (sx, sy), (px, flip), true);
+            let (cells, core) = self.build_plant(s, stage, (sx, sy), (px, flip), true, band);
             (core && !cells.is_empty()).then_some((cells, cap_ok))
         });
         if ghost.is_none() {
@@ -309,7 +328,7 @@ impl World {
                 Form::Floater(_) => (ax, self.surface_row as i64),
                 _ => (ax, ay),
             };
-            let (cells, _) = self.build_plant(s, stage, base, (px, flip), false);
+            let (cells, _) = self.build_plant(s, stage, base, (px, flip), false, band);
             ghost = Some((cells, false));
         }
         let (cells, fits) = ghost?;
@@ -379,11 +398,11 @@ impl World {
 
     /// Where the base of a plant of `s` goes for a pointer at `(x, y)`, if
     /// it can stand near it.
-    fn plant_anchor(&self, s: &PlantSpecies, x: i64, y: i64) -> Option<(i64, i64)> {
+    fn plant_anchor(&self, s: &PlantSpecies, x: i64, y: i64, band: u8) -> Option<(i64, i64)> {
         let (cx, cy) = (x as usize, y as usize);
         match &s.form {
             Form::Stem(_) | Form::Rosette(_) | Form::Carpet(_) => {
-                self.rooted_anchor(s.form.substrates()?, cx, cy)
+                self.rooted_anchor(s.form.substrates()?, cx, cy, band)
             }
             Form::Epiphyte(EpiphyteForm { on, .. }) | Form::Mat(MatForm { on, .. }) => {
                 self.cling_anchor(on, cx, cy)
@@ -417,8 +436,9 @@ impl World {
         substrates: &[MaterialId],
         cx: usize,
         cy: usize,
+        band: u8,
     ) -> Option<(usize, usize)> {
-        let sub = |y: usize| substrates.contains(&self.cell_material(cx, y));
+        let sub = |y: usize| self.rootable(y * self.width + cx, substrates, band);
         let mut y = cy;
         let mut climbed = 0;
         while y > 0 && sub(y) && climbed < CLIMB {
@@ -526,6 +546,7 @@ impl World {
         anchor: (i64, i64),
         (pivot, flip): (i64, bool),
         strict: bool,
+        band: u8,
     ) -> (Vec<Placed>, bool) {
         let key = ((pivot as u64) << 20) ^ anchor.1 as u64;
         let cap = s.growth.size.max(1) as usize;
@@ -536,7 +557,7 @@ impl World {
         let mature = stage == PlantStage::Mature;
         let mut last = None;
         for _ in 0..24 {
-            let mut b = Builder::new(self, s, key, flip, strict);
+            let mut b = Builder::new(self, s, key, flip, strict, band);
             match &s.form {
                 Form::Stem(f) => gen_stem(&mut b, f, s.look.leaf, frac, anchor),
                 Form::Rosette(f) | Form::Carpet(f) => gen_rosette(&mut b, f, frac, mature, anchor),
@@ -552,7 +573,7 @@ impl World {
             }
             frac *= 0.92;
         }
-        let mut b = last.unwrap_or_else(|| Builder::new(self, s, key, flip, strict));
+        let mut b = last.unwrap_or_else(|| Builder::new(self, s, key, flip, strict, band));
         b.cells.truncate(cap);
         (b.cells, b.core)
     }

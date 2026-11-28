@@ -288,8 +288,8 @@ impl Tools {
         }
     }
 
-    /// The depth band rigid bodies, ornaments, plants and devices are built
-    /// in, if one is chosen (`None`: as before, each in its own band).
+    /// The chosen depth band for newly built substrate, rigid bodies,
+    /// ornaments, plants and devices. `None` uses their default bands.
     #[must_use]
     pub fn active_band(&self) -> Option<u8> {
         self.active_band
@@ -338,7 +338,14 @@ impl Tools {
         let species = self.selected_plant()?;
         let stage = self.plant_start(world)?.stage()?;
         let (x, y) = self.pointer?;
-        world.plant_placement(species, stage, x, y, self.flip)
+        world.plant_placement_in(
+            species,
+            stage,
+            x,
+            y,
+            self.flip,
+            self.active_band.or(world.build_band()),
+        )
     }
 
     /// The ghost of the device the place tool would put down at the

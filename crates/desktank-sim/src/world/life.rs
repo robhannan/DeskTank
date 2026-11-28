@@ -162,6 +162,8 @@ impl Registry {
 #[allow(clippy::struct_excessive_bools)] // independent dirty flags
 pub(super) struct Life {
     pub(super) eco: Ecology,
+    /// Whether ecology uses the cell state of each material.
+    pub(super) state_in_use: [bool; 256],
     flags: Vec<u8>,
     living: Registry,
     devices: Registry,
@@ -234,6 +236,21 @@ pub(super) struct Life {
     air: Option<MaterialId>,
 }
 
+/// Materials whose state is already used for age, nutrient charge or growth.
+fn ecology_cell_state(eco: &Ecology) -> [bool; 256] {
+    let mut state_in_use = [false; 256];
+    for (i, behaviour) in eco.behaviour.iter().enumerate() {
+        state_in_use[i] |= behaviour.buffer.is_some() || behaviour.decay.is_some();
+        for grow in &behaviour.grows {
+            state_in_use[usize::from(grow.makes.0)] = true;
+            if let Some(material) = grow.becomes {
+                state_in_use[usize::from(material.0)] = true;
+            }
+        }
+    }
+    state_in_use
+}
+
 impl Life {
     /// Life for a `size` (width, height) grid of `chunks` chunks; the
     /// random ticks also visit `plants` (plant parts, seeds and cuttings,
@@ -301,6 +318,7 @@ impl Life {
         let fw = field.width();
         let blocks = fw * field.height();
         Self {
+            state_in_use: ecology_cell_state(&eco),
             eco,
             flags,
             living: Registry::new(LIVING, chunks),
@@ -1823,7 +1841,7 @@ impl World {
                                 t_watery
                             };
                         if ok {
-                            self.swap(i, j);
+                            self.swap_substrate(i, j);
                             break;
                         }
                     }

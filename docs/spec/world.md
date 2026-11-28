@@ -137,6 +137,11 @@
       along a free path. A pile settles when each row overhangs the one
       below by at least its run, so the mean slope is exactly the repose
       angle, deterministically and on both flanks (measured 34.8–34.9°).
+  - Substrate grains fill from a front depth band to the back glass
+    (D31). Pouring in a building band sets that front band. A pour
+    without a chosen band and grains in older saves start at band 0.
+    Front grains settle under back grains, so a cross-section can rise
+    towards the back while each band keeps its angle of repose.
   - Liquids that are blocked below spread sideways.
     - <a id="liquid-levelling"></a>*T1:* after down and the two
       diagonals, a liquid looks sideways along a free path up to

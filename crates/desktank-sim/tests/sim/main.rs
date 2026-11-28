@@ -38,6 +38,7 @@ mod quirks;
 mod save;
 mod schooling;
 mod sponge_filter;
+mod substrate_bands;
 mod surface_ripples;
 mod tetra_feeding;
 mod time_ratio;

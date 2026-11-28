@@ -25,7 +25,7 @@
 //! for 14, `save::v15::Save` for 15, `save::v16::Save` for 16,
 //! `save::v17::Save` for 17, `save::v18::Save` for 18,
 //! `save::v19::Save` for 19, `save::v20::Save` for 20, `save::v21::Save`
-//! for 21).
+//! for 21, `save::v22::Save` for 22).
 //! The grid inside it is stored
 //! as planes: material and state run-length encoded, colour noise as its
 //! difference from the noise a fresh tank has there (mostly zero runs for
@@ -61,7 +61,8 @@
 //! action commitment. Older saves start without either. Version 21 adds the
 //! depth band each rigid body, plant and device was built in (D21); older
 //! saves keep the bands bodies and plants derive from the seed and their id,
-//! and devices lie against the back glass.
+//! and devices lie against the back glass. Version 22 adds substrate
+//! front bands. Older grains fill the whole depth.
 //! Random streams are derived from `(seed, tick, stream)` (SPEC
 //! §2.1), so no generator state is stored. Lookups built from the material,
 //! species and reaction tables are rebuilt on load; the tables come from
@@ -125,6 +126,7 @@ pub(crate) mod v19;
 pub(crate) mod v2;
 pub(crate) mod v20;
 pub(crate) mod v21;
+pub(crate) mod v22;
 pub(crate) mod v3;
 pub(crate) mod v4;
 pub(crate) mod v5;
@@ -136,7 +138,7 @@ pub(crate) mod v9;
 /// The first eight bytes of every save.
 pub const MAGIC: [u8; 8] = *b"DeskTank";
 /// The format version [`encode`] writes.
-pub const FORMAT_VERSION: u16 = 21;
+pub const FORMAT_VERSION: u16 = 22;
 /// Envelope header size in bytes.
 pub const HEADER_LEN: usize = 20;
 /// Largest uncompressed payload a save may declare (256 MiB): bounds the
@@ -183,7 +185,7 @@ pub enum SaveError {
 /// Encodes `world` as a save file of the current [`FORMAT_VERSION`].
 #[must_use]
 pub fn encode(world: &World) -> Vec<u8> {
-    let snapshot = world.to_v21();
+    let snapshot = world.to_v22();
     // Serialising plain data to a Vec can't fail.
     let raw = postcard::to_allocvec(&snapshot).unwrap_or_default();
     wrap(FORMAT_VERSION, &raw)
@@ -214,6 +216,7 @@ fn wrap(version: u16, raw: &[u8]) -> Vec<u8> {
 pub fn decode(bytes: &[u8], materials: MaterialTable) -> Result<World, SaveError> {
     let (version, payload) = open(bytes)?;
     let mut world = match version {
+        22 => World::from_v22(decode_snapshot(payload)?, materials)?,
         21 => World::from_v21(decode_snapshot(payload)?, materials)?,
         20 => World::from_v20(decode_snapshot(payload)?, materials)?,
         19 => World::from_v19(decode_snapshot(payload)?, materials)?,
@@ -224,12 +227,14 @@ pub fn decode(bytes: &[u8], materials: MaterialTable) -> Result<World, SaveError
         14 => World::from_v14(decode_snapshot(payload)?, materials)?,
         13 => World::from_v13(decode_snapshot(payload)?, materials)?,
         12 => World::from_v12(decode_snapshot(payload)?, materials)?,
-        _ => {
-            let mut world = decode_v11(version, payload, materials)?;
-            world.adopt_legacy_outlets();
-            world
-        }
+        _ => decode_v11(version, payload, materials)?,
     };
+    if version < 22 {
+        world.migrate_substrate_bands();
+    }
+    if version < 12 {
+        world.adopt_legacy_outlets();
+    }
     if version < 17 {
         world.migrate_algae();
     }
@@ -413,6 +418,36 @@ pub(crate) fn unrun<T: Copy>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v21_substrate_loads_in_band_zero_with_its_nutrient_charge() {
+        let materials = MaterialTable::builtin().unwrap();
+        let soil = materials.id("aquasoil").unwrap();
+        let sand = materials.id("sand").unwrap();
+        let mut world = World::new(
+            crate::WorldConfig {
+                width: 16,
+                height: 16,
+                ..crate::WorldConfig::default()
+            },
+            materials.clone(),
+        )
+        .unwrap();
+        world.set_cell(0, 15, soil).unwrap();
+        world.set_cell(1, 15, sand).unwrap();
+        for _ in 0..100 {
+            world.tick();
+        }
+        let charge = world.cell(0, 15).unwrap().state;
+        assert!(charge > 0);
+        let old = wrap(21, &postcard::to_allocvec(&world.to_v21()).unwrap());
+        let migrated = decode(&old, materials).unwrap();
+        let i = 15 * migrated.width();
+        assert_eq!(migrated.substrate_front_band(i), Some(0));
+        assert_eq!(migrated.substrate_front_band(i + 1), Some(0));
+        assert_eq!(migrated.cell(0, 15).unwrap().state, charge);
+        assert_eq!(migrated.state_hash(), world.state_hash());
+    }
 
     #[test]
     fn v21_saves_build_bands_and_v20_migrates_to_derived_and_default_bands() {

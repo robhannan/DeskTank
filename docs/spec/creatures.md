@@ -158,9 +158,12 @@
   a plant cell only within one band of it. Rigid bodies (currently rock
   and driftwood) occupy a contiguous range of bands. A swimmer
   can pass in front of or behind a body wherever its band is free.
-  Substrate, glass and air span every band, and so do food and other loose particles, so a
-  creature eats from any band. Blocked by a plant, a swimmer shifts band
-  to slip past before it turns away. Species may keep to a range of
+  Substrate spans its front band through to the back glass (D31). A
+  creature can pass in front of a deeper bed, and a burrower digs and
+  backfills only grains that cover its band. Glass, air, food and other
+  loose particles span every band, so a creature eats from any band.
+  Blocked by a banded obstacle, a swimmer can shift band to slip past
+  before it turns away. Species may keep to a range of
   bands (`bands`, every band by default). Creatures and corpses are drawn
   back to front by depth; a plant cell in a band nearer the glass than a
   creature hides it where the plant's shape covers the cell (the

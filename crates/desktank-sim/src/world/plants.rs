@@ -533,23 +533,31 @@ impl World {
 
     /// Packs the renderer's depth texture, row by row in the clipped
     /// rectangle. Plant cells hold their band. Rigid cells hold their
-    /// front band plus [`DEPTH_BANDS`], and all other cells hold zero.
-    /// Returns whether the rectangle contains a plant or rigid cell.
+    /// front band plus [`DEPTH_BANDS`]. Substrate holds its front band
+    /// plus twice [`DEPTH_BANDS`]. All other cells hold zero.
+    /// Returns whether the rectangle contains any of those three cell types.
     pub fn render_bands(&self, r: Rect, out: &mut Vec<u8>) -> bool {
         self.pack_bands(r, out, true)
     }
 
-    fn pack_bands(&self, r: Rect, out: &mut Vec<u8>, rigid: bool) -> bool {
+    fn pack_bands(&self, r: Rect, out: &mut Vec<u8>, terrain: bool) -> bool {
         out.clear();
         let (x1, y1) = (r.x1.min(self.width), r.y1.min(self.height));
         let mut memo = None;
         let mut any = false;
         for y in r.y0.min(y1)..y1 {
             for i in y * self.width + r.x0.min(x1)..y * self.width + x1 {
-                let band = if rigid && self.is_rigid(i) {
+                let band = if terrain && self.is_rigid(i) {
                     Some(DEPTH_BANDS + self.body_bands_at(i).0)
                 } else {
-                    self.plant_band_with(i, &mut memo)
+                    self.plant_band_with(i, &mut memo).or_else(|| {
+                        if terrain {
+                            self.substrate_front_band(i)
+                                .map(|band| 2 * DEPTH_BANDS + band)
+                        } else {
+                            None
+                        }
+                    })
                 };
                 any |= band.is_some();
                 out.push(band.unwrap_or(0));
@@ -609,12 +617,7 @@ impl World {
     /// What plant `id`'s cell bands follow from: its own band and form.
     fn plant_depth(&self, id: u16) -> PlantDepth {
         let p = self.plants.table.get(&id);
-        // Below DEPTH_BANDS (8): exact.
-        #[allow(clippy::cast_possible_truncation)]
-        let base = p.and_then(|p| p.band).map_or_else(
-            || (self.band_mix(id, 0) % u64::from(DEPTH_BANDS)) as i32,
-            i32::from,
-        );
+        let base = i32::from(self.plant_band_for(id, p.and_then(|p| p.band)));
         let shape = match p
             .and_then(|p| self.plants.species.get(p.species))
             .map(|s| &s.form)
@@ -631,6 +634,39 @@ impl World {
             Some(Form::Ball(_)) | None => Shape::Plain,
         };
         PlantDepth { id, base, shape }
+    }
+
+    fn plant_base_band(&self, id: u16) -> u8 {
+        self.plant_band_for(id, self.plants.table.get(&id).and_then(|p| p.band))
+    }
+
+    fn plant_band_for(&self, id: u16, chosen: Option<u8>) -> u8 {
+        // Below DEPTH_BANDS (8): exact.
+        #[allow(clippy::cast_possible_truncation)]
+        chosen.unwrap_or_else(|| (self.band_mix(id, 0) % u64::from(DEPTH_BANDS)) as u8)
+    }
+
+    fn next_plant_id(&self) -> Option<u16> {
+        (self.plants.next_id..=u16::MAX)
+            .chain(1..self.plants.next_id)
+            .find(|id| !self.plants.table.contains_key(id))
+    }
+
+    // Check the band of the plant that would get the next free id. If there
+    // is no free id, the planting code will reject it at the plant cap.
+    fn next_plant_band(&self, chosen: Option<u8>) -> u8 {
+        chosen.unwrap_or_else(|| self.plant_band_for(self.next_plant_id().unwrap_or(1), None))
+    }
+
+    fn rootable(&self, i: usize, substrates: &[MaterialId], band: u8) -> bool {
+        substrates.contains(&self.cells[i].material) && !self.substrate_behind(i, band)
+    }
+
+    fn next_plant_can_root(&self, i: usize, chosen: Option<u8>) -> bool {
+        self.banded_substrate == 0
+            || self
+                .substrate_front_band(i)
+                .is_none_or(|front| front == 0 || front <= self.next_plant_band(chosen))
     }
 
     fn band_mix(&self, id: u16, key: u64) -> u64 {
@@ -852,11 +888,11 @@ impl World {
                 if self.plants.material(Part::Root).is_none() {
                     return false;
                 }
+                let band = self.plant_base_band(id);
                 // Its lowest stem cell with a substrate right below it.
                 let site = members.iter().rev().find_map(|&i| {
                     let below = self.at(i % self.width, i / self.width, 0, 1)?;
-                    (material_is(i, stem) && subs.contains(&self.cells[below].material))
-                        .then_some((i, below))
+                    (material_is(i, stem) && self.rootable(below, subs, band)).then_some((i, below))
                 });
                 let Some((i, below)) = site else {
                     return false;
@@ -1199,53 +1235,53 @@ impl World {
         parent: Option<u16>,
         band: Option<u8>,
     ) -> u16 {
-        let plants = &mut self.plants;
-        if plants.table.len() >= plants.cap.min(usize::from(u16::MAX)) {
+        if self.plants.table.len() >= self.plants.cap.min(usize::from(u16::MAX)) {
             return 0;
         }
+        let Some(id) = self.next_plant_id() else {
+            return 0;
+        };
+        let plants = &mut self.plants;
         // A fragment keeps its parent's health and colouration.
         let (health, stress, generation, colour) = parent
             .and_then(|id| plants.table.get(&id))
             .map_or((1.0, 0.0, 0, 0.0), |p| {
                 (p.health, p.stress, p.generation.saturating_add(1), p.colour)
             });
-        for _ in 0..u16::MAX {
-            let id = plants.next_id;
-            plants.next_id = plants.next_id.checked_add(1).unwrap_or(1);
-            if let std::collections::btree_map::Entry::Vacant(e) = plants.table.entry(id) {
-                e.insert(Plant {
-                    species,
-                    born: self.tick,
-                    health,
-                    energy: 0.0,
-                    parts: [0; COUNTED_PARTS],
-                    base,
-                    bounds: point(base % self.width, base / self.width),
-                    parent: parent.unwrap_or(0),
-                    generation,
-                    stress,
-                    limit: Limit::None,
-                    colour,
-                    last_update: self.tick,
-                    sums: [0.0; 3],
-                    counts: [0; 3],
-                    pending: false,
-                    idle: 0,
-                    band,
-                });
-                let drifts = plants.species.get(species).is_some_and(|s| s.form.drifts());
-                if drifts {
-                    // A bud or fragment starts moving as its parent does.
-                    let raft = parent
-                        .and_then(|p| plants.rafts.get(&p))
-                        .map_or_else(Raft::new, |r| r.child());
-                    plants.rafts.insert(id, raft);
-                }
-                plants.version += 1;
-                return id;
-            }
+        plants.next_id = id.checked_add(1).unwrap_or(1);
+        plants.table.insert(
+            id,
+            Plant {
+                species,
+                born: self.tick,
+                health,
+                energy: 0.0,
+                parts: [0; COUNTED_PARTS],
+                base,
+                bounds: point(base % self.width, base / self.width),
+                parent: parent.unwrap_or(0),
+                generation,
+                stress,
+                limit: Limit::None,
+                colour,
+                last_update: self.tick,
+                sums: [0.0; 3],
+                counts: [0; 3],
+                pending: false,
+                idle: 0,
+                band,
+            },
+        );
+        let drifts = plants.species.get(species).is_some_and(|s| s.form.drifts());
+        if drifts {
+            // A bud or fragment starts moving as its parent does.
+            let raft = parent
+                .and_then(|p| plants.rafts.get(&p))
+                .map_or_else(Raft::new, |r| r.child());
+            plants.rafts.insert(id, raft);
         }
-        0
+        plants.version += 1;
+        id
     }
 
     /// Tidies every plant edits touched (see the module docs).
@@ -1703,7 +1739,9 @@ impl World {
                         .at(x, y, 0, -1)
                         .is_some_and(|j| Some(self.cells[j].material) == self.plants.water)
             }
-            (_, Some(subs)) => below.is_some_and(|j| subs.contains(&self.cells[j].material)),
+            (_, Some(subs)) => below.is_some_and(|j| {
+                subs.contains(&self.cells[j].material) && self.next_plant_can_root(j, None)
+            }),
             (_, None) => false,
         };
         if !ready || self.response_at(s, x, y).0 <= 0.0 {
@@ -1954,11 +1992,14 @@ impl World {
         };
         let (x, y) = (i % self.width, i / self.width);
         self.write_coat(i, 0);
-        self.cells[i] = Cell {
-            material,
-            variant,
-            state: id,
-        };
+        self.replace_cell(
+            i,
+            Cell {
+                material,
+                variant,
+                state: id,
+            },
+        );
         self.mark_changed(x, y);
         if let Some(p) = self.plants.table.get_mut(&id) {
             p.parts[part.count_slot()] += 1;
@@ -2289,6 +2330,7 @@ impl World {
         let Form::Stem(f) = &s.form else {
             return Vec::new();
         };
+        let band = self.plant_base_band(id);
         let water = self.plants.water;
         let is_water = |j: usize| Some(self.cells[j].material) == water;
         let is_air_like = |j: usize| {
@@ -2478,9 +2520,7 @@ impl World {
                         let Some(j) = self.at(x, y, dx, dy) else {
                             continue;
                         };
-                        if f.substrates.contains(&self.cells[j].material)
-                            && self.lone_root(j, i, id)
-                        {
+                        if self.rootable(j, &f.substrates, band) && self.lone_root(j, i, id) {
                             sites.push(Site::new(j, Part::Root, pos + 1, ROOT_WEIGHT));
                         }
                     }
@@ -2540,7 +2580,8 @@ impl World {
         members: &[usize],
     ) -> Vec<Site> {
         let is_water = |j: usize| Some(self.cells[j].material) == self.plants.water;
-        let substrate = |j: usize| f.substrates.contains(&self.cells[j].material);
+        let band = self.plant_base_band(id);
+        let substrate = |j: usize| self.rootable(j, &f.substrates, band);
         let (bx, by) = (base % self.width, base / self.width);
         // The crown grows rightwards from the base, so its centre is fixed:
         // twice it, to keep a two-cell crown's centre whole.
@@ -2695,9 +2736,9 @@ impl World {
                 Some(Part::Runner) if pos < f.runner_limit() && self.runner_tip(x, y, id, pos) => {
                     let dir = if x < bx { -1 } else { 1 };
                     let step = if f.runner_depth == 0 {
-                        self.runner_step(x, y, dir, &f.substrates)
+                        self.runner_step(x, y, dir, &f.substrates, band)
                     } else {
-                        self.deep_runner_step(x, y, dir, f, pos)
+                        self.deep_runner_step(x, y, dir, f, pos, band)
                     };
                     if let Some(j) = step {
                         sites.push(Site::new(j, Part::Runner, pos + 1, RUNNER_WEIGHT));
@@ -2729,7 +2770,7 @@ impl World {
             for dx in [-1, 1] {
                 if let Some(j) = self.at(bx, by + 1, dx, 0)
                     && substrate(j)
-                    && self.top_layer(j) <= 2
+                    && self.top_layer(j, band) <= 2
                 {
                     sites.push(Site::new(j, Part::Runner, 1, RUNNER_WEIGHT));
                 }
@@ -2802,28 +2843,27 @@ impl World {
         y: usize,
         dir: isize,
         substrates: &[MaterialId],
+        band: u8,
     ) -> Option<usize> {
         if dir == 0 {
             return None;
         }
-        let substrate = |j: usize| substrates.contains(&self.cells[j].material);
+        let substrate = |j: usize| self.rootable(j, substrates, band);
         let ahead = self.at(x, y, dir, 0)?;
         if substrate(ahead) {
-            if self.top_layer(ahead) <= 2 {
+            if self.top_layer(ahead, band) <= 2 {
                 return Some(ahead);
             }
             return self.at(x, y, 0, -1).filter(|&j| substrate(j));
         }
-        if self.is_fluid(self.cells[ahead].material) {
+        if self.is_fluid(self.cells[ahead].material) || self.substrate_behind(ahead, band) {
             return self
                 .at(x, y, 0, 1)
-                .filter(|&j| substrate(j) && self.top_layer(j) <= 2);
+                .filter(|&j| substrate(j) && self.top_layer(j, band) <= 2);
         }
         None
     }
 
-    /// How deep the cell at `j` lies in the ground: 1 if the cell above is
-    /// open (fluid or a plant), 2 if the one above that is, else 3.
     /// The next cell of a deep runner (`runner_depth` > 0, tiger lotus
     /// type) whose tip is at `(x, y)` and `pos`: short of `spacing` it dives
     /// to `runner_depth` cells below the bed's top layer and creeps on there
@@ -2836,8 +2876,9 @@ impl World {
         dir: isize,
         f: &RosetteForm,
         pos: u8,
+        band: u8,
     ) -> Option<usize> {
-        let substrate = |j: usize| f.substrates.contains(&self.cells[j].material);
+        let substrate = |j: usize| self.rootable(j, &f.substrates, band);
         if pos >= f.spacing {
             let up = self.at(x, y, 0, -1)?;
             let m = self.cells[up].material;
@@ -2846,21 +2887,22 @@ impl World {
             }
             // Under the plant it rooted (or water, where it couldn't): it
             // is done. Under rock or the like it creeps on to get past.
-            if self.is_fluid(m) || self.plants.part(m).is_some() {
+            if self.is_fluid(m) || self.substrate_behind(up, band) || self.plants.part(m).is_some()
+            {
                 return None;
             }
-            return self.runner_step(x, y, dir, &f.substrates);
+            return self.runner_step(x, y, dir, &f.substrates, band);
         }
         let depth = f.runner_depth;
         let down = self.at(x, y, 0, 1).filter(|&j| substrate(j));
-        if self.depth_in_bed(x + y * self.width, depth) < depth
+        if self.depth_in_bed(x + y * self.width, depth, band) < depth
             && let Some(down) = down
         {
             return Some(down);
         }
         let ahead = self.at(x, y, dir, 0)?;
         if substrate(ahead) {
-            if self.depth_in_bed(ahead, depth) <= depth {
+            if self.depth_in_bed(ahead, depth, band) <= depth {
                 return Some(ahead);
             }
             // The bed rises ahead: keep to its depth.
@@ -2873,7 +2915,7 @@ impl World {
     /// How many cells of the bed (and the roots and runners in it) lie
     /// above `j` before water or a plant above the bed (0 in the top
     /// layer), counted up to `cap + 1`.
-    fn depth_in_bed(&self, j: usize, cap: u8) -> u8 {
+    fn depth_in_bed(&self, j: usize, cap: u8, band: u8) -> u8 {
         let (x, y) = (j % self.width, j / self.width);
         let mut depth = 0;
         while depth <= cap {
@@ -2882,7 +2924,7 @@ impl World {
             };
             let m = self.cells[above].material;
             let buried = matches!(self.plants.part(m), None | Some(Part::Root | Part::Runner));
-            if self.is_fluid(m) || !buried {
+            if self.is_fluid(m) || !buried || self.substrate_behind(above, band) {
                 break;
             }
             depth += 1;
@@ -2890,12 +2932,15 @@ impl World {
         depth
     }
 
-    fn top_layer(&self, j: usize) -> u8 {
+    /// 1 if the cell above is open in this band, 2 if the one above that
+    /// is, else 3. Plant cells count as open.
+    fn top_layer(&self, j: usize, band: u8) -> u8 {
         let (x, y) = (j % self.width, j / self.width);
         let open = |k: Option<usize>| {
             k.is_none_or(|k| {
                 self.is_fluid(self.cells[k].material)
                     || self.plants.part(self.cells[k].material).is_some()
+                    || self.substrate_behind(k, band)
             })
         };
         if open(self.at(x, y, 0, -1)) {
@@ -2919,6 +2964,10 @@ impl World {
         else {
             return false;
         };
+        let chosen = self.plants.table.get(&parent).and_then(|p| p.band);
+        if !self.next_plant_can_root(at, chosen) {
+            return false;
+        }
         let child = self.new_plant(species, above, Some(parent));
         if child == 0 {
             return false;
@@ -3516,5 +3565,90 @@ fn limit_from_v1(l: v1::Limit) -> Limit {
         v1::Limit::None => Limit::None,
         v1::Limit::TooLow(f) => Limit::TooLow(factor_from_v1(f)),
         v1::Limit::TooHigh(f) => Limit::TooHigh(factor_from_v1(f)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{MaterialTable, WorldConfig};
+
+    #[test]
+    fn poured_seeds_root_only_in_their_derived_band() {
+        let mut world = World::new(
+            WorldConfig {
+                width: 60,
+                height: 50,
+                water_level: 0.95,
+                seed: 530,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        let soil = world.materials().id("aquasoil").unwrap();
+        let species = world.plant_species().id("hygrophila").unwrap();
+        let band = world.plant_band_for(1, None);
+        assert!(band < DEPTH_BANDS - 1);
+        let at = 35 * world.width + 30;
+        world.plants.keep_seed = 0.0;
+        for (kind, value) in [
+            (FieldKind::Light, 0.35),
+            (FieldKind::Nutrient, 0.4),
+            (FieldKind::Co2, 1.0),
+        ] {
+            let field = world.life.field_mut(kind);
+            for i in 0..field.values().len() {
+                field.set(i, value);
+            }
+        }
+        assert_eq!(
+            world
+                .paint_plant(30, 35, 0, species, Propagule::Seeds)
+                .unwrap(),
+            1
+        );
+        let seed = world.cells[at];
+        for front in [band + 1, band] {
+            world.set_build_band(Some(front));
+            world.set_cell(30, 36, soil).unwrap();
+            world.set_build_band(Some(DEPTH_BANDS - 1));
+            assert!(world.visit_propagule(at, seed, 1));
+            assert_eq!(world.plants.table.len(), usize::from(front == band));
+        }
+        assert_eq!(world.plant_band(30, 36), Some(band));
+    }
+
+    #[test]
+    fn root_growth_stays_in_substrate_that_covers_its_band() {
+        let mut world = World::new(
+            WorldConfig {
+                width: 60,
+                height: 50,
+                water_level: 0.95,
+                seed: 530,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        let soil = world.materials().id("aquasoil").unwrap();
+        let species = world.plant_species().id("hygrophila").unwrap();
+        let base = 45 * world.width + 30;
+        let root = base + world.width;
+        let below = root + world.width;
+        for band in [3, 4] {
+            world.set_build_band(Some(band));
+            let plant = world.new_plant(species, base, None);
+            world.put_part(root, Part::Root, plant, 1);
+            world.set_build_band(Some(4));
+            world.set_cell(30, 47, soil).unwrap();
+            let species = world.plants.species.get(species).unwrap();
+            let sites = world.stem_sites(plant, base, species, &[root]);
+            assert_eq!(
+                sites
+                    .iter()
+                    .any(|site| site.at == below && site.part == Part::Root),
+                band == 4
+            );
+        }
     }
 }

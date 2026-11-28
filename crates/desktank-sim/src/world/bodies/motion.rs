@@ -434,7 +434,7 @@ impl World {
             moves.push(f);
         }
         for (&g, &f) in grains.iter().zip(&moves) {
-            self.swap(g, f);
+            self.swap_substrate(g, f);
         }
         let left = energy - 2 * cost;
         if let Some(b) = self.bodies.get_mut(&id) {

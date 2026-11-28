@@ -576,15 +576,16 @@ impl World {
             // Lift the substrate the plate displaces onto the bed above it,
             // keeping each cell exactly (material, variant and state).
             let plan = self.floor_placement_plan(&d).unwrap_or_default();
-            let moved: Vec<_> = plan
-                .iter()
-                .map(|&(cx, cy, _, _)| self.cells[cy * self.width + cx])
-                .collect();
-            for (cell, &(_, _, tx, ty)) in moved.into_iter().zip(&plan) {
+            for &(cx, cy, tx, ty) in &plan {
+                let from = cy * self.width + cx;
+                let to = ty * self.width + tx;
+                let cell = self.cells[from];
+                let band = self.substrate_front_band(from).unwrap_or(0);
                 self.write_cell(tx, ty, cell.material, &mut None);
-                let i = ty * self.width + tx;
-                self.write_coat(i, 0);
-                self.cells[i] = cell;
+                self.cells[to] = cell;
+                if band != 0 {
+                    self.mark_banded_substrate(to, band);
+                }
             }
         }
         for (cx, cy) in cells {
