@@ -15,6 +15,9 @@ export interface Settings {
   swayOnBattery: boolean;
   oled: boolean; // true black water, air and letterbox
   ruler: boolean; // centimetre ruler along the bottom and left edges
+  building: boolean; // advanced building: build in one depth band, with the bands in front ghosted or hidden
+  buildingBand: number; // the band built in while it is on: 0 is the front glass, 7 the back
+  buildingFront: string; // "ghost" or "hide": what the bands in front of it look like
   stats: boolean;
   seed: number;
   radius: number;

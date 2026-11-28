@@ -249,6 +249,37 @@
   the renderer (`Tank::set_ruler`). While off it costs nothing, and
   changing it only asks for one frame: no pipeline is rebuilt and an
   idle tank still draws no extra frames.
+- **Advanced building** (#188, D21). Things are built in one of the eight
+  depth bands, and the bands in front of it are ghosted or hidden, so the
+  player can scape behind existing structures. Off by default, and only
+  in the interactive hosts (`window` and the web): the wallpaper,
+  screensaver, lock screen and overlay never ghost. While it is on, the
+  host sets the tools' active band (`Tools::set_active_band`: rigid
+  bodies, plants, devices and ornaments placed go into it, and a
+  placement ghost shows in it) and the renderer's view
+  (`Tank::set_building(Some(Building { band, front }))`). The layer is
+  always shown, 1-based with 1 the front glass: "Layer 4 of 8 ·
+  ghosted" in a bar under the web canvas, and in the title bar of
+  `window`. It starts at layer 4, the middle. **Page Up** builds one
+  layer nearer the front glass and **Page Down** one further back;
+  **V** switches the layers in front between ghosted and hidden (the web
+  bar has Nearer, Further and Front buttons for the same). The web
+  setting "Advanced building" is saved with the layer and the ghost or
+  hide choice, and restored by Defaults to off. In `window`,
+  `[building]` in `config.toml` sets what it starts with (`advanced`,
+  `layer` 1–8 and `front` = `"ghost"` or `"hide"`, reloaded when the file
+  changes); the keys change the layer and mode for the session only.
+  Ghosted plant cells, rigid bodies, creatures and devices in front of
+  the active band keep about a third of their opacity (outlines stay
+  readable); hidden ones are not drawn. Neither occludes sprites behind it
+  any more, so a fish behind a hidden rock shows. Placement previews
+  stay fully visible. The renderer needs no second pass, texture or
+  pipeline: the setting is one `vec4` in the view uniform, and each
+  grid or sprite fragment compares its band with it (a sprite carries its
+  band, a device its front band, as a vertex attribute), so with it off
+  the cost is one uniform compare, the same single grid pass and one
+  sprite draw as ever (D21), within WebGL2's limits. Changing it asks for
+  one frame.
 
 ### 2.6 Time and persistence
 

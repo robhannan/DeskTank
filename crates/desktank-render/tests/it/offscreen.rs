@@ -2852,3 +2852,516 @@ fn epiphyte_leaves_hide_creatures_the_same_in_both_grids() {
         "pixels differ between one pass and the split grid"
     );
 }
+
+fn building(band: u8, front: desktank_render::FrontBands) -> desktank_render::Building {
+    desktank_render::Building { band, front }
+}
+
+/// The largest difference in any byte of two renders.
+fn max_diff(a: &[u8], b: &[u8]) -> u8 {
+    assert_eq!(a.len(), b.len());
+    a.iter()
+        .zip(b)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0)
+}
+
+/// The channels of `px` strictly between those of `a` and `b` (and equal to neither).
+fn between(px: [u8; 3], a: [u8; 3], b: [u8; 3]) -> bool {
+    px != a && px != b && (0..3).all(|c| px[c] >= a[c].min(b[c]) && px[c] <= a[c].max(b[c]))
+}
+
+#[test]
+fn building_hides_and_ghosts_what_is_in_front_of_the_active_band() {
+    use desktank_render::FrontBands::{Ghost, Hide};
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let size = (320, 192);
+    for split_grid in [false, true] {
+        let Some(gpu) = gpu_with(GpuOptions {
+            split_grid: Some(split_grid),
+            ..GpuOptions::default()
+        }) else {
+            return;
+        };
+        let make = |rock: bool, fish: bool| {
+            let materials = MaterialTable::builtin().unwrap();
+            let rock_id = materials.id("rock").unwrap();
+            let mut world = World::new(
+                WorldConfig {
+                    width: 80,
+                    height: 48,
+                    seed: 1,
+                    water_level: 1.0,
+                },
+                materials,
+            )
+            .unwrap();
+            if rock {
+                world.paint(40, 24, 8, rock_id, Brush::Replace).unwrap();
+            }
+            world.tick();
+            if fish {
+                let tetra = world.species().id("neon_tetra").unwrap();
+                // A fish in front of the back band, away from the rock.
+                (0..64)
+                    .find_map(|_| {
+                        let id = world.add_creature(tetra, 12, 12).unwrap();
+                        if world.creature(id).unwrap().band() < desktank_sim::DEPTH_BANDS - 1 {
+                            Some(id)
+                        } else {
+                            world.remove_creature(id);
+                            None
+                        }
+                    })
+                    .expect("a tetra in front of the back band");
+            }
+            Tank::new(world, TankConfig::default())
+        };
+        let back = desktank_sim::DEPTH_BANDS - 1;
+        let mut tank = make(true, true);
+        let (front, _) = tank.world().rigid_bands(24 * 80 + 40).unwrap();
+        assert!(front < back, "the rock starts in front of the back band");
+
+        let off = render_sized(gpu, &mut tank, format, size);
+        // Building in the back band: the rock, its fish and everything else
+        // in front of it are in front.
+        tank.set_building(Some(building(back, Hide)));
+        let hidden = render_sized(gpu, &mut tank, format, size);
+        let mut empty = make(false, false);
+        let water = render_sized(gpu, &mut empty, format, size);
+        assert!(off != water, "split={split_grid}: the rock and fish show");
+        // Water's grain differs a little between a water cell and the open
+        // water a hidden body's cell shows.
+        let worst = max_diff(&hidden, &water);
+        assert!(
+            worst <= 16,
+            "split={split_grid}: hiding the bands in front leaves bare water (off by {worst})"
+        );
+
+        tank.set_building(Some(building(back, Ghost)));
+        let ghosted = render_sized(gpu, &mut tank, format, size);
+        let at = |img: &[u8], x: usize, y: usize| {
+            let i = (y * size.0 as usize + x) * 4;
+            [img[i], img[i + 1], img[i + 2]]
+        };
+        // The rock's middle (cell (40, 24), four pixels a cell) is between
+        // its colour and the water's.
+        let (x, y) = (40 * 4 + 2, 24 * 4 + 2);
+        assert!(
+            between(at(&ghosted, x, y), at(&off, x, y), at(&water, x, y)),
+            "split={split_grid}: ghost {:?} between rock {:?} and water {:?}",
+            at(&ghosted, x, y),
+            at(&off, x, y),
+            at(&water, x, y)
+        );
+        assert!(ghosted != off && ghosted != hidden);
+
+        // Building in the rock's own band or in front of it changes nothing
+        // that is behind the active band.
+        tank.set_building(Some(building(front, Hide)));
+        let level = render_sized(gpu, &mut tank, format, size);
+        let own = (24 * 4..25 * 4).all(|row| at(&level, x, row) == at(&off, x, row));
+        assert!(own, "split={split_grid}: the active band's rock stays");
+
+        // Off again: exactly the plain tank.
+        tank.set_building(None);
+        assert!(render_sized(gpu, &mut tank, format, size) == off);
+    }
+}
+
+#[test]
+fn building_fades_plants_in_front_and_stops_them_hiding_creatures() {
+    use desktank_render::FrontBands::{Ghost, Hide};
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    for split_grid in [false, true] {
+        let Some(gpu) = gpu_with(GpuOptions {
+            split_grid: Some(split_grid),
+            ..GpuOptions::default()
+        }) else {
+            return;
+        };
+        let make = |leaves: bool| {
+            let materials = MaterialTable::builtin().unwrap();
+            let leaf = materials.id("leaf").unwrap();
+            let mut world = World::new(
+                WorldConfig {
+                    width: W as usize,
+                    height: H as usize,
+                    seed: 3,
+                    water_level: 1.0,
+                },
+                materials,
+            )
+            .unwrap();
+            if leaves {
+                world
+                    .fill_rect(
+                        desktank_sim::Rect {
+                            x0: 20,
+                            y0: 6,
+                            x1: 60,
+                            y1: 26,
+                        },
+                        leaf,
+                        Brush::Replace,
+                    )
+                    .unwrap();
+            }
+            Tank::new(world, TankConfig::default())
+        };
+        let back = desktank_sim::DEPTH_BANDS - 1;
+        let mut tank = make(true);
+        let off = render(gpu, &mut tank, format);
+        let mut bare = make(false);
+        let water = render(gpu, &mut bare, format);
+        assert!(off != water, "split={split_grid}: the leaves show");
+        tank.set_building(Some(building(back, Hide)));
+        let hidden = render(gpu, &mut tank, format);
+        let worst = max_diff(&hidden, &water);
+        assert!(
+            worst <= 16,
+            "split={split_grid}: hidden plants leave bare water (off by {worst})"
+        );
+        tank.set_building(Some(building(back, Ghost)));
+        let ghosted = render(gpu, &mut tank, format);
+        // Somewhere a leaf pixel is part way to the water.
+        let faded = (0..W * H).any(|i| {
+            let (x, y) = (i % W, i / W);
+            between(px(&ghosted, x, y), px(&off, x, y), px(&water, x, y))
+        });
+        assert!(
+            faded,
+            "split={split_grid}: ghosted plants fade towards the water"
+        );
+        tank.set_building(None);
+        assert!(render(gpu, &mut tank, format) == off);
+    }
+}
+
+#[test]
+fn building_stops_a_hidden_or_ghosted_rock_hiding_a_fish_behind_it() {
+    use desktank_render::FrontBands::{Ghost, Hide};
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let size = (320, 192);
+    for split_grid in [false, true] {
+        let Some(gpu) = gpu_with(GpuOptions {
+            split_grid: Some(split_grid),
+            ..GpuOptions::default()
+        }) else {
+            return;
+        };
+        // The fish sits behind the rock when `rock`, in the same band either way.
+        let make = |rock: bool| {
+            let materials = MaterialTable::builtin().unwrap();
+            let rock_id = materials.id("rock").unwrap();
+            let mut world = World::new(
+                WorldConfig {
+                    width: 80,
+                    height: 48,
+                    seed: 1,
+                    water_level: 1.0,
+                },
+                materials,
+            )
+            .unwrap();
+            world.paint(40, 24, 8, rock_id, Brush::Replace).unwrap();
+            world.tick();
+            let back = world.rigid_bands(24 * 80 + 40).unwrap().1;
+            let tetra = world.species().id("neon_tetra").unwrap();
+            // Behind the rock's last band.
+            let fish = (0..64)
+                .find_map(|_| {
+                    let id = world.add_creature(tetra, 15, 24).unwrap();
+                    if world.creature(id).unwrap().band() > back {
+                        Some(id)
+                    } else {
+                        world.remove_creature(id);
+                        None
+                    }
+                })
+                .expect("a tetra behind the rock");
+            assert!(world.move_creature(fish, 40, 24));
+            if !rock {
+                let water = world.materials().id("water").unwrap();
+                world.paint(40, 24, 12, water, Brush::Replace).unwrap();
+            }
+            let band = world.creature(fish).unwrap().band();
+            (Tank::new(world, TankConfig::default()), band, back)
+        };
+        let (mut tank, band, back) = make(true);
+        // The rock must cover the fish for the test to mean anything.
+        assert!(
+            band > back,
+            "the fish is behind the rock ({band} vs {back})"
+        );
+        let (mut empty, ..) = make(false);
+        let off = render_sized(gpu, &mut tank, format, size);
+        let fish_only = render_sized(gpu, &mut empty, format, size);
+        assert!(max_diff(&off, &fish_only) > 8, "the rock hides the fish");
+
+        tank.set_building(Some(building(band, Hide)));
+        let hidden = render_sized(gpu, &mut tank, format, size);
+        assert!(
+            max_diff(&hidden, &fish_only) <= 16,
+            "split={split_grid}: with the rock hidden the fish shows"
+        );
+        tank.set_building(Some(building(band, Ghost)));
+        let ghosted = render_sized(gpu, &mut tank, format, size);
+        let fish_px = (22 * 4..27 * 4).any(|y: usize| {
+            (36 * 4..45 * 4).any(|x: usize| {
+                let i = (y * size.0 as usize + x) * 4;
+                // The fish's own pixels are unchanged by a rock ghosted over it.
+                ghosted[i..i + 3] == fish_only[i..i + 3] && off[i..i + 3] != fish_only[i..i + 3]
+            })
+        });
+        assert!(
+            fish_px,
+            "split={split_grid}: the fish shows through a ghosted rock"
+        );
+    }
+}
+
+#[test]
+fn building_hides_and_ghosts_a_device_in_front_of_the_active_band() {
+    use desktank_render::FrontBands::{Ghost, Hide};
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let size = (320, 192);
+    for split_grid in [false, true] {
+        let Some(gpu) = gpu_with(GpuOptions {
+            split_grid: Some(split_grid),
+            ..GpuOptions::default()
+        }) else {
+            return;
+        };
+        let make = |device: bool| {
+            let mut world = World::new(
+                WorldConfig {
+                    width: 80,
+                    height: 48,
+                    seed: 1,
+                    water_level: 1.0,
+                },
+                MaterialTable::builtin().unwrap(),
+            )
+            .unwrap();
+            if device {
+                world.set_build_band(Some(1));
+                assert!(
+                    world
+                        .add_device(desktank_sim::DeviceKind::Bubbler, 30, 30, false)
+                        .unwrap()
+                        .is_some()
+                );
+            }
+            Tank::new(world, TankConfig::default())
+        };
+        let (mut tank, mut empty) = (make(true), make(false));
+        let off = render_sized(gpu, &mut tank, format, size);
+        let water = render_sized(gpu, &mut empty, format, size);
+        assert!(max_diff(&off, &water) > 16, "the bubbler shows");
+        // Building in band 4: a device built in band 1 is in front.
+        tank.set_building(Some(building(4, Hide)));
+        let hidden = render_sized(gpu, &mut tank, format, size);
+        assert!(
+            max_diff(&hidden, &water) <= 16,
+            "split={split_grid}: the device in front is hidden"
+        );
+        tank.set_building(Some(building(4, Ghost)));
+        let ghosted = render_sized(gpu, &mut tank, format, size);
+        assert!(ghosted != off && ghosted != hidden);
+        // Building in its own band leaves it as it was.
+        tank.set_building(Some(building(1, Hide)));
+        assert!(render_sized(gpu, &mut tank, format, size) == off);
+    }
+}
+
+/// A stone (`stone`: rock or a variety) with leaves against it, or neither:
+/// the stone shows behind some of the leaves' pixels.
+fn rock_beside_leaves(stone: &str, rock: bool) -> (Tank, u8) {
+    let materials = MaterialTable::builtin().unwrap();
+    let (rock_id, leaf) = (materials.id(stone).unwrap(), materials.id("leaf").unwrap());
+    let mut world = World::new(
+        WorldConfig {
+            width: 80,
+            height: 48,
+            seed: 1,
+            water_level: 1.0,
+        },
+        materials,
+    )
+    .unwrap();
+    if rock {
+        world.paint(40, 24, 8, rock_id, Brush::Replace).unwrap();
+        world
+            .fill_rect(
+                desktank_sim::Rect {
+                    x0: 46,
+                    y0: 27,
+                    x1: 54,
+                    y1: 30,
+                },
+                leaf,
+                Brush::Replace,
+            )
+            .unwrap();
+    }
+    world.tick();
+    let rock_front = if rock {
+        world.rigid_bands(24 * 80 + 40).unwrap().0
+    } else {
+        0
+    };
+    (Tank::new(world, TankConfig::default()), rock_front)
+}
+
+#[test]
+fn building_fades_a_rock_behind_a_hidden_plant_too() {
+    use desktank_render::FrontBands::Hide;
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let size = (320, 192);
+    let back = desktank_sim::DEPTH_BANDS - 1;
+    for (split_grid, stone) in [
+        (false, "rock"),
+        (true, "rock"),
+        (true, "dragon_stone"),
+        (true, "seiryu_stone"),
+    ] {
+        let Some(gpu) = gpu_with(GpuOptions {
+            split_grid: Some(split_grid),
+            ..GpuOptions::default()
+        }) else {
+            return;
+        };
+        let (mut tank, rock_front) = rock_beside_leaves(stone, true);
+        assert!(
+            rock_front < back,
+            "the rock starts in front of the back band"
+        );
+        let (mut empty, _) = rock_beside_leaves(stone, false);
+        let off = render_sized(gpu, &mut tank, format, size);
+        let water = render_sized(gpu, &mut empty, format, size);
+        assert!(max_diff(&off, &water) > 16, "the rock and leaves show");
+        // Everything is in front of the back band: bare water, with no rock
+        // left showing through the hidden leaves.
+        tank.set_building(Some(building(back, Hide)));
+        let hidden = render_sized(gpu, &mut tank, format, size);
+        let worst = max_diff(&hidden, &water);
+        assert!(
+            worst <= 16,
+            "split={split_grid} {stone}: hidden leaves show no stone behind them (off by {worst})"
+        );
+    }
+}
+
+#[test]
+fn building_hides_the_film_on_a_hidden_rock() {
+    use desktank_render::FrontBands::Hide;
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let size = (320, 192);
+    let back = desktank_sim::DEPTH_BANDS - 1;
+    for split_grid in [false, true] {
+        let Some(gpu) = gpu_with(GpuOptions {
+            split_grid: Some(split_grid),
+            ..GpuOptions::default()
+        }) else {
+            return;
+        };
+        let make = |film: bool| {
+            let materials = MaterialTable::builtin().unwrap();
+            let rock_id = materials.id("rock").unwrap();
+            let mut world = World::new(
+                WorldConfig {
+                    width: 80,
+                    height: 48,
+                    seed: 1,
+                    water_level: 1.0,
+                },
+                materials,
+            )
+            .unwrap();
+            world.paint(40, 24, 8, rock_id, Brush::Replace).unwrap();
+            world.tick();
+            if film {
+                let coated = (14..34)
+                    .flat_map(|y| (30..50).map(move |x| (x, y)))
+                    .filter(|&(x, y)| world.set_algae_coat(x, y, 15))
+                    .count();
+                assert!(coated > 0, "the rock's surface takes a coat");
+            }
+            Tank::new(world, TankConfig::default())
+        };
+        let (mut coated, mut bare) = (make(true), make(false));
+        let with = render_sized(gpu, &mut coated, format, size);
+        let without = render_sized(gpu, &mut bare, format, size);
+        assert!(max_diff(&with, &without) > 8, "the film shows on the rock");
+        coated.set_building(Some(building(back, Hide)));
+        bare.set_building(Some(building(back, Hide)));
+        let hidden = render_sized(gpu, &mut coated, format, size);
+        let hidden_bare = render_sized(gpu, &mut bare, format, size);
+        // The film is gone with the rock. (Strands over the water outside
+        // the rock's cells stay, so only the rock's cells are compared.)
+        let in_rock = |i: usize| {
+            let cell = |n: usize| n / 4;
+            let (x, y) = (cell(i / 4 % size.0 as usize), cell(i / 4 / size.0 as usize));
+            x.abs_diff(40).pow(2) + y.abs_diff(24).pow(2) <= 7 * 7
+        };
+        let worst = (0..hidden.len())
+            .filter(|&i| in_rock(i))
+            .map(|i| hidden[i].abs_diff(hidden_bare[i]))
+            .max()
+            .unwrap_or(0);
+        assert!(
+            worst <= 8,
+            "split={split_grid}: no film floats where the rock was (off by {worst})"
+        );
+        // It does show on the visible rock.
+        let shown = (0..with.len())
+            .filter(|&i| in_rock(i))
+            .map(|i| with[i].abs_diff(without[i]))
+            .max()
+            .unwrap_or(0);
+        assert!(shown > 8, "split={split_grid}: the film shows on the rock");
+    }
+}
+
+#[test]
+fn building_never_hides_a_placement_preview_in_front_of_the_active_band() {
+    use desktank_render::FrontBands::{Ghost, Hide};
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let size = (320, 192);
+    let back = desktank_sim::DEPTH_BANDS - 1;
+    for split_grid in [false, true] {
+        let Some(gpu) = gpu_with(GpuOptions {
+            split_grid: Some(split_grid),
+            ..GpuOptions::default()
+        }) else {
+            return;
+        };
+        let mut world = World::new(
+            WorldConfig {
+                width: 80,
+                height: 48,
+                seed: 1,
+                water_level: 1.0,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        // The preview is in band 1, in front of the band being built in.
+        world.set_build_band(Some(1));
+        let preview = world.device_placement(desktank_sim::DeviceKind::Bubbler, 30, 30, false);
+        let mut tank = Tank::new(world, TankConfig::default());
+        let water = render_sized(gpu, &mut tank, format, size);
+        tank.set_device_ghost(Some(preview));
+        let off = render_sized(gpu, &mut tank, format, size);
+        assert!(max_diff(&off, &water) > 16, "the preview shows");
+        for front in [Hide, Ghost] {
+            tank.set_building(Some(building(back, front)));
+            assert!(
+                render_sized(gpu, &mut tank, format, size) == off,
+                "split={split_grid}: the preview ignores advanced building"
+            );
+        }
+    }
+}

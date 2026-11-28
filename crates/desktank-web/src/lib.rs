@@ -1270,6 +1270,44 @@ impl WebTank {
         self.tank.oled()
     }
 
+    /// Turns advanced building on (`on`) or off: things built are put in
+    /// `band` (0 is the front glass, 7 the back), and the bands in front of
+    /// it are drawn see-through, or not at all when `hide`. Off, nothing is
+    /// ghosted and builds follow their own bands again. Only the next frame
+    /// changes; no pipeline is rebuilt.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setBuilding))]
+    pub fn set_building(&mut self, on: bool, band: u8, hide: bool) {
+        let band = band.min(desktank_sim::DEPTH_BANDS - 1);
+        self.tools.set_active_band(on.then_some(band));
+        self.tank
+            .set_building(on.then_some(desktank_render::Building {
+                band,
+                front: if hide {
+                    desktank_render::FrontBands::Hide
+                } else {
+                    desktank_render::FrontBands::Ghost
+                },
+            }));
+        self.sync_cursor();
+    }
+
+    /// The band advanced building is in, or `undefined` when it is off.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = buildingBand))]
+    #[must_use]
+    pub fn building_band(&self) -> Option<u8> {
+        self.tools.active_band()
+    }
+
+    /// Whether advanced building hides the bands in front of the active one
+    /// (else it ghosts them).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = buildingHides))]
+    #[must_use]
+    pub fn building_hides(&self) -> bool {
+        self.tank
+            .building()
+            .is_some_and(|b| b.front == desktank_render::FrontBands::Hide)
+    }
+
     /// Turns the centimetre ruler overlay on or off (off by default): ticks
     /// along the bottom and left edges. Only the next frame changes; no
     /// pipeline is rebuilt.

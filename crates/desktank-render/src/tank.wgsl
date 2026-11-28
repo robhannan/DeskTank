@@ -17,6 +17,10 @@
 // plant the grid drew there stays in front; plant cells behind it are
 // simply drawn over. Creatures and plant cells fade a little towards the
 // water colour with depth.
+// Advanced building: with a band active (view.building), plant and rigid
+// cells and sprites in bands in front of it are drawn at a reduced opacity or
+// not at all, and no longer hide what is behind them. Off, it is one uniform
+// compare per cell and sprite.
 // Night glow (the blinker): a glowing creature's instance carries its glow
 // colour and strength; fs_sprite adds it after the daylight tint, scaled
 // by the darkness (view.daylight.w), weighted per texel (outline most, eye
@@ -83,6 +87,10 @@ struct View {
     // when off), target pixels per cm (y), label step in cm (z) and the
     // smallest tick step in cm (w).
     ruler: vec4<f32>,
+    // Advanced building (`building_front`): the active band plus one (x; 0
+    // when off, so nothing is in front) and the opacity the bands in front
+    // of it keep (y; 0 hides them).
+    building: vec4<f32>,
     // Active HOB waterfall spillway ripple zones (MAX_DEVICES = 16):
     // (x0, x1_exclusive, spillway_y, flow_strength); w <= 0 terminates the list.
     ripples: array<vec4<f32>, 16>,
@@ -499,6 +507,9 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     var rgb = vec3<f32>(0.0);
     var alpha = 1.0;
     var ground_texel = texel;
+    // The cell `ground_texel` is from (its band tells how advanced building
+    // draws a rigid body there).
+    var ground_at = at;
     var water_behind = false;
     var need_ground = true;
     var plant_rgb = vec3<f32>(0.0);
@@ -509,13 +520,24 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if src.part >= 0 {
         let band = art_band(art);
         let pt = plant_texel(art, band);
-        if pt.a >= 0.999 {
+        let fade = building_fade(band);
+        if pt.a >= 0.999 && fade >= 1.0 {
             rgb = pt.rgb;
             need_ground = false;
         } else {
             plant_rgb = pt.rgb;
-            plant_alpha = pt.a;
-            if art.cover.x >= 0 && src.from_sway {
+            plant_alpha = pt.a * fade;
+            if fade < 1.0 {
+                // Advanced building: a plant in front of the active band
+                // fades over what is behind it.
+                let behind = building_behind_source(plain, at, quarter);
+                if behind.x < 0 {
+                    ground_texel = open_texel(at);
+                } else {
+                    ground_texel = textureLoad(cells, behind, 0);
+                    ground_at = behind;
+                }
+            } else if art.cover.x >= 0 && src.from_sway {
                 // An epiphyte blade drawn from another cell shows what the
                 // split ground pass shows behind the pixel's own plant
                 // source, not that cell's flat colour.
@@ -524,6 +546,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                     water_behind = true;
                 } else {
                     ground_texel = textureLoad(cells, behind, 0);
+                    ground_at = behind;
                 }
                 if plain.part == PART_RHIZOME {
                     // The rhizome under the blade, which the split grid's
@@ -542,6 +565,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                 let nbr = behind_cell(at, quarter);
                 if nbr.x >= 0 {
                     ground_texel = textureLoad(cells, nbr, 0);
+                    ground_at = nbr;
                 } else if overlay_enabled() || src.swayed_away || stem_leaf_cell(src.texel, src.part) {
                     water_behind = true;
                 } else {
@@ -556,6 +580,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let nbr = behind_cell(at, quarter);
         if nbr.x >= 0 {
             ground_texel = textureLoad(cells, nbr, 0);
+            ground_at = nbr;
         } else {
             water_behind = true;
         }
@@ -572,8 +597,18 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                 bg = ground(at, ground_texel, quarter);
             }
         }
+        var rigid = 1.0;
+        if !water_behind {
+            // Advanced building: a rigid body in front of the active band
+            // (also one behind a plant) fades towards the water.
+            rigid = rigid_fade(ground_at, ground_texel);
+            if rigid < 1.0 {
+                let open = open_bg(at, quarter, true);
+                bg = vec4<f32>(mix(open.rgb, bg.rgb, rigid), mix(open.a, bg.a, rigid));
+            }
+        }
         var under = 1.0;
-        let film = ground_film(at, ground_texel, quarter, water_behind, &under);
+        let film = ground_film(at, ground_texel, quarter, water_behind, rigid, &under);
         bg = vec4<f32>(mix(bg.rgb, film.rgb, film.a), bg.a);
         if overlay_enabled() && plant_alpha > 0.0 {
             // Match the split passes: blend in the attachment's colour space.
@@ -609,6 +644,15 @@ fn behind_source(src: GridSource, at: vec2<i32>, quarter: vec2<i32>) -> vec2<i32
         }
     }
     return at;
+}
+
+// The same under advanced building: a plant in front of the active band is
+// see-through or gone, so what is behind it shows, whatever the plant fills.
+fn building_behind_source(src: GridSource, at: vec2<i32>, quarter: vec2<i32>) -> vec2<i32> {
+    if src.part >= 0 && !src.from_sway && building_front(band_at(src.at)) {
+        return behind_cell(at, quarter);
+    }
+    return behind_source(src, at, quarter);
 }
 
 // Pass 1: the palette, the letterbox, and the ground or water each pixel
@@ -675,6 +719,37 @@ fn fs_stone_varieties(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f3
     return layer_out(grid_post(bg.rgb, cell), bg.a);
 }
 
+// Advanced building on the split grid, drawn only while a band is active and
+// after fs_ground and fs_stone_varieties: over the ground they drew, the open
+// water behind a rigid body in front of the active band (`rigid_fade`, also
+// one behind a plant), by what the body does not keep, and the water outright
+// where a see-through plant fills every cell it could show behind. fs_ground
+// has no registers to spare for any of it. Premultiplied, so its alpha is
+// the share of the ground replaced.
+@fragment
+fn fs_building_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    if outside_lens(pos.xy) || hud_at(pos.xy).a > 0.5 {
+        discard;
+    }
+    let grid_pos = (pos.xy - view.offset) / view.scale;
+    let cell = floor(grid_pos);
+    if any(cell < vec2<f32>(0.0)) || any(cell >= view.grid) {
+        discard;
+    }
+    let at = vec2<i32>(cell);
+    let quarter = quarter_of(grid_pos, cell);
+    let source = building_behind_source(grid_source(grid_pos, at, textureLoad(cells, at, 0), quarter), at, quarter);
+    var share = 1.0;
+    if source.x >= 0 {
+        share = 1.0 - rigid_fade(source, textureLoad(cells, source, 0));
+        if share <= 0.0 {
+            discard;
+        }
+    }
+    let open = open_bg(at, quarter, source.x >= 0);
+    return layer_out(grid_post(open.rgb, cell), open.a) * share;
+}
+
 // Pass 2, drawn only while a coat shows: the algae over what fs_ground drew
 // (ground_film). It would take fs_ground past Chrome 68's register limit.
 // The blend keeps the water's alpha.
@@ -692,20 +767,24 @@ fn fs_ground_film(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let texel = textureLoad(cells, at, 0);
     let quarter = quarter_of(grid_pos, cell);
     var ground_texel = texel;
+    var ground_at = at;
     var water_behind = false;
     let src = grid_source(grid_pos, at, texel, quarter);
     if (src.part >= 0 && !src.from_sway) || src.swayed_away {
         let nbr = behind_cell(at, quarter);
         if nbr.x >= 0 {
             ground_texel = textureLoad(cells, nbr, 0);
-        } else if src.swayed_away || overlay_enabled() || stem_leaf_cell(src.texel, src.part) {
+            ground_at = nbr;
+        } else if src.swayed_away || overlay_enabled() || stem_leaf_cell(src.texel, src.part)
+            || building_front(band_at(src.at)) {
             water_behind = true;
         } else {
             discard;
         }
     }
     var under = 1.0;
-    let film = ground_film(at, ground_texel, quarter, water_behind, &under);
+    let rigid = select(rigid_fade(ground_at, ground_texel), 1.0, water_behind);
+    let film = ground_film(at, ground_texel, quarter, water_behind, rigid, &under);
     if film.a <= 0.0 {
         discard;
     }
@@ -824,7 +903,11 @@ fn plant_pass_colour(pos: vec2<f32>, src: GridSource, pt: vec4<f32>, band: f32) 
     let cell = floor(grid_pos);
     var rgb = pt.rgb;
     var alpha = pt.a;
-    if pt.a >= 0.999 {
+    let fade = building_fade(band);
+    if fade < 1.0 {
+        // Advanced building: fade over the ground drawn behind the plant.
+        alpha = pt.a * fade;
+    } else if pt.a >= 0.999 {
         alpha = 1.0;
     } else if !overlay_enabled() && !src.from_sway && !src.swayed_away && behind_cell(vec2<i32>(cell), quarter_of(grid_pos, cell)).x < 0
         && !stem_leaf_cell(src.texel, src.part) {
@@ -1124,11 +1207,14 @@ fn film_over(top: vec4<f32>, bottom: vec4<f32>) -> vec4<f32> {
 // detritus, stone and wood) and its strands over water. fs_main blends it
 // over ground(); the split grid draws it in fs_ground_film, since fs_ground
 // has no registers to spare. `under` gets the opacity of what it lies over.
+// `fade` is the opacity advanced building leaves a rigid body (`rigid_fade`):
+// its coat fades with it.
 fn ground_film(
     at: vec2<i32>,
     t: vec4<f32>,
     quarter: vec2<i32>,
     water_behind: bool,
+    fade: f32,
     under: ptr<function, f32>,
 ) -> vec4<f32> {
     *under = 1.0;
@@ -1199,7 +1285,8 @@ fn ground_film(
     if !host || (!coarse_1x && style == STYLE_DETRITUS) {
         return vec4<f32>(0.0);
     }
-    return host_coat(at, p, rigid, !rigid);
+    let coat = host_coat(at, p, rigid, !rigid);
+    return vec4<f32>(coat.rgb, coat.a * fade);
 }
 
 // The glass film of one field block (8x8 cells): the front, back, left and
@@ -2492,6 +2579,46 @@ fn ground(at: vec2<i32>, t: vec4<f32>, quarter: vec2<i32>) -> vec4<f32> {
 // A plant cell's depth band (D21).
 fn band_at(at: vec2<i32>) -> f32 {
     return round(textureLoad(bands, at, 0).r * 255.0);
+}
+
+// Whether a thing in `band` is in front of the band being built in (always
+// false with advanced building off: view.building.x is 0).
+fn building_front(band: f32) -> bool {
+    return band + 0.5 < view.building.x - 1.0;
+}
+
+// The opacity of a thing in `band` under advanced building: 1 unless it is in
+// front of the active band, then the ghost opacity (0 when hidden).
+fn building_fade(band: f32) -> f32 {
+    return select(1.0, view.building.y, building_front(band));
+}
+
+// The same for the rigid cell with texel `t` at `at` (1 for any other cell).
+fn rigid_fade(at: vec2<i32>, t: vec4<f32>) -> f32 {
+    if view.building.x < 0.5 || (material_flags(t) & 128) == 0 {
+        return 1.0;
+    }
+    return building_fade(band_at(at) - RIGID_BAND_TAG);
+}
+
+// What shows in an empty cell at `at`: water below the surface, air above.
+fn open_texel(at: vec2<i32>) -> vec4<f32> {
+    let mat = max(select(view.plant_parts.w, view.plant_parts2.w, f32(at.y) < view.surface_row), 0.0);
+    return vec4<f32>(mat / 255.0, 0.0, 0.0, 0.0);
+}
+
+// The cheap background of an empty cell: what a faded rigid body shows over
+// (water at any height where `air_above` is false).
+fn open_bg(at: vec2<i32>, quarter: vec2<i32>, air_above: bool) -> vec4<f32> {
+    if air_above && f32(at.y) < view.surface_row {
+        return vec4<f32>(air_bg(at, quarter, fine_scale()), air_opacity());
+    }
+    return vec4<f32>(water_bg(at, quarter, fine_scale()), water_opacity());
+}
+
+// Whether a plant cell or rigid body in `band` hides a sprite at `depth`.
+fn occludes(band: f32, depth: f32) -> bool {
+    return band + 0.5 < depth && !building_front(band);
 }
 
 // The band of the plant art `art` shows: epiphyte blades drawn behind the
@@ -4206,6 +4333,9 @@ struct SpriteOut {
     @location(1) @interpolate(flat) look: vec2<f32>,
     // Depth in bands from the front glass (D21).
     @location(2) @interpolate(flat) depth: f32,
+    // The band advanced building compares with the active one (the depth for
+    // a creature, a device's front band).
+    @location(6) @interpolate(flat) band: f32,
     // The sampled frame: its top-left atlas texel (xy) and size in texels
     // (zw).
     @location(3) @interpolate(flat) frame: vec4<f32>,
@@ -4250,6 +4380,7 @@ fn vs_sprite(
     @location(7) depth: f32,
     @location(8) glow: vec4<f32>,
     @location(9) pitch: vec4<f32>,
+    @location(10) band: f32,
 ) -> SpriteOut {
     // Corners (0,0) (1,0) (0,1) | (0,1) (1,0) (1,1).
     let corner = vec2<f32>(
@@ -4313,6 +4444,7 @@ fn vs_sprite(
     o.frame = vec4<f32>(select(origin, fine_origin, fine), frame);
     o.look = look;
     o.depth = depth;
+    o.band = band;
     o.glow = vec4<f32>(glow.rgb, k);
     return o;
 }
@@ -4339,7 +4471,7 @@ fn hidden_by_plant(pos: vec2<f32>, depth: f32) -> bool {
         return false;
     }
     let band = art_band(art);
-    return band + 0.5 < depth && art_hides(art);
+    return occludes(band, depth) && art_hides(art);
 }
 
 // Assign each pixel that might show epiphyte art to its own split sprite
@@ -4390,7 +4522,7 @@ fn hidden_by_leaf(src: GridSource, depth: f32) -> bool {
         discard;
     }
     let band = band_at(src.at);
-    return band + 0.5 < depth && leaf_hides(src.at, src.texel, src.part, src.quarter);
+    return occludes(band, depth) && leaf_hides(src.at, src.texel, src.part, src.quarter);
 }
 
 fn hidden_by_stem(src: GridSource, depth: f32) -> bool {
@@ -4398,7 +4530,7 @@ fn hidden_by_stem(src: GridSource, depth: f32) -> bool {
         discard;
     }
     let band = band_at(src.at);
-    return band + 0.5 < depth && stem_hides(src.at, src.texel, src.part, src.quarter);
+    return occludes(band, depth) && stem_hides(src.at, src.texel, src.part, src.quarter);
 }
 
 // A sprite in front of the body's first occupied band is visible. Test the
@@ -4424,18 +4556,18 @@ fn hidden_by_rigid(pos: vec2<f32>, depth: f32) -> bool {
 // `hidden_by_rigid` with an ornament's cells whole.
 fn hidden_by_rigid_cell(pos: vec2<f32>, depth: f32) -> bool {
     let grid_pos = (pos - view.offset) / view.scale;
-    let cell = floor(grid_pos);
-    if any(cell < vec2<f32>(0.0)) || any(cell >= view.grid) {
-        return false;
-    }
-    let at = vec2<i32>(cell);
-    let t = textureLoad(cells, at, 0);
+    let at = vec2<i32>(floor(grid_pos));
+    return inside(at) && rigid_cell_hides(grid_pos, at, textureLoad(cells, at, 0), depth);
+}
+
+// `hidden_by_rigid_cell` for the cell `at` (inside the grid) with texel `t`.
+fn rigid_cell_hides(grid_pos: vec2<f32>, at: vec2<i32>, t: vec4<f32>, depth: f32) -> bool {
     let flags = material_flags(t);
     if (flags & 128) == 0 {
         return false;
     }
-    let band = band_at(at);
-    if depth < band - RIGID_BAND_TAG - 0.5 {
+    let band = band_at(at) - RIGID_BAND_TAG;
+    if depth < band - 0.5 || building_front(band) {
         return false;
     }
     let style = flags & 127;
@@ -4444,20 +4576,16 @@ fn hidden_by_rigid_cell(pos: vec2<f32>, depth: f32) -> bool {
         return true;
     }
     let mat = i32(round(t.r * 255.0));
-    return rigid_drawn(at, mat, own, quarter_of(grid_pos, cell), fine_scale());
+    return rigid_drawn(at, mat, own, quarter_of(grid_pos, floor(grid_pos)), fine_scale());
 }
 
 // Whether loose substrate (sand, gravel, aquasoil) covers the pixel at
 // `pos`: a burrower in the bed shows only where the ground drawn there is
 // open, so the cell's trimmed top (`loose_top`) shows it too.
-fn hidden_by_substrate(pos: vec2<f32>) -> bool {
-    let grid_pos = (pos - view.offset) / view.scale;
-    let cell = floor(grid_pos);
-    if any(cell < vec2<f32>(0.0)) || any(cell >= view.grid) {
+fn hidden_by_substrate(grid_pos: vec2<f32>, at: vec2<i32>, within: bool, t: vec4<f32>) -> bool {
+    if !within {
         return false;
     }
-    let at = vec2<i32>(cell);
-    let t = textureLoad(cells, at, 0);
     let style = style_of(t);
     if style != STYLE_SAND && style != STYLE_GRAVEL && style != STYLE_AQUASOIL {
         return false;
@@ -4524,26 +4652,31 @@ fn glow_weight(frame: vec4<f32>, p: vec2<f32>, t: vec4<f32>) -> f32 {
 @fragment
 fn fs_sprite(v: SpriteOut) -> @location(0) vec4<f32> {
     let p = sprite_texel(v);
-    if sprite_skipped(v, p) {
+    let grid_pos = (v.pos.xy - view.offset) / view.scale;
+    let at = vec2<i32>(floor(grid_pos));
+    let within = inside(at);
+    if sprite_skipped(v, within) {
         discard;
     }
-    let c = sprite_colour(v, p, hidden_by_plant(v.pos.xy, v.depth));
+    let c = sprite_colour(v, p, grid_pos, at, within, hidden_by_plant(v.pos.xy, v.depth));
     return sprite_out(c.rgb, c.a, v.pos.xy);
 }
 
 @fragment
 fn fs_sprite_leaves(v: SpriteOut) -> @location(0) vec4<f32> {
     let p = sprite_texel(v);
-    if sprite_skipped(v, p) {
+    let grid_pos = (v.pos.xy - view.offset) / view.scale;
+    let at = vec2<i32>(floor(grid_pos));
+    let within = inside(at);
+    if sprite_skipped(v, within) {
         discard;
     }
-    let grid_pos = (v.pos.xy - view.offset) / view.scale;
     let src = grid_plant_source(grid_pos);
     if other_sprite_pixel(grid_pos, src) {
         discard;
     }
     // A plant ghost's cells show over the plants they stand among.
-    let c = sprite_colour_without_art(v, p, v.look.x < 3.5 && hidden_by_leaf(src, v.depth));
+    let c = sprite_colour_without_art(v, p, grid_pos, at, within, v.look.x < 3.5 && hidden_by_leaf(src, v.depth));
     return vec4<f32>(out(c.rgb).rgb, c.a);
 }
 
@@ -4552,30 +4685,35 @@ fn fs_sprite_leaves(v: SpriteOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_sprite_carpets(v: SpriteOut) -> @location(0) vec4<f32> {
     let p = sprite_texel(v);
-    if sprite_skipped(v, p) {
+    let grid_pos = (v.pos.xy - view.offset) / view.scale;
+    let at = vec2<i32>(floor(grid_pos));
+    let within = inside(at);
+    if sprite_skipped(v, within) {
         discard;
     }
-    let src = grid_plant_source((v.pos.xy - view.offset) / view.scale);
+    let src = grid_plant_source(grid_pos);
     if !carpet_leaf(src) {
         discard;
     }
     var hidden = false;
     if v.look.x < 3.5 {
         let plant = plant_of(src.texel);
-        hidden = band_at(src.at) + 0.5 < v.depth
+        hidden = occludes(band_at(src.at), v.depth)
             && texel_hides(plant, carpet_cover(src.at, src.texel, src.quarter, plant));
     }
-    let c = sprite_colour_without_art(v, p, hidden);
+    let c = sprite_colour_without_art(v, p, grid_pos, at, within, hidden);
     return vec4<f32>(out(c.rgb).rgb, c.a);
 }
 
 @fragment
 fn fs_sprite_epiphytes(v: SpriteOut) -> @location(0) vec4<f32> {
     let p = sprite_texel(v);
-    if sprite_skipped(v, p) {
+    let grid_pos = (v.pos.xy - view.offset) / view.scale;
+    let at = vec2<i32>(floor(grid_pos));
+    let within = inside(at);
+    if sprite_skipped(v, within) {
         discard;
     }
-    let grid_pos = (v.pos.xy - view.offset) / view.scale;
     let src = grid_plant_source(grid_pos);
     // Rhizome pixels too, for creatures (the stem sprite pass leaves them).
     if !(epiphyte_sprite_pixel(grid_pos, src) || (v.look.x <= 2.5 && epiphyte_rhizome_pixel(src))) {
@@ -4585,7 +4723,7 @@ fn fs_sprite_epiphytes(v: SpriteOut) -> @location(0) vec4<f32> {
     if v.look.x < 3.5 {
         let art = epiphyte_art(grid_pos, src);
         if art.cover.x >= 0 {
-            hidden = art.cover.x > 0 && art_band(art) + 0.5 < v.depth
+            hidden = art.cover.x > 0 && occludes(art_band(art), v.depth)
                 && plant_opacity(plant_of(art.src.texel).r) > 0.5;
         } else if art.src.part == PART_RHIZOME {
             // No leaf over the rhizome: its own texels hide a creature
@@ -4593,11 +4731,11 @@ fn fs_sprite_epiphytes(v: SpriteOut) -> @location(0) vec4<f32> {
             let plant = plant_of(src.texel);
             let species = i32(round(plant.a * 255.0));
             let thick = i32(round(textureLoad(plant_species, vec2<i32>(SHAPES_COLUMN, species), 0).y * 255.0)) == STEM_THICK;
-            hidden = band_at(src.at) + 0.5 < v.depth && rhizome_cover(src.at, src.texel, src.quarter, thick).x != 0
+            hidden = occludes(band_at(src.at), v.depth) && rhizome_cover(src.at, src.texel, src.quarter, thick).x != 0
                 && plant_opacity(plant.r) > 0.5;
         }
     }
-    let c = sprite_colour_without_art(v, p, hidden);
+    let c = sprite_colour_without_art(v, p, grid_pos, at, within, hidden);
     return vec4<f32>(out(c.rgb).rgb, c.a);
 }
 
@@ -4606,8 +4744,7 @@ fn fs_sprite_epiphytes(v: SpriteOut) -> @location(0) vec4<f32> {
 // discards these cells), so this pass draws only them, over everything.
 @fragment
 fn fs_sprite_ornament_ghost(v: SpriteOut) -> @location(0) vec4<f32> {
-    let p = sprite_texel(v);
-    if v.look.x < 4.5 || sprite_skipped(v, p) {
+    if v.look.x < 4.5 || sprite_skipped(v, inside(vec2<i32>(floor((v.pos.xy - view.offset) / view.scale)))) {
         discard;
     }
     let c = cell_ghost(v, ornament_ghost_rgb(v));
@@ -4618,42 +4755,50 @@ fn fs_sprite_ornament_ghost(v: SpriteOut) -> @location(0) vec4<f32> {
 fn fs_sprite_stems(v: SpriteOut) -> @location(0) vec4<f32> {
     // A see-through ghost is drawn once, by the leaves pass.
     let p = sprite_texel(v);
-    if sprite_skipped(v, p) || v.look.x > 2.5 {
+    let grid_pos = (v.pos.xy - view.offset) / view.scale;
+    let at = vec2<i32>(floor(grid_pos));
+    let within = inside(at);
+    if sprite_skipped(v, within) || v.look.x > 2.5 {
         discard;
     }
     let src = plant_source(v.pos.xy);
     if epiphyte_rhizome_pixel(src) {
         discard;
     }
-    let c = sprite_colour_without_art(v, p, hidden_by_stem(src, v.depth));
+    let c = sprite_colour_without_art(v, p, grid_pos, at, within, hidden_by_stem(src, v.depth));
     return vec4<f32>(out(c.rgb).rgb, c.a);
 }
 
 // Sprite fragments drawn without looking at plants: under the palette or
-// the species card (they stay on top; creatures show beside its shorter row), and open
-// texels without a glow's halo.
-fn sprite_skipped(v: SpriteOut, p: vec2<f32>) -> bool {
+// the species card (they stay on top; creatures show beside its shorter row).
+// (Open texels without a glow's halo are discarded in `sprite_texel_colour`,
+// which has read the texel anyway.) `within` is whether the pixel's grid cell
+// is inside the grid.
+fn sprite_skipped(v: SpriteOut, within: bool) -> bool {
     if outside_lens(v.pos.xy) {
         return true;
     }
     // The drawn silhouette can reach past the upright collision box.
-    if v.unpitch.y != 0.0 && !inside(vec2<i32>(floor((v.pos.xy - view.offset) / view.scale))) {
+    if v.unpitch.y != 0.0 && !within {
         return true;
     }
     if hud_at(v.pos.xy).a > 0.5 {
         return true;
     }
-    // Plant and ornament ghosts have their own colour and coverage.
-    return v.look.x < 3.5 && frame_texel(v.frame, p).a < 0.5 && v.glow.w <= 0.0;
+    return false;
 }
 
 // A sprite fragment's colour that sprite_skipped kept, `hidden` if a nearer
 // plant covers it, before the front film and encoding (straight alpha).
-fn sprite_colour(v: SpriteOut, p: vec2<f32>, hidden: bool) -> vec4<f32> {
+fn sprite_colour(v: SpriteOut, p: vec2<f32>, grid_pos: vec2<f32>, at: vec2<i32>, within: bool, hidden: bool) -> vec4<f32> {
     if v.look.x > 3.5 {
         return cell_ghost(v, ornament_ghost_rgb(v));
     }
-    return sprite_texel_colour(v, p, hidden || (v.look.x < 2.5 && hidden_by_rigid(v.pos.xy, v.depth)));
+    var t = vec4<f32>(0.0);
+    if within {
+        t = textureLoad(cells, at, 0);
+    }
+    return sprite_texel_colour(v, p, grid_pos, at, within, t, hidden || (v.look.x < 2.5 && hidden_by_rigid(v.pos.xy, v.depth)));
 }
 
 // `sprite_colour` without the fine ornament art, for the split grid's sprite
@@ -4661,14 +4806,26 @@ fn sprite_colour(v: SpriteOut, p: vec2<f32>, hidden: bool) -> vec4<f32> {
 // (notes: web-and-webos). Creatures behind an ornament are hidden by whole
 // cells, and an ornament's ghost is discarded here: `fs_sprite_ornament_ghost`
 // draws it with its art.
-fn sprite_colour_without_art(v: SpriteOut, p: vec2<f32>, hidden: bool) -> vec4<f32> {
+fn sprite_colour_without_art(
+    v: SpriteOut,
+    p: vec2<f32>,
+    grid_pos: vec2<f32>,
+    at: vec2<i32>,
+    within: bool,
+    hidden: bool,
+) -> vec4<f32> {
     if v.look.x > 3.5 {
         if v.look.x > 4.5 {
             discard;
         }
         return cell_ghost(v, v.glow.rgb);
     }
-    return sprite_texel_colour(v, p, hidden || (v.look.x < 2.5 && hidden_by_rigid_cell(v.pos.xy, v.depth)));
+    // The grid cell under the pixel, read once for everything below.
+    var t = vec4<f32>(0.0);
+    if within {
+        t = textureLoad(cells, at, 0);
+    }
+    return sprite_texel_colour(v, p, grid_pos, at, within, t, hidden || (v.look.x < 2.5 && within && rigid_cell_hides(grid_pos, at, t, v.depth)));
 }
 
 // One cell of a placement ghost: see-through over everything and red where
@@ -4696,10 +4853,25 @@ fn ornament_ghost_rgb(v: SpriteOut) -> vec3<f32> {
 
 // A creature's or device's colour, `covered` if a plant or rigid body is in
 // front of it.
-fn sprite_texel_colour(v: SpriteOut, p: vec2<f32>, covered: bool) -> vec4<f32> {
+fn sprite_texel_colour(
+    v: SpriteOut,
+    p: vec2<f32>,
+    grid_pos: vec2<f32>,
+    at: vec2<i32>,
+    within: bool,
+    cell_texel: vec4<f32>,
+    covered: bool,
+) -> vec4<f32> {
     let texel = vec2<i32>(v.frame.xy + p);
     let t = frame_texel(v.frame, p);
     let k = v.glow.w;
+    // Advanced building: in front of the active band, a creature is a ghost
+    // or gone. (A placement ghost, looks 3 and up, never is.) One call:
+    // the sprite passes have no registers to spare for a second.
+    let fade = select(1.0, building_fade(v.band), v.look.x < 2.5);
+    if fade <= 0.0 {
+        discard;
+    }
     if t.a < 0.5 {
         // Only a glowing creature at night draws past its texels: the halo.
         if k <= 0.0 || covered {
@@ -4709,7 +4881,7 @@ fn sprite_texel_colour(v: SpriteOut, p: vec2<f32>, covered: bool) -> vec4<f32> {
         if a <= 0.0 {
             discard;
         }
-        return vec4<f32>(v.glow.rgb, a);
+        return vec4<f32>(v.glow.rgb, a * fade);
     }
     if v.look.x > 2.5 {
         // A device's placement ghost (D27): see-through over everything,
@@ -4717,7 +4889,7 @@ fn sprite_texel_colour(v: SpriteOut, p: vec2<f32>, covered: bool) -> vec4<f32> {
         let tint = select(vec3<f32>(1.0), vec3<f32>(1.0, 0.35, 0.3), v.look.y > 0.5);
         return vec4<f32>(min(t.rgb * 1.4 + 0.08, vec3<f32>(1.0)) * tint, 0.55);
     }
-    if covered || (v.look.x < 1.5 && v.look.y > 0.5 && hidden_by_substrate(v.pos.xy)) {
+    if covered || (v.look.x < 1.5 && v.look.y > 0.5 && hidden_by_substrate(grid_pos, at, within, cell_texel)) {
         discard;
     }
     var rgb = t.rgb;
@@ -4739,16 +4911,14 @@ fn sprite_texel_colour(v: SpriteOut, p: vec2<f32>, covered: bool) -> vec4<f32> {
         lit = min(lit + v.glow.rgb * e * vec3<f32>(0.55, 1.0, 0.55), vec3<f32>(1.0));
     }
     if view.algae.x > 0.0 {
-        let grid_pos = (v.pos.xy - view.offset) / view.scale;
-        let cell = floor(grid_pos);
-        let at = vec2<i32>(cell);
-        if is_water(at) {
-            let quarter = quarter_of(grid_pos, cell);
+        if within && round(cell_texel.r * 255.0) == view.plant_parts.w {
+            let quarter = quarter_of(grid_pos, floor(grid_pos));
             let fringe = coat_fringe(at, quarter, fine_scale(), v.depth);
             lit = mix(lit, fringe.rgb * view.daylight.rgb, fringe.a);
         }
     }
-    return vec4<f32>(lit, 1.0);
+    // Advanced building: in front of the active band, a ghost.
+    return vec4<f32>(lit, fade);
 }
 
 fn sprite_out(rgb: vec3<f32>, alpha: f32, pos: vec2<f32>) -> vec4<f32> {

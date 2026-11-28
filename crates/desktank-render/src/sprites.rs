@@ -61,8 +61,11 @@ const TICKS_PER_FRAME: u64 = 5;
 /// or, alive, 1 for a burrower (2), the fine frame's atlas origin (2), or -1 for a body drawn
 /// smaller than its frame, the depth in bands (1, D21), and the night glow
 /// (4): its colour (sRGB-encoded) and strength times the pulse, 0 for none.
-/// Last are the pitch's cosine and sine and the upright body size (4).
-pub const INSTANCE_FLOATS: usize = 23;
+/// Next are the pitch's cosine and sine and the upright body size (4). Last
+/// is the sprite's own band for advanced building (1): a creature's or
+/// corpse's band, a device's front band (its look's depth cue stays
+/// [`DEVICE_DEPTH`]).
+pub const INSTANCE_FLOATS: usize = 24;
 /// Atlas alpha of a glowing species' eye-white texel: it glows brighter
 /// than the body.
 pub const ALPHA_EYE: u8 = 254;
@@ -353,6 +356,7 @@ impl Atlas {
                 pitch: c.pitch(),
                 look: [look, 0.0],
                 depth: c.depth(),
+                band: f32::from(c.band()),
                 glow,
                 burrower: world
                     .species()
@@ -382,6 +386,7 @@ impl Atlas {
                 pitch: 0,
                 look: [LOOK_DEAD, c.decay()],
                 depth: f32::from(c.band()),
+                band: f32::from(c.band()),
                 // The dead don't glow.
                 glow: [0.0; 4],
                 burrower: false,
@@ -492,6 +497,7 @@ impl Atlas {
             pitch: 0,
             look,
             depth,
+            band: f32::from(d.bands.0),
             glow: [0.0; 4],
             burrower: false,
         }
@@ -586,6 +592,7 @@ fn ghost_cell(x: usize, y: usize, colour: [u8; 3], tint: f32) -> Sprite {
         pitch: 0,
         look: [LOOK_PLANT_GHOST, tint],
         depth: 0.0,
+        band: 0.0,
         glow: [red, green, blue, 0.0],
         burrower: false,
     }
@@ -661,6 +668,9 @@ pub struct Sprite {
     look: [f32; 2],
     /// Depth in bands from the front glass (D21).
     depth: f32,
+    /// The band advanced building compares with the active one (placement
+    /// ghosts are never ghosted by it).
+    band: f32,
     /// Night glow colour and strength (0 for none).
     glow: [f32; 4],
     /// A burrower: the shader hides it wherever loose substrate covers it
@@ -726,7 +736,7 @@ impl Sprite {
             self.depth,
         ]);
         out.extend_from_slice(&self.glow);
-        out.extend_from_slice(&[cos, sin, body_w, body_h]);
+        out.extend_from_slice(&[cos, sin, body_w, body_h, self.band]);
     }
 }
 
@@ -860,7 +870,7 @@ mod tests {
                 sprite.pitch = pitch;
                 out.clear();
                 sprite.push(&mut out);
-                assert_eq!(out.len(), 23);
+                assert_eq!(out.len(), 24);
                 assert_eq!(out.len(), INSTANCE_FLOATS);
                 let instance = instance_at(&out, sprite.centre);
                 let side = (width + height) * diagonal;
@@ -1339,6 +1349,46 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::float_cmp)] // bands are small whole numbers
+    fn instances_carry_the_band_advanced_building_compares() {
+        let mut w = World::new(
+            WorldConfig {
+                width: 120,
+                height: 80,
+                seed: 1,
+                water_level: 1.0,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        w.set_build_band(Some(2));
+        assert!(
+            w.add_device(DeviceKind::Bubbler, 30, 40, false)
+                .unwrap()
+                .is_some()
+        );
+        let d = w.devices().next().unwrap();
+        assert_eq!(d.bands.0, 2, "built in the chosen band");
+        let tetra = w.species().id("neon_tetra").unwrap();
+        w.add_creature(tetra, 80, 30).unwrap();
+        let atlas = Atlas::build(w.species(), w.device_kinds());
+        let (mut out, mut sprites) = (Vec::new(), Vec::new());
+        atlas.instances(&w, &mut sprites, &mut out);
+        let creature_band = f32::from(w.creatures()[0].band());
+        let mut seen = (false, false);
+        for inst in out.chunks(INSTANCE_FLOATS) {
+            // The device keeps its depth cue and carries its own band.
+            if inst[14] == DEVICE_DEPTH && inst[23] == 2.0 {
+                seen.0 = true;
+            } else if inst[23] == creature_band {
+                seen.1 = true;
+            }
+        }
+        assert_eq!(seen, (true, true), "{out:?}");
+        assert!(include_str!("tank.wgsl").contains("@location(10) band: f32"));
+    }
+
+    #[test]
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn devices_pack_within_webgl2_limits_at_their_instance_origins() {
         let mut w = World::new(
@@ -1412,6 +1462,8 @@ mod tests {
                 assert_eq!((inst[2] as usize, inst[3] as usize), (cw, sh));
                 assert_eq!(inst[9] as usize, sh * TEXELS_PER_CELL);
                 assert_eq!(inst[14], expected_depth);
+                // The band advanced building compares is the device's front band.
+                assert_eq!(inst[23], f32::from(d.bands.0));
                 let (ox, oy) = (inst[4] as usize, inst[5] as usize);
                 let (fx, fy) = (inst[12] as usize, inst[13] as usize);
                 assert!(ox + art.sprite.width <= ATLAS_WIDTH);

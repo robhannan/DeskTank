@@ -53,6 +53,19 @@ exclude_from_capture = true
 # so an OLED panel switches those pixels off. Creatures, plants, ground and
 # bubbles draw as usual. The click-through overlay ignores it.
 oled = false
+
+[building]
+# Advanced building in `desktank window` only (the wallpaper, screensaver,
+# lock screen and overlay never ghost): things are built in one of the eight
+# depth layers, and the layers in front of it are ghosted or hidden. The
+# title bar shows the layer. Page Up and Page Down move the layer nearer the
+# front glass or further back and V ghosts or hides the layers in front, for
+# the session; these are what the window starts with.
+advanced = false
+# The layer built in: 1 is the front glass, 8 the back.
+layer = 4
+# "ghost" or "hide" the layers in front of it.
+front = "ghost"
 ```
 
 Catch-up applies elapsed wall-clock time in one summarised step. Reopening

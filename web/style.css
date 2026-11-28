@@ -437,6 +437,22 @@ button.primary:focus-visible { outline-color: var(--ink); }
 
 .stats[hidden] { display: none; }
 
+/* Advanced building: the active layer, always shown while it is on. */
+.building-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 10px 0;
+  padding: 6px 10px;
+  background: var(--panel);
+  border: 2px solid var(--accent);
+}
+
+.building-bar[hidden] { display: none; }
+
+.building-bar output { font-weight: 700; font-variant-numeric: tabular-nums; }
+
 input[type="number"] {
   font: inherit;
   width: 9.5em;

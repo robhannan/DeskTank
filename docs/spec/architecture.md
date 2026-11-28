@@ -89,7 +89,10 @@ directory for custom materials and species is a stretch goal.
   and carry it; an `R8` texture beside the cell texture holds each plant
   cell's depth band, and a sprite fragment over a covered texel of a
   nearer plant cell is discarded, so the plant the grid drew stays in
-  front (D21). A versioned `R8` texture holds the per-cell algae coat
+  front (D21). With advanced building on (§2.5) a cell or sprite in a band in
+  front of the active one fades or vanishes and stops hiding sprites behind it,
+  by one compare against a view uniform: no pass or texture is added. A
+  versioned `R8` texture holds the per-cell algae coat
   (D28), each byte a variety and a density. The grid shader blends it into
   the substrate and hardscape shading in the variety's style. A
   field-resolution `RGBA8` texture holds the four glass planes in the same

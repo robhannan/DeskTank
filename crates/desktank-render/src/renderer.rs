@@ -34,6 +34,49 @@ fn field_mode(field: Option<crate::FieldOverlay>) -> f32 {
     }
 }
 
+/// What advanced building does to the bands in front of the active one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FrontBands {
+    /// Drawn see-through, so their outlines stay readable.
+    #[default]
+    Ghost,
+    /// Not drawn at all.
+    Hide,
+}
+
+/// Advanced building (see [`crate::Tank::set_building`]): the active band
+/// and what to do with the bands in front of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Building {
+    /// The active band (0 is the front glass, [`desktank_sim::DEPTH_BANDS`] − 1
+    /// the back); a larger value counts as the back band.
+    pub band: u8,
+    /// How the bands in front of it are drawn.
+    pub front: FrontBands,
+}
+
+/// The opacity a ghosted band keeps.
+const GHOST_OPACITY: f32 = 0.35;
+
+impl Building {
+    /// The shader's `building` vec4: the active band plus one (0 when off,
+    /// so no band is in front) and the opacity the bands in front keep.
+    fn uniform(building: Option<Self>) -> [f32; 4] {
+        building.map_or([0.0; 4], |b| {
+            let opacity = match b.front {
+                FrontBands::Ghost => GHOST_OPACITY,
+                FrontBands::Hide => 0.0,
+            };
+            [
+                f32::from(b.band.min(desktank_sim::DEPTH_BANDS - 1) + 1),
+                opacity,
+                0.0,
+                0.0,
+            ]
+        })
+    }
+}
+
 /// What is drawn over the tank in one frame.
 #[derive(Clone, Copy)]
 pub struct Overlay {
@@ -52,15 +95,18 @@ pub struct Overlay {
     /// The centimetre ruler on the bottom and left edges: `Some` with the
     /// smallest art pixel in target pixels (0 for none) when shown.
     pub ruler: Option<u32>,
+    /// Advanced building: the bands in front of the active one are ghosted
+    /// or hidden.
+    pub building: Option<Building>,
 }
 
 /// Darkening of water at the floor relative to the surface.
 const DEPTH_DIM: f32 = 0.5;
 
-/// Size of the `View` uniform block in `tank.wgsl`, in bytes (272 base, the
+/// Size of the `View` uniform block in `tank.wgsl`, in bytes (288 base, the
 /// epiphyte boxes and 16 ripple vec4s).
 const VIEW_BYTES: u64 =
-    272 + (EPIPHYTE_BOXES as u64) * 16 + (desktank_sim::MAX_DEVICES as u64) * 16;
+    288 + (EPIPHYTE_BOXES as u64) * 16 + (desktank_sim::MAX_DEVICES as u64) * 16;
 /// How many boxes the shader tests a pixel against for epiphyte art: the
 /// bounds of the epiphyte plants, merged down to this many.
 const EPIPHYTE_BOXES: usize = 4;
@@ -167,6 +213,9 @@ pub struct Renderer {
     variety_stones: [bool; palette::SIDE],
     /// Whether any cell holds one, as of the last upload that changed cells.
     stone_varieties_visible: bool,
+    /// Advanced building as of the last frame (the split grid draws
+    /// `fs_building_ground` while it is on).
+    building: Option<Building>,
     /// The rectangle of cells covering every plant (none: no plants), so the
     /// split grid's plant passes only draw where a plant is.
     plant_area: Option<desktank_sim::Rect>,
@@ -307,6 +356,7 @@ impl Renderer {
             plant_parts,
             variety_stones: palette::variety_stones(world.materials()),
             stone_varieties_visible: false,
+            building: None,
             plant_area: None,
             wide_blades: false,
             view: Vec::new(),
@@ -415,6 +465,26 @@ impl Renderer {
             } else {
                 self.pipelines.carpets = pipeline;
             }
+        }
+    }
+
+    /// Makes the split grid's advanced building pass (`fs_building_ground`)
+    /// the first time building is on.
+    fn create_building_ground_pipeline(&mut self, gpu: &Gpu) {
+        if gpu.split_grid && self.building.is_some() && self.pipelines.building_ground.is_none() {
+            self.pipelines.building_ground = Some(create_tank_pipeline(
+                &gpu.device,
+                &self.pipeline_layout,
+                &self.shader,
+                self.format,
+                "tank fs_building_ground",
+                "fs_building_ground",
+                Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                &[(
+                    "FRONT_IN_LAYERS",
+                    f64::from(front_in_layers(self.format, gpu.split_grid)),
+                )],
+            ));
         }
     }
 
@@ -878,6 +948,7 @@ impl Renderer {
             cursor,
             field,
             ruler,
+            building,
             ..
         } = overlay;
         let ruler = ruler.map_or([0.0; 4], |min_px| {
@@ -981,6 +1052,7 @@ impl Renderer {
             f32::from(oled_applies(overlay_water_alpha, oled)),
         ])
         .chain(ruler)
+        .chain(Building::uniform(building))
         .chain(ripple_slots.into_iter().flatten())
         .chain(epiphyte_boxes.into_iter().flatten())
         .flat_map(f32::to_le_bytes)
@@ -1031,6 +1103,8 @@ impl Renderer {
             ),
             ..layout
         };
+        self.building = overlay.building;
+        self.create_building_ground_pipeline(gpu);
         // With a camera the tank draws without the overlay, which draws in
         // screen space afterwards (the field tint belongs to the tank).
         let tank_overlay = if camera.is_some() {
@@ -1391,6 +1465,12 @@ impl Renderer {
                     && scale >= 2
                 {
                     pass.set_pipeline(stone);
+                    pass.draw(0..3, 0..1);
+                }
+                if let Some(building) = &pipelines.building_ground
+                    && self.building.is_some()
+                {
+                    pass.set_pipeline(building);
                     pass.draw(0..3, 0..1);
                 }
                 if let Some(film) = &pipelines.ground_film
@@ -2053,6 +2133,11 @@ struct Pipelines {
     /// The split grid's algae over the ground (`fs_ground_film`), drawn after `fs_ground`
     /// only while a coat or a rear or side film shows.
     ground_film: Option<wgpu::RenderPipeline>,
+    /// The split grid's advanced building over the ground
+    /// (`fs_building_ground`: the water showing through the rigid bodies in
+    /// front of the active band), drawn after `fs_ground` and the stone
+    /// varieties while building is on; made the first time it is.
+    building_ground: Option<wgpu::RenderPipeline>,
     sprites: Vec<wgpu::RenderPipeline>,
     /// The split grid's epiphyte blades (`fs_epiphytes`), drawn over the
     /// plant passes, and their occlusion of sprites; each is created on
@@ -2123,11 +2208,12 @@ fn create_tank_pipeline(
 ) -> wgpu::RenderPipeline {
     // Per instance: top-left cell, size, atlas origin, mirror and turn,
     // frame size, look and fine atlas origin (vec2 each), then depth and
-    // the night glow and pitch rotation with upright body size (vec4s).
+    // the night glow and pitch rotation with upright body size (vec4s), and
+    // the band for advanced building.
     let attributes = wgpu::vertex_attr_array![
         0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Float32x2,
         4 => Float32x2, 5 => Float32x2, 6 => Float32x2, 7 => Float32,
-        8 => Float32x4, 9 => Float32x4
+        8 => Float32x4, 9 => Float32x4, 10 => Float32
     ];
     let instances = [Some(wgpu::VertexBufferLayout {
         array_stride: INSTANCE_BYTES,
@@ -2229,6 +2315,7 @@ fn create_pipelines(
                 &constants,
             )
         }),
+        building_ground: None,
         sprites: sprite_entries
             .iter()
             .map(|entry| {
@@ -2319,6 +2406,29 @@ mod tests {
         assert!(merged.contains(&r(0, 20)) && merged.contains(&r(100, 115)));
         assert_eq!(merge_boxes(boxes.clone(), 8), boxes);
         assert_eq!(merge_boxes(boxes, 1), vec![r(0, 310)]);
+    }
+
+    #[test]
+    fn building_packs_the_active_band_and_front_opacity() {
+        use super::{Building, FrontBands, GHOST_OPACITY};
+        // Off: band + 1 is 0, so nothing is in front of it.
+        assert_eq!(Building::uniform(None), [0.0; 4]);
+        let ghost = Building::uniform(Some(Building {
+            band: 3,
+            front: FrontBands::Ghost,
+        }));
+        assert_eq!(ghost, [4.0, GHOST_OPACITY, 0.0, 0.0]);
+        let hide = Building::uniform(Some(Building {
+            band: 0,
+            front: FrontBands::Hide,
+        }));
+        assert_eq!(hide, [1.0, 0.0, 0.0, 0.0]);
+        // Past the back band counts as the back band.
+        let back = Building::uniform(Some(Building {
+            band: 250,
+            front: FrontBands::Ghost,
+        }));
+        assert_eq!(back[0], f32::from(desktank_sim::DEPTH_BANDS));
     }
 
     #[test]

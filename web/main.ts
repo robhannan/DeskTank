@@ -101,8 +101,11 @@ const AUTOSAVE_MS = 5 * 60 * 1000;
 const TIME_RATIO_MIN = 0.1; // the sim clamps to this range too
 const TIME_RATIO_MAX = 100;
 const NOTICE_MS = 6000;
+// Depth bands (D21): 0 is the front glass; advanced building starts mid-tank.
+const BUILDING_BANDS = 8;
+const BUILDING_BAND_DEFAULT = 3;
 const DEFAULTS: Readonly<Settings> = Object.freeze({
-  scale: 0, fps: "auto", field: "", avoidCursor: false, easyMode: false, catchUp: false, sway: false, swayOnBattery: false, oled: false, ruler: false, stats: true, seed: 1, radius: 3, timeRatio: 1,
+  scale: 0, fps: "auto", field: "", avoidCursor: false, easyMode: false, catchUp: false, sway: false, swayOnBattery: false, oled: false, ruler: false, building: false, buildingBand: BUILDING_BAND_DEFAULT, buildingFront: "ghost", stats: true, seed: 1, radius: 3, timeRatio: 1,
 });
 
 const params = new URLSearchParams(location.search);
@@ -164,6 +167,11 @@ const capStockOut = $<HTMLOutputElement>("set-creature-cap-stock");
 const brushInput = $<HTMLInputElement>("brush");
 const zoomSelect = $<HTMLSelectElement>("zoom");
 const flipBtn = $<HTMLButtonElement>("flip");
+const buildingBar = $("building-bar");
+const buildingLabel = $<HTMLOutputElement>("building-label");
+const buildingNearBtn = $<HTMLButtonElement>("building-near");
+const buildingFarBtn = $<HTMLButtonElement>("building-far");
+const buildingFrontBtn = $<HTMLButtonElement>("building-front");
 const paletteEl = $("palette");
 const paletteBox = $("palette-box");
 const tabsEl = $("tabs");
@@ -303,6 +311,9 @@ function loadSettings(): Settings {
     swayOnBattery: saved.swayOnBattery === true,
     oled: saved.oled === true,
     ruler: saved.ruler === true,
+    building: saved.building === true,
+    buildingBand: int(saved.buildingBand, 0, BUILDING_BANDS - 1, DEFAULTS.buildingBand),
+    buildingFront: saved.buildingFront === "hide" ? "hide" : "ghost",
     stats: typeof saved.stats === "boolean" ? saved.stats : DEFAULTS.stats,
     seed: int(saved.seed, 0, 0xffffffff, DEFAULTS.seed),
     radius: int(saved.radius, 0, 24, DEFAULTS.radius), // the tank clamps it too
@@ -336,11 +347,13 @@ function showSettings() {
   $<HTMLInputElement>("set-sway-on-battery").checked = settings.swayOnBattery;
   $<HTMLInputElement>("set-oled").checked = settings.oled;
   $<HTMLInputElement>("set-ruler").checked = settings.ruler;
+  $<HTMLInputElement>("set-building").checked = settings.building;
   $<HTMLInputElement>("set-stats").checked = settings.stats;
   seedInput.value = String(settings.seed);
   brushInput.value = String(settings.radius);
   $<HTMLOutputElement>("brush-out").value = String(settings.radius);
   statsEl.hidden = !settings.stats;
+  showBuilding();
   if (tank) {
     tank.setMaxFps(maxFps());
     tank.setFieldOverlay(settings.field);
@@ -350,6 +363,7 @@ function showSettings() {
     tank.setAllowSwayOnBattery(settings.swayOnBattery);
     tank.setOled(settings.oled);
     tank.setRuler(settings.ruler);
+    tank.setBuilding(settings.building, settings.buildingBand, settings.buildingFront === "hide");
     // The New tank preview shows its own draft, not the saved settings.
     if (stashedTank && draft) showDraftOnPreview();
     tank.setOnBattery(onBattery);
@@ -1937,6 +1951,28 @@ function showFlip() {
   }
 }
 
+// Advanced building: the band indicator (1 is the front glass) and its
+// controls, shown while the setting is on.
+function showBuilding() {
+  buildingBar.hidden = !settings.building;
+  const band = settings.buildingBand;
+  const hide = settings.buildingFront === "hide";
+  buildingLabel.value = `Layer ${band + 1} of ${BUILDING_BANDS} · ${hide ? "hidden" : "ghosted"}`;
+  buildingNearBtn.disabled = band <= 0;
+  buildingFarBtn.disabled = band >= BUILDING_BANDS - 1;
+  buildingFrontBtn.textContent = hide ? "Front: hidden" : "Front: ghosted";
+  buildingFrontBtn.setAttribute("aria-pressed", String(hide));
+}
+
+function stepBuildingBand(steps: number) {
+  const band = Math.max(0, Math.min(BUILDING_BANDS - 1, settings.buildingBand + steps));
+  if (band !== settings.buildingBand) update({ buildingBand: band });
+}
+
+function toggleBuildingFront() {
+  update({ buildingFront: settings.buildingFront === "hide" ? "ghost" : "hide" });
+}
+
 function flipDevice() {
   if (!tank.canFlipDevice()) return;
   flipBtn.setAttribute("aria-pressed", String(tank.flipDevice()));
@@ -2259,6 +2295,9 @@ function wireInput() {
   );
   zoomSelect.addEventListener("change", pickZoom);
   flipBtn.addEventListener("click", flipDevice);
+  buildingNearBtn.addEventListener("click", () => stepBuildingBand(-1));
+  buildingFarBtn.addEventListener("click", () => stepBuildingBand(1));
+  buildingFrontBtn.addEventListener("click", toggleBuildingFront);
   playBtn.addEventListener("click", () => setRunning(!tank.running()));
   stepBtn.addEventListener("click", step);
   $("feed").addEventListener("click", () => {
@@ -2362,6 +2401,12 @@ function wireInput() {
       update({ field: next });
     } else if ((e.key === "u" || e.key === "U") && !e.repeat) {
       update({ ruler: !settings.ruler });
+    } else if (settings.building && (e.key === "PageUp" || e.key === "PageDown")) {
+      // Advanced building: Page Up builds nearer the front glass, Page Down further back.
+      e.preventDefault();
+      stepBuildingBand(e.key === "PageUp" ? -1 : 1);
+    } else if (settings.building && (e.key === "v" || e.key === "V") && !e.repeat) {
+      toggleBuildingFront();
     } else if (e.key === "g" || e.key === "G" || e.key === "h" || e.key === "H") {
       // G opens the next tab, Shift+G the previous; H and Shift+H the same
       // for the open tab's sub-categories (as in desktank window; Shift,
@@ -2406,6 +2451,7 @@ function wireSettings(resetTank: () => void) {
   $("set-sway-on-battery").addEventListener("change", (e) => update({ swayOnBattery: checkedOf(e) }));
   $("set-oled").addEventListener("change", (e) => update({ oled: checkedOf(e) }));
   $("set-ruler").addEventListener("change", (e) => update({ ruler: checkedOf(e) }));
+  $("set-building").addEventListener("change", (e) => update({ building: checkedOf(e) }));
   $("set-stats").addEventListener("change", (e) => {
     update({ stats: checkedOf(e) });
     updateStats();

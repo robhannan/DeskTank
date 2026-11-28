@@ -12,7 +12,7 @@ use crate::hud::{self, BrushPreview, Magnifier, Palette, PaletteLayout};
 use crate::inspect::{InspectCard, InspectPage, Inspected, ScreenRect};
 use crate::layout::Layout;
 use crate::pacing::{FrameRequest, Pacer};
-use crate::renderer::{Overlay, Renderer};
+use crate::renderer::{Building, Overlay, Renderer};
 use crate::timer::GpuTimer;
 use crate::tour::{Stage, Tour, TourCard};
 use crate::{Gpu, TankSurface};
@@ -201,6 +201,8 @@ pub struct Tank {
     field_overlay: Option<crate::FieldOverlay>,
     /// The centimetre ruler is shown (see [`Tank::set_ruler`]).
     ruler: bool,
+    /// Advanced building (see [`Tank::set_building`]).
+    building: Option<Building>,
     /// Field version last drawn with the overlay.
     fields_drawn: u64,
     overlay_water_alpha: Option<f32>,
@@ -246,6 +248,7 @@ impl Tank {
             card_anchor: CardAnchor::default(),
             card_min_scale: 0,
             ruler: false,
+            building: None,
             inspect: InspectCard::default(),
             cursor: None,
             ghost: None,
@@ -785,6 +788,33 @@ impl Tank {
         }
     }
 
+    /// Turns advanced building's view on (`Some`) or off (`None`, the
+    /// default): plant and rigid cells, creatures and devices in the bands
+    /// in front of `band` are drawn see-through ([`crate::FrontBands::Ghost`]) or
+    /// not at all ([`crate::FrontBands::Hide`]), and no longer hide what is behind
+    /// them. Placement previews stay fully visible. Off, the tank draws as
+    /// it always did, and the mode costs one uniform compare per pixel:
+    /// there is no extra pass, pipeline or texture, and only the next frame
+    /// changes. Hosts keep it off for the wallpaper, screensaver, lock
+    /// screen and overlay, which never ghost.
+    pub fn set_building(&mut self, building: Option<Building>) {
+        // The shader treats any band past the back one as the back band.
+        let building = building.map(|b| Building {
+            band: b.band.min(desktank_sim::DEPTH_BANDS - 1),
+            ..b
+        });
+        if self.building != building {
+            self.building = building;
+            self.invalidate();
+        }
+    }
+
+    /// The advanced building view (see [`Tank::set_building`]).
+    #[must_use]
+    pub fn building(&self) -> Option<Building> {
+        self.building
+    }
+
     /// Whether OLED mode is on (see [`Tank::set_oled`]).
     #[must_use]
     pub fn oled(&self) -> bool {
@@ -1221,6 +1251,7 @@ impl Tank {
     /// Draws a frame into `target` (`size` pixels of `format`, with
     /// `RENDER_ATTACHMENT` usage), e.g. an offscreen texture. Uploads the
     /// dirty rectangles first.
+    #[allow(clippy::too_many_lines)] // one frame's uploads and the draw's inputs
     pub fn render_to(
         &mut self,
         gpu: &Gpu,
@@ -1322,6 +1353,7 @@ impl Tank {
                 magnifier: self.magnifier,
                 field: self.field_overlay,
                 ruler: self.ruler.then_some(self.card_min_scale),
+                building: self.building,
             },
             oled,
             self.timer.as_ref(),
@@ -1388,6 +1420,34 @@ impl Tank {
 mod tests {
     use super::*;
     use desktank_sim::{Brush, MaterialTable, Propagule, Rect, WorldConfig};
+
+    #[test]
+    fn building_is_off_by_default_and_a_change_asks_for_a_frame() {
+        let mut tank = settled_planted_tank();
+        assert_eq!(tank.building(), None);
+        tank.needs_frame = false;
+        tank.set_building(None);
+        assert!(!tank.needs_frame, "off to off draws nothing");
+        let on = Building {
+            band: 3,
+            front: crate::FrontBands::Hide,
+        };
+        tank.set_building(Some(on));
+        assert_eq!(tank.building(), Some(on));
+        assert!(tank.needs_frame);
+        tank.needs_frame = false;
+        tank.set_building(Some(on));
+        assert!(!tank.needs_frame, "the same view costs nothing");
+        // A band past the back one counts as the back band.
+        tank.set_building(Some(Building { band: 200, ..on }));
+        assert_eq!(
+            tank.building().map(|b| b.band),
+            Some(desktank_sim::DEPTH_BANDS - 1)
+        );
+        tank.set_building(None);
+        assert_eq!(tank.building(), None);
+        assert!(tank.needs_frame);
+    }
 
     /// Builds a settled planted tank (a mature plant on sand/rock with 0
     /// awake chunks and no excess nutrients to spawn algae).
