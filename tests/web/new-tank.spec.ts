@@ -110,6 +110,31 @@ test("presets, starter devices and Reroll update the preview", async ({ page }) 
   expect(errors).toEqual([]);
 });
 
+test("advanced building lays the presets out in depth bands", async ({ page }) => {
+  test.slow(); // WebGL2 tanks built twice.
+  const errors = watchErrors(page);
+  await openPaused(page);
+  await open(page);
+  await page.locator("#nt-preset").selectOption("nature");
+  const flat = await stateHash(page);
+  await page.getByRole("button", { name: "Cancel" }).click();
+
+  // The same draft with advanced building on is the same scape in bands.
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.locator("#set-building").check();
+  await open(page);
+  await page.locator("#nt-preset").selectOption("nature");
+  const layered = await stateHash(page);
+  expect(layered).not.toBe(flat);
+  expect(await stateHash(page), "the same draft is the same tank").toBe(layered);
+  // The created tank runs at once, so its hash moves on; the preview's
+  // equality above is what proves the layout.
+  await page.getByRole("button", { name: "Create tank" }).click();
+  await expect(panel(page)).toBeHidden();
+  expect(await page.evaluate(() => window.desktank.tank.buildingBand())).toBe(3);
+  expect(errors).toEqual([]);
+});
+
 test("the water level changes the preview's water", async ({ page }) => {
   const errors = watchErrors(page);
   await openPaused(page);

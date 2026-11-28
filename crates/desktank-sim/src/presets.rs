@@ -121,6 +121,14 @@ pub struct NewTankConfig {
     /// Whether the preset places its starter devices (presets with none
     /// ignore it).
     pub include_devices: bool,
+    /// Whether the preset lays its scape out in deliberate depth bands
+    /// (advanced building, #188): background stems and tall plants towards
+    /// the back, hardscape and rosettes in the midground, carpets and
+    /// foreground plants in front, and devices against the back glass. The
+    /// layout itself (positions, sizes) is the same either way; only the
+    /// bands differ, drawn from their own stream, so a tank built with this
+    /// off is exactly as it always was.
+    pub layered: bool,
     /// Easy mode: only old age kills (D4).
     pub easy_mode: bool,
     /// The most creatures the tank holds (clamped like
@@ -136,6 +144,7 @@ impl Default for NewTankConfig {
             world: WorldConfig::default(),
             preset: TankPreset::Empty,
             include_devices: true,
+            layered: false,
             easy_mode: false,
             population_cap: u16::try_from(DEFAULT_CREATURE_CAP).unwrap_or(u16::MAX),
             time_ratio: DEFAULT_TIME_RATIO,
@@ -170,19 +179,20 @@ impl NewTankConfig {
     /// table lacks a material the preset uses.
     pub fn build_with_materials(&self, materials: MaterialTable) -> Result<World, WorldError> {
         let mut world = World::new(self.world, materials)?;
+        let plan = Plan {
+            seed: self.world.seed,
+            include_devices: self.include_devices,
+            layered: self.layered,
+        };
         match self.preset {
             TankPreset::Empty => {}
-            TankPreset::Nature => {
-                planted::nature(&mut world, self.world.seed, self.include_devices)?;
-            }
-            TankPreset::Iwagumi => {
-                planted::iwagumi(&mut world, self.world.seed, self.include_devices)?;
-            }
-            TankPreset::Dutch => planted::dutch(&mut world, self.world.seed, self.include_devices)?,
-            TankPreset::Artificial => {
-                artificial(&mut world, self.world.seed, self.include_devices)?;
-            }
+            TankPreset::Nature => planted::nature(&mut world, plan)?,
+            TankPreset::Iwagumi => planted::iwagumi(&mut world, plan)?,
+            TankPreset::Dutch => planted::dutch(&mut world, plan)?,
+            TankPreset::Artificial => artificial(&mut world, plan)?,
         }
+        // Presets build in a band only while placing; never leave one set.
+        world.set_build_band(None);
         world.set_easy_mode(self.easy_mode);
         world.set_creature_cap(usize::from(self.population_cap));
         world.set_time_ratio(self.time_ratio);
@@ -204,6 +214,65 @@ impl World {
 
 /// Mixed into the seed so the layout stream differs from the world's own.
 const LAYOUT_SALT: u64 = 0xA27F_1C0D_5EED_7A4B;
+/// Mixed in again for the band stream, which a layered preset draws its
+/// depth bands from so the layout stream is the same with or without them.
+const BAND_SALT: u64 = 0x0DE9_7B4A_D5C1_B00D;
+
+/// What a preset is built from: the seed and the host's choices.
+#[derive(Clone, Copy)]
+struct Plan {
+    seed: u64,
+    include_devices: bool,
+    /// Lay out depth bands ([`NewTankConfig::layered`]).
+    layered: bool,
+}
+
+/// A depth band range, inclusive, from the front glass (0) to the back
+/// (`DEPTH_BANDS` − 1) a layered preset picks a band from.
+type Depth = (u8, u8);
+
+/// Carpets and foreground plants: the front bands.
+const FRONT: Depth = (0, 2);
+/// Rosettes, crypts and the like: the midground.
+const MID: Depth = (2, 5);
+/// Background stems and tall plants: the back bands.
+const BACK: Depth = (5, 7);
+/// Hardscape's front band: the focal piece takes the nearer of these and
+/// its companions sit a band or two behind it.
+const HARDSCAPE: Depth = (2, 5);
+
+/// The band stream of a layered preset: it picks bands, and nothing when
+/// the preset isn't layered.
+struct Bands(Option<Pcg32>);
+
+impl Bands {
+    fn new(plan: Plan, salt: u64) -> Self {
+        Self(plan.layered.then(|| {
+            Pcg32::new(
+                splitmix64(plan.seed ^ LAYOUT_SALT ^ BAND_SALT ^ salt),
+                0xba2d,
+            )
+        }))
+    }
+
+    /// A band in `lo..=hi`, or `None` when not layered.
+    fn pick(&mut self, (lo, hi): Depth) -> Option<u8> {
+        let rng = self.0.as_mut()?;
+        let band = between(rng, usize::from(lo), usize::from(hi));
+        u8::try_from(band).ok()
+    }
+
+    /// The front band of a focal piece of hardscape, and a way to pick its
+    /// companions' (a band or two behind it, within [`HARDSCAPE`]).
+    fn focal(&mut self) -> Option<u8> {
+        self.pick((HARDSCAPE.0, HARDSCAPE.0 + 1))
+    }
+
+    fn companion(&mut self, focal: Option<u8>) -> Option<u8> {
+        let f = focal?;
+        self.pick((f + 1, (f + 2).min(HARDSCAPE.1)))
+    }
+}
 /// The bed is this share (percent) of the tank height at its lowest and
 /// highest, never more than a third of the water.
 const BED_LOW_PCT: usize = 8;
@@ -252,6 +321,7 @@ fn place_ornament(
     rng: &mut Pcg32,
     profile: &mut [usize],
     keep_clear: &[(usize, usize)],
+    band: Option<u8>,
 ) -> Result<Option<(usize, usize)>, WorldError> {
     let w = world.width();
     let ornaments: Vec<Placeable> = Placeable::ALL
@@ -293,7 +363,10 @@ fn place_ornament(
             // `place` centres on the cell, rounding the same way it clamps.
             let (cx, cy) = (x0 + ow / 2, top + oh / 2);
             let at = |v: usize| i64::try_from(v).unwrap_or(0);
-            if world.place(what, at(cx), at(cy))? == 0 {
+            world.set_build_band(band);
+            let placed = world.place(what, at(cx), at(cy));
+            world.set_build_band(None);
+            if placed? == 0 {
                 continue;
             }
             let gravel = crate::scene::material(world, "clown_vomit_gravel")?;
@@ -313,7 +386,13 @@ fn place_ornament(
 
 /// The Artificial preset: gravel bed, (optionally) devices, one ornament,
 /// then rocks.
-fn artificial(world: &mut World, seed: u64, include_devices: bool) -> Result<(), WorldError> {
+fn artificial(world: &mut World, plan: Plan) -> Result<(), WorldError> {
+    let Plan {
+        seed,
+        include_devices,
+        ..
+    } = plan;
+    let mut bands = Bands::new(plan, 0);
     let (w, h) = (world.width(), world.height());
     let gravel = crate::scene::material(world, "clown_vomit_gravel")?;
     let rock = crate::scene::material(world, "rock")?;
@@ -337,6 +416,8 @@ fn artificial(world: &mut World, seed: u64, include_devices: bool) -> Result<(),
 
     // Devices go in first so the rocks can keep clear of where they landed.
     let mut keep_clear: Vec<(usize, usize)> = Vec::new();
+    // Devices keep their default depth, against the back glass.
+    world.set_build_band(None);
     if include_devices {
         let mid = i64::try_from(surface + water_rows / 2).unwrap_or(0);
         let w_i = i64::try_from(w).unwrap_or(0);
@@ -362,8 +443,10 @@ fn artificial(world: &mut World, seed: u64, include_devices: bool) -> Result<(),
         }
     }
 
-    // One ornament, set before the rocks so they keep clear of it.
-    if let Some(span) = place_ornament(world, &mut rng, &mut profile, &keep_clear)? {
+    // One ornament, set before the rocks so they keep clear of it. It is
+    // the focal piece: a layered tank sets it nearer than the rocks.
+    let focal = bands.focal();
+    if let Some(span) = place_ornament(world, &mut rng, &mut profile, &keep_clear, focal)? {
         keep_clear.push(span);
     }
 
@@ -395,7 +478,10 @@ fn artificial(world: &mut World, seed: u64, include_devices: bool) -> Result<(),
                 i64::try_from(cx).unwrap_or(0),
                 i64::try_from(cy).unwrap_or(0),
             );
-            world.paint(px, py, u32::try_from(r).unwrap_or(1), rock, Brush::Replace)?;
+            world.set_build_band(bands.companion(focal));
+            let painted = world.paint(px, py, u32::try_from(r).unwrap_or(1), rock, Brush::Replace);
+            world.set_build_band(None);
+            painted?;
             if let Some(body) = world.body_at(cx, cy) {
                 world.set_anchored(body, true);
             }

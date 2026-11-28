@@ -9,12 +9,15 @@
 //! and from the devices; plants are placed after it, each rooted in the bed
 //! or clinging to wood and stone, at the larger stage that stays under the
 //! surface. Everything is integer maths over the layout stream, so every
-//! platform makes the same tank.
+//! platform makes the same tank. A layered tank (advanced building, #188)
+//! builds the same layout but puts each piece in a depth band by what it is,
+//! from a stream of its own: stems at the back, hardscape and rosettes in
+//! the middle, carpets in front.
 
 use rand_core::Rng;
 use rand_pcg::Pcg32;
 
-use super::{LAYOUT_SALT, bed_profile, between, rect};
+use super::{BACK, Bands, Depth, FRONT, LAYOUT_SALT, MID, Plan, bed_profile, between, rect};
 use crate::material::MaterialId;
 use crate::plants::{PlantSpeciesId, PlantStage};
 use crate::rng::splitmix64;
@@ -78,10 +81,13 @@ struct Site {
     keep_clear: Vec<(usize, usize)>,
     /// Every hardscape dab painted so far, so new pieces keep apart.
     dabs: Vec<Dab>,
+    /// Picks the depth bands of a layered tank.
+    bands: Bands,
 }
 
 impl Site {
-    fn new(world: &World, seed: u64, salt: u64) -> Self {
+    fn new(world: &World, plan: Plan, salt: u64) -> Self {
+        let seed = plan.seed;
         let mut rng = Pcg32::new(splitmix64(seed ^ LAYOUT_SALT ^ salt), 0x91a7);
         let high_left = rng.next_u32() & 1 == 0;
         Self {
@@ -93,6 +99,7 @@ impl Site {
             high_left,
             keep_clear: Vec::new(),
             dabs: Vec::new(),
+            bands: Bands::new(plan, salt),
         }
     }
 
@@ -171,6 +178,8 @@ impl Site {
     /// `bubbler`, an air stone on the low side's bed. Their columns go in
     /// `keep_clear`.
     fn devices(&mut self, world: &mut World, bubbler: bool) -> Result<(), WorldError> {
+        // Devices keep their default place against the back glass.
+        world.set_build_band(None);
         let mid = int(self.surface + self.water_rows() / 2);
         let filter_x = int(self.col(self.w - 1));
         let bubbler_u = self.pct_between(58, 82);
@@ -210,19 +219,28 @@ impl Site {
         })
     }
 
-    /// Paints `dabs` of `material` as one glued body and remembers them.
+    /// Paints `dabs` of `material` as one glued body, built in `band` if
+    /// layered, and remembers them.
     fn paint(
         &mut self,
         world: &mut World,
         material: MaterialId,
         dabs: &[Dab],
+        band: Option<u8>,
     ) -> Result<(), WorldError> {
         let mut body = None;
+        world.set_build_band(band);
         for d in dabs {
             let r = u32::try_from(d.r.max(1)).unwrap_or(1);
-            let (_, into) = world.paint_into(d.x, d.y, r, material, Brush::Replace, body)?;
-            body = into.or(body);
+            let into = world.paint_into(d.x, d.y, r, material, Brush::Replace, body);
+            if let Ok((_, into)) = into {
+                body = into.or(body);
+            } else {
+                world.set_build_band(None);
+                into?;
+            }
         }
+        world.set_build_band(None);
         if let Some(b) = body {
             world.set_anchored(b, true);
         }
@@ -320,10 +338,14 @@ fn root(
     species: PlantSpeciesId,
     x: usize,
     mature: bool,
+    depth: Depth,
 ) -> Result<bool, WorldError> {
     let flip = site.coin();
     let y = site.bed_top(x).saturating_sub(1);
-    place(world, species, (x, y), mature, flip)
+    world.set_build_band(site.bands.pick(depth));
+    let placed = place(world, species, (x, y), mature, flip);
+    world.set_build_band(None);
+    placed
 }
 
 /// Places plants clinging to the top of `material` at up to `count` spots
@@ -335,6 +357,7 @@ fn cling(
     (x0, x1): (usize, usize),
     species: &[(PlantSpeciesId, bool)],
     count: usize,
+    band: Option<u8>,
 ) -> Result<(), WorldError> {
     if x1 <= x0 || species.is_empty() || count == 0 {
         return Ok(());
@@ -355,7 +378,10 @@ fn cling(
         }
         let (sp, mature) = species[placed % species.len()];
         let flip = site.coin();
-        if place(world, sp, (x, y - 1), mature, flip)? {
+        world.set_build_band(band);
+        let put = place(world, sp, (x, y - 1), mature, flip);
+        world.set_build_band(None);
+        if put? {
             placed += 1;
         }
     }
@@ -374,15 +400,12 @@ fn shuffle<T>(rng: &mut Pcg32, items: &mut [T]) {
 /// driftwood and rock focal point, stems at the high side, rosettes in the
 /// middle, a carpet or open sand at the low side, epiphytes and moss on the
 /// wood and devices if asked.
-pub(super) fn nature(
-    world: &mut World,
-    seed: u64,
-    include_devices: bool,
-) -> Result<(), WorldError> {
+pub(super) fn nature(world: &mut World, plan: Plan) -> Result<(), WorldError> {
     let soil = crate::scene::material(world, "aquasoil")?;
     let sand = crate::scene::material(world, "sand")?;
     let wood = crate::scene::material(world, "driftwood")?;
-    let mut site = Site::new(world, seed, NATURE_SALT);
+    let include_devices = plan.include_devices;
+    let mut site = Site::new(world, plan, NATURE_SALT);
     let stone_name = ["rock", "seiryu_stone", "dragon_stone"][between(&mut site.rng, 0, 2)];
     let stone_mat = crate::scene::material(world, stone_name)?;
 
@@ -431,7 +454,7 @@ pub(super) fn nature(
             "christmas_moss"
         },
     )?;
-    if let Some(span) = wood_span {
+    if let Some((span, band)) = wood_span {
         let n = 2 + site.w / 160;
         cling(
             world,
@@ -440,18 +463,30 @@ pub(super) fn nature(
             span,
             &[(fern, true), (moss, false), (anubias, true), (moss, false)],
             n,
+            band,
         )?;
     }
-    for span in rock_spans {
+    for (span, band) in rock_spans {
         if site.coin() {
-            cling(world, &mut site, stone_mat, span, &[(anubias, false)], 1)?;
+            cling(
+                world,
+                &mut site,
+                stone_mat,
+                span,
+                &[(anubias, false)],
+                1,
+                band,
+            )?;
         }
     }
     Ok(())
 }
 
-/// The columns a piece of driftwood (if any) and each stone span.
-type Spans = (Option<(usize, usize)>, Vec<(usize, usize)>);
+/// The columns and (if layered) front band of a piece of hardscape.
+type Span = ((usize, usize), Option<u8>);
+
+/// The driftwood (if any) and each stone.
+type Spans = (Option<Span>, Vec<Span>);
 
 /// The Nature hardscape: driftwood rising from the bed at column `focal`
 /// in from the high side (about the golden section), leaning, with
@@ -474,13 +509,15 @@ fn nature_hardscape(
     let toward_low: i64 = if site.high_left { 1 } else { -1 };
     let lean_dir = if site.coin() { toward_low } else { -toward_low };
     let mut wood_span = None;
+    // The wood is the focal piece; the stones sit a band or two behind it.
+    let focal_band = site.bands.focal();
     while height >= 8 {
         let dabs = driftwood(site, fx, height, lean_dir);
         if site.fits(&dabs, 1) {
             let x0 = dabs.iter().map(|d| d.x - d.r).min().unwrap_or(0);
             let x1 = dabs.iter().map(|d| d.x + d.r).max().unwrap_or(0);
-            site.paint(world, wood, &dabs)?;
-            wood_span = Some((uint(x0), uint(x1) + 1));
+            site.paint(world, wood, &dabs, focal_band)?;
+            wood_span = Some(((uint(x0), uint(x1) + 1), focal_band));
             break;
         }
         height = height * 4 / 5;
@@ -506,8 +543,9 @@ fn nature_hardscape(
             let lean = way * int(hgt * between(&mut site.rng, 0, 25) / 100);
             let dabs = stone(uint(cx), top, hgt, 2 * r, lean);
             if site.fits(&dabs, 1) {
-                site.paint(world, stone_mat, &dabs)?;
-                rock_spans.push((uint(cx - int(r)), uint(cx + int(r)) + 1));
+                let band = site.bands.companion(focal_band);
+                site.paint(world, stone_mat, &dabs, band)?;
+                rock_spans.push(((uint(cx - int(r)), uint(cx + int(r)) + 1), band));
                 break;
             }
         }
@@ -541,7 +579,7 @@ fn nature_plants(
         // stem anywhere is younger, so the tops don't make a hedge.
         let mature = (g + 1 < groups || site.coin()) && !site.rng.next_u32().is_multiple_of(5);
         let x = site.col(u);
-        root(world, site, sp, x, mature)?;
+        root(world, site, sp, x, mature, BACK)?;
     }
 
     // Rosettes in the middle: an Amazon sword on some seeds, then crypts.
@@ -550,14 +588,14 @@ fn nature_plants(
         let u = between(&mut site.rng, stem_end, mid_end - 1);
         let sp = species(world, "amazon_sword")?;
         let x = site.col(u);
-        root(world, site, sp, x, true)?;
+        root(world, site, sp, x, true, MID)?;
     }
     let crypt = species(world, "cryptocoryne")?;
     let crypt_gap = between(&mut site.rng, 4, 6);
     for u in (stem_end.saturating_sub(site.w / 20)..mid_end).step_by(crypt_gap) {
         let mature = site.coin() || u < mid_end * 9 / 10;
         let x = site.col(u);
-        root(world, site, crypt, x, mature)?;
+        root(world, site, crypt, x, mature, MID)?;
     }
 
     // The low side: open sand with a few small crypts, or a carpet.
@@ -566,7 +604,7 @@ fn nature_plants(
         for _ in 0..tufts {
             let u = between(&mut site.rng, beach_from, site.w - 2);
             let x = site.col(u);
-            root(world, site, crypt, x, false)?;
+            root(world, site, crypt, x, false, FRONT)?;
         }
     } else {
         let name = if site.coin() {
@@ -577,7 +615,7 @@ fn nature_plants(
         let carpet = species(world, name)?;
         for u in (mid_end.saturating_sub(2)..site.w.saturating_sub(1)).step_by(2) {
             let x = site.col(u);
-            root(world, site, carpet, x, true)?;
+            root(world, site, carpet, x, true, FRONT)?;
         }
     }
 
@@ -642,13 +680,10 @@ fn driftwood(site: &mut Site, fx: usize, height: usize, dir: i64) -> Vec<Dab> {
 /// The Iwagumi preset: aquasoil sloping up to the high side, one large main
 /// stone (Oyaishi) with two to four smaller stones of the same kind, a
 /// carpet of dwarf hairgrass or Monte Carlo and devices if asked.
-pub(super) fn iwagumi(
-    world: &mut World,
-    seed: u64,
-    include_devices: bool,
-) -> Result<(), WorldError> {
+pub(super) fn iwagumi(world: &mut World, plan: Plan) -> Result<(), WorldError> {
     let soil = crate::scene::material(world, "aquasoil")?;
-    let mut site = Site::new(world, seed, IWAGUMI_SALT);
+    let include_devices = plan.include_devices;
+    let mut site = Site::new(world, plan, IWAGUMI_SALT);
     let stone_name = if site.coin() {
         "seiryu_stone"
     } else {
@@ -676,12 +711,14 @@ pub(super) fn iwagumi(
     let mut main_h = (above * between(&mut site.rng, 42, 56) / 100)
         .min(STEM_ROWS * between(&mut site.rng, 18, 24) / 10);
     let mut main = None;
+    // The main stone is the focal piece; the others sit behind it.
+    let focal_band = site.bands.focal();
     while main_h >= 6 {
         let width = (main_h * between(&mut site.rng, 75, 100) / 100).min(site.w / 4);
         let lean = toward_low * int(main_h * between(&mut site.rng, 10, 30) / 100);
         let dabs = stone(mx, site.bed_top(mx), main_h, width, lean);
         if site.fits(&dabs, 1) {
-            site.paint(world, stone_mat, &dabs)?;
+            site.paint(world, stone_mat, &dabs, focal_band)?;
             main = Some((main_h, width));
             break;
         }
@@ -721,7 +758,8 @@ pub(super) fn iwagumi(
             let lean = toward_low * int(hgt * between(&mut site.rng, 5, 30) / 100);
             let dabs = stone(x, site.bed_top(x), hgt, width, lean);
             if site.fits(&dabs, 1) {
-                site.paint(world, stone_mat, &dabs)?;
+                let band = site.bands.companion(focal_band);
+                site.paint(world, stone_mat, &dabs, band)?;
                 break;
             }
         }
@@ -738,7 +776,7 @@ fn carpet(world: &mut World, site: &mut Site) -> Result<(), WorldError> {
     };
     let sp = species(world, name)?;
     for x in (1..site.w.saturating_sub(1)).step_by(2) {
-        root(world, site, sp, x, true)?;
+        root(world, site, sp, x, true, FRONT)?;
     }
     Ok(())
 }
@@ -756,9 +794,10 @@ enum Street {
 /// dense, contrasting streets of one species each (stems tall and trimmed,
 /// rosettes, a tall background of vallisneria on some seeds), no hardscape
 /// and devices if asked.
-pub(super) fn dutch(world: &mut World, seed: u64, include_devices: bool) -> Result<(), WorldError> {
+pub(super) fn dutch(world: &mut World, plan: Plan) -> Result<(), WorldError> {
     let soil = crate::scene::material(world, "aquasoil")?;
-    let mut site = Site::new(world, seed, DUTCH_SALT);
+    let include_devices = plan.include_devices;
+    let mut site = Site::new(world, plan, DUTCH_SALT);
 
     let (low, high) = site.bed_range(6, 16);
     terraces(&mut site, low, high);
@@ -815,17 +854,21 @@ pub(super) fn dutch(world: &mut World, seed: u64, include_devices: bool) -> Resu
             Street::Stems(name, tall) => {
                 let sp = species(world, name)?;
                 let gap = between(&mut site.rng, 2, 3);
+                // Tall streets stand at the back, trimmed ones in the middle.
+                let depth = if tall { BACK } else { (3, 4) };
                 for v in (u..end).step_by(gap) {
                     let x = site.col(v);
-                    root(world, &mut site, sp, x, tall)?;
+                    root(world, &mut site, sp, x, tall, depth)?;
                 }
             }
             Street::Rosettes(name, gap) => {
                 let sp = species(world, name)?;
                 let first = u + (width % gap) / 2 + gap / 3;
+                // The vallisneria backdrop is the farthest street.
+                let depth = if name == "vallisneria" { (6, 7) } else { MID };
                 for v in (first..end.max(first + 1)).step_by(gap.max(1)) {
                     let x = site.col(v.min(site.w - 1));
-                    root(world, &mut site, sp, x, true)?;
+                    root(world, &mut site, sp, x, true, depth)?;
                 }
             }
         }

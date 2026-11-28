@@ -280,6 +280,14 @@
   the cost is one uniform compare, the same single grid pass and one
   sprite draw as ever (D21), within WebGL2's limits. Changing it asks for
   one frame.
+  With it on, the web New Tank dialog builds a layered scape
+  (`NewTankConfig::layered`, #524): the presets lay out the same tank as
+  ever but set `World::set_build_band` around each placement, so stems and
+  tall plants stand in the back bands (5–7 of 0–7), hardscape (its focal
+  piece a band nearer than its companions) and rosettes in the middle
+  (2–5), carpets and foreground plants in front (0–2), epiphytes in their
+  hardscape's band and devices against the back glass. The bands come
+  from a stream of their own, so a tank built with it off is unchanged.
 
 ### 2.6 Time and persistence
 
