@@ -4601,6 +4601,19 @@ fn fs_sprite_epiphytes(v: SpriteOut) -> @location(0) vec4<f32> {
     return vec4<f32>(out(c.rgb).rgb, c.a);
 }
 
+// The split grid's ornament placement ghost, with its fine art: the other
+// sprite passes have no registers for the art (`sprite_colour_without_art`
+// discards these cells), so this pass draws only them, over everything.
+@fragment
+fn fs_sprite_ornament_ghost(v: SpriteOut) -> @location(0) vec4<f32> {
+    let p = sprite_texel(v);
+    if v.look.x < 4.5 || sprite_skipped(v, p) {
+        discard;
+    }
+    let c = cell_ghost(v, ornament_ghost_rgb(v));
+    return vec4<f32>(out(c.rgb).rgb, c.a);
+}
+
 @fragment
 fn fs_sprite_stems(v: SpriteOut) -> @location(0) vec4<f32> {
     // A see-through ghost is drawn once, by the leaves pass.
@@ -4643,12 +4656,16 @@ fn sprite_colour(v: SpriteOut, p: vec2<f32>, hidden: bool) -> vec4<f32> {
     return sprite_texel_colour(v, p, hidden || (v.look.x < 2.5 && hidden_by_rigid(v.pos.xy, v.depth)));
 }
 
-// `sprite_colour` without the fine ornament art, for the passes that draw
-// sprites over plant pixels: Chromium 68's SwiftShader has no registers left
-// there for it (notes: web-and-webos). Only plant pixels over an ornament or
-// its ghost lose the art.
+// `sprite_colour` without the fine ornament art, for the split grid's sprite
+// passes: Chromium 68's SwiftShader has no registers left there for it
+// (notes: web-and-webos). Creatures behind an ornament are hidden by whole
+// cells, and an ornament's ghost is discarded here: `fs_sprite_ornament_ghost`
+// draws it with its art.
 fn sprite_colour_without_art(v: SpriteOut, p: vec2<f32>, hidden: bool) -> vec4<f32> {
     if v.look.x > 3.5 {
+        if v.look.x > 4.5 {
+            discard;
+        }
         return cell_ghost(v, v.glow.rgb);
     }
     return sprite_texel_colour(v, p, hidden || (v.look.x < 2.5 && hidden_by_rigid_cell(v.pos.xy, v.depth)));

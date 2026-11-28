@@ -446,12 +446,27 @@ fn split_grid_matches_one_pass_with_sway_and_overlays() {
 
 #[test]
 fn fine_castle_preview_trims_the_roof_tip_on_the_quarter_grid() {
+    // The adapter's own grid, and the split grid, which draws the ghost in
+    // its own pass.
+    for split_grid in [None, Some(true)] {
+        castle_preview_trims_the_roof_tip(split_grid);
+    }
+}
+
+fn castle_preview_trims_the_roof_tip(split_grid: Option<bool>) {
     use desktank_render::{Gpu, GpuOptions, Tank, TankConfig, wgpu};
     use desktank_sim::{MaterialTable, World, WorldConfig};
 
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-    let gpu = match pollster::block_on(Gpu::new(&instance, None, GpuOptions::default())) {
+    let gpu = match pollster::block_on(Gpu::new(
+        &instance,
+        None,
+        GpuOptions {
+            split_grid,
+            ..GpuOptions::default()
+        },
+    )) {
         Ok(gpu) => gpu,
         Err(err)
             if err.to_string().contains("no suitable GPU adapter")

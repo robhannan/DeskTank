@@ -121,6 +121,9 @@ pub struct Renderer {
     /// Bounds of the epiphyte plants, merged into at most `EPIPHYTE_BOXES`
     /// boxes, updated when the grid changes.
     epiphyte_areas: Vec<desktank_sim::Rect>,
+    /// Whether an ornament placement ghost is set (the split grid's
+    /// `fs_sprite_ornament_ghost` draws only then).
+    ornament_ghost: Option<desktank_sim::ornament::OrnamentGhost>,
     /// Whether any carpet plant is in the tank (the split grid's carpet
     /// passes draw only then).
     has_carpets: bool,
@@ -285,6 +288,7 @@ impl Renderer {
             bases_version: None,
             epiphyte_areas: Vec::new(),
             has_carpets: false,
+            ornament_ghost: None,
             palette,
             ornaments,
             ornament_art,
@@ -411,6 +415,26 @@ impl Renderer {
             } else {
                 self.pipelines.carpets = pipeline;
             }
+        }
+    }
+
+    /// Makes the split grid's ornament ghost pass the first time a ghost is
+    /// set.
+    fn create_ornament_ghost_pipeline(&mut self, gpu: &Gpu) {
+        if gpu.split_grid
+            && self.ornament_ghost.is_some()
+            && self.pipelines.ornament_ghost.is_none()
+        {
+            self.pipelines.ornament_ghost = Some(create_tank_pipeline(
+                &gpu.device,
+                &self.pipeline_layout,
+                &self.shader,
+                self.format,
+                "sprites fs_sprite_ornament_ghost",
+                "fs_sprite_ornament_ghost",
+                Some(wgpu::BlendState::ALPHA_BLENDING),
+                &[],
+            ));
         }
     }
 
@@ -677,6 +701,8 @@ impl Renderer {
         plant_ghost: Option<&desktank_sim::PlantGhost>,
         ornament_ghost: Option<desktank_sim::ornament::OrnamentGhost>,
     ) {
+        self.ornament_ghost = ornament_ghost;
+        self.create_ornament_ghost_pipeline(gpu);
         self.sprite_count = self.atlas.instances_with(
             world,
             ghost,
@@ -1408,7 +1434,17 @@ impl Renderer {
                 .iter()
                 .filter(|_| scale >= 2 && !self.epiphyte_areas.is_empty());
             let carpets = pipelines.carpet_sprites.iter().filter(|_| self.has_carpets);
-            for p in pipelines.sprites.iter().chain(carpets).chain(epiphytes) {
+            let ornament_ghost = pipelines
+                .ornament_ghost
+                .iter()
+                .filter(|_| self.ornament_ghost.is_some());
+            for p in pipelines
+                .sprites
+                .iter()
+                .chain(carpets)
+                .chain(epiphytes)
+                .chain(ornament_ghost)
+            {
                 pass.set_pipeline(p);
                 pass.draw(0..6, 0..self.sprite_count);
             }
@@ -2028,6 +2064,9 @@ struct Pipelines {
     /// a carpet.
     carpets: Option<wgpu::RenderPipeline>,
     carpet_sprites: Option<wgpu::RenderPipeline>,
+    /// The split grid's ornament placement ghost with its art
+    /// (`fs_sprite_ornament_ghost`), made when a ghost is first set.
+    ornament_ghost: Option<wgpu::RenderPipeline>,
 }
 
 /// `fs_ground_film` blends the algae's colour and keeps the ground's alpha.
@@ -2203,6 +2242,7 @@ fn create_pipelines(
         epiphyte_sprites: None,
         carpets: None,
         carpet_sprites: None,
+        ornament_ghost: None,
     };
     let lens_frame = pipeline(
         "lens frame",
