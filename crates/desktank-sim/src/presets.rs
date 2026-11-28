@@ -4,7 +4,7 @@
 //! A [`NewTankConfig`] builds a [`World`] deterministically from its seed, so
 //! the desktop app, the web build and the Android Dream make the same tank
 //! for the same choices. Presets only lay out materials, hardscape and
-//! devices, and the planted ones whole plants ([`planted`]); they hold no OS
+//! devices, and the planted ones whole plants (`planted.rs`); they hold no OS
 //! or GPU code (SPEC §2.1).
 
 mod planted;
