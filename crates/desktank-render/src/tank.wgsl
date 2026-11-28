@@ -121,8 +121,11 @@ struct View {
 // Baked spot and slime patterns (at 2 and 4 texels per cell) and variety
 // colours (algae.rs).
 @group(0) @binding(12) var look_atlas: texture_2d<f32>;
-// Inverse body poses by id, then the metadata row and the quarter-cell art.
+// Row 0: inverse body poses by pose slot (slot 0: none). Row 1: per material
+// the art image's (start texel, width, height, 1) in `ornament_art`.
 @group(0) @binding(13) var ornaments: texture_2d<f32>;
+// The quarter-cell art images (Rgba8Unorm, alpha 1 where opaque), 256 texels wide.
+@group(0) @binding(14) var ornament_art: texture_2d<f32>;
 
 // The back band (DEPTH_BANDS - 1; renderer.rs checks it).
 const BACK_BAND: f32 = 7.0;
@@ -1958,19 +1961,21 @@ fn stone_variety(at: vec2<i32>, t: vec4<f32>, quarter: vec2<i32>, style: i32) ->
 
 // Alpha -1 means there is no fine art, so callers keep the cell palette.
 fn ornament_sample(mat: i32, local: vec2<i32>) -> vec4<f32> {
-    let image = vec3<i32>(textureLoad(ornaments, vec2<i32>(mat, 256), 0).xyz);
-    if image.x == 0 {
+    let info = textureLoad(ornaments, vec2<i32>(mat, 1), 0);
+    let image = vec3<i32>(info.xyz);
+    if info.w == 0.0 {
         return vec4<f32>(0.0, 0.0, 0.0, -1.0);
     }
     if any(local < vec2<i32>(0)) || any(local >= image.yz) {
         return vec4<f32>(0.0);
     }
     let pixel = image.x + local.y * image.y + local.x;
-    return textureLoad(ornaments, vec2<i32>(pixel % 256, pixel / 256), 0);
+    return textureLoad(ornament_art, vec2<i32>(pixel % 256, pixel / 256), 0);
 }
 
 fn ornament_face(at: vec2<i32>, t: vec4<f32>, quarter: vec2<i32>) -> vec4<f32> {
-    let pose = textureLoad(ornaments, vec2<i32>(round(t.ba * 255.0)), 0);
+    // The cell's state bytes hold its pose slot (0: no pose).
+    let pose = textureLoad(ornaments, vec2<i32>(i32(round(t.b * 255.0)), 0), 0);
     if all(pose.zw == vec2<f32>(0.0)) {
         return vec4<f32>(0.0, 0.0, 0.0, -1.0);
     }

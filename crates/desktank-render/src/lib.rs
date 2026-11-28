@@ -9,7 +9,7 @@
 //!
 //! The renderer stays within wgpu's WebGL2 downlevel limits (SPEC §3.5): no
 //! compute shaders, no storage buffers, `R8Unorm` / `Rgba8Unorm` textures
-//! read with `textureLoad` (nearest by construction; thirteen textures per
+//! read with `textureLoad` (nearest by construction; fourteen textures per
 //! stage, under WebGL2's 16), and a device created
 //! with [`wgpu::Limits::downlevel_webgl2_defaults`].
 //!

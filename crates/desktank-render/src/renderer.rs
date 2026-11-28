@@ -5,7 +5,7 @@
 //! offscreen image first and a post pass shows a view of it, then the
 //! screen-space overlay draws over that.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use desktank_sim::{FieldKind, Part, World};
 
@@ -126,8 +126,17 @@ pub struct Renderer {
     has_carpets: bool,
     /// The material palette, built once.
     palette: wgpu::Texture,
+    /// Ornament poses (row 0) and image index (row 1), `Rgba32Float`.
+    ornaments: wgpu::Texture,
+    /// Ornament art images, `Rgba8Unorm`.
     ornament_art: wgpu::Texture,
+    /// The drawn pose of each ornament body (by id) written to its slot.
     ornament_poses: BTreeMap<u16, [f32; 4]>,
+    /// The pose slot (1 to `ornaments::SLOTS`) of each posed ornament body.
+    /// Cells carry the slot in their state bytes. When more bodies are drawn
+    /// than there are slots, the extra ones have none (slot 0) and draw their
+    /// coarse palette colour.
+    ornament_slots: BTreeMap<u16, u8>,
     ornament_materials: [bool; palette::SIDE],
     /// Ramps, shapes and sizes per plant species, built once.
     species: wgpu::Texture,
@@ -196,7 +205,7 @@ impl Renderer {
         let cells = create_grid_texture(d, "cells", grid, wgpu::TextureFormat::Rgba8Unorm);
         let bands = create_grid_texture(d, "depth bands", grid, wgpu::TextureFormat::R8Unorm);
         let palette = create_palette(gpu, world);
-        let (ornament_art, ornament_materials) = create_ornament_art(gpu, world);
+        let (ornaments, ornament_art, ornament_materials) = create_ornament_art(gpu, world);
         let plant_tints = PlantTints::default();
         let plants = create_plants(gpu, &plant_tints);
         let species = create_species(gpu, world);
@@ -240,6 +249,7 @@ impl Renderer {
             &algae.coat,
             &algae.glass,
             &algae.look_atlas,
+            &ornaments,
             &ornament_art,
         ];
         let bind_group = create_bind_group(d, &bind_layout, &view_buffer, textures);
@@ -276,8 +286,10 @@ impl Renderer {
             epiphyte_areas: Vec::new(),
             has_carpets: false,
             palette,
+            ornaments,
             ornament_art,
             ornament_poses: BTreeMap::new(),
+            ornament_slots: BTreeMap::new(),
             ornament_materials,
             species,
             hud,
@@ -355,6 +367,7 @@ impl Renderer {
             &self.algae.coat,
             &self.algae.glass,
             &self.algae.look_atlas,
+            &self.ornaments,
             &self.ornament_art,
         ];
         self.bind_group = create_bind_group(d, &self.bind_layout, &self.view_buffer, textures);
@@ -442,7 +455,7 @@ impl Renderer {
             y1: world.height(),
         };
         let cells = world.cells();
-        self.upload_ornament_poses(gpu, world);
+        self.upload_ornament_poses(gpu, world, dirty);
         if !dirty.is_empty() {
             // Cells changed: look for variety stones again (stops at the first).
             let stones = &self.variety_stones;
@@ -471,7 +484,7 @@ impl Renderer {
         }
         let (scratch, band_scratch) = (&mut self.scratch, &mut self.band_scratch);
         let (texture, bands) = (&self.cells, &self.bands);
-        let ornament_materials = &self.ornament_materials;
+        let (ornament_materials, ornament_slots) = (&self.ornament_materials, &self.ornament_slots);
         dirty.take(|r| {
             let r = r.unwrap_or(full);
             grid::pack(
@@ -479,9 +492,11 @@ impl Renderer {
                 width,
                 r,
                 |i| {
-                    // The ornament shader uses its body id to find the art pose.
+                    // The ornament shader uses its pose slot to find the art pose.
                     if ornament_materials[usize::from(cells[i].material.0)] {
-                        None
+                        Some(u16::from(
+                            ornament_slots.get(&cells[i].state).copied().unwrap_or(0),
+                        ))
                     } else {
                         world.rigid_mask(i)
                     }
@@ -528,7 +543,10 @@ impl Renderer {
         }
     }
 
-    fn upload_ornament_poses(&mut self, gpu: &Gpu, world: &World) {
+    /// Gives each posed ornament body a pose slot (keeping it while the body
+    /// stays posed, reusing freed ones) and writes the drawn poses. Cells
+    /// whose slot changed are marked dirty, so they repack with it.
+    fn upload_ornament_poses(&mut self, gpu: &Gpu, world: &World, dirty: &mut DirtyRects) {
         if world
             .ornament_poses()
             .eq(self.ornament_poses.iter().map(|(&id, &pose)| (id, pose)))
@@ -536,32 +554,80 @@ impl Renderer {
             return;
         }
         let next: BTreeMap<_, _> = world.ornament_poses().collect();
-        let update = |id: u16, pose| {
-            let [x, y] = id.to_le_bytes().map(usize::from);
+        let mut changed = BTreeSet::new();
+        let mut cleared = Vec::new();
+        self.ornament_slots.retain(|id, &mut slot| {
+            let keep = next.contains_key(id);
+            if !keep {
+                changed.insert(*id);
+                cleared.push(slot);
+            }
+            keep
+        });
+        let mut used = [false; ornaments::SLOTS + 1];
+        for &slot in self.ornament_slots.values() {
+            used[usize::from(slot)] = true;
+        }
+        for &id in next.keys() {
+            if self.ornament_slots.contains_key(&id) {
+                continue;
+            }
+            // Slot 0 is no pose; bodies beyond the last slot keep it.
+            if let Some(slot) = (1..=ornaments::SLOTS).find(|&s| !used[s]) {
+                used[slot] = true;
+                #[allow(clippy::cast_possible_truncation)] // At most 255.
+                self.ornament_slots.insert(id, slot as u8);
+                changed.insert(id);
+            }
+        }
+        let update = |slot: usize, pose| {
             write_rect(
                 gpu,
-                &self.ornament_art,
+                &self.ornaments,
                 desktank_sim::Rect {
-                    x0: x,
-                    y0: y,
-                    x1: x + 1,
-                    y1: y + 1,
+                    x0: slot,
+                    y0: 0,
+                    x1: slot + 1,
+                    y1: 1,
                 },
-                &ornaments::bytes(&[pose]),
-                ornaments::TEXEL_BYTES,
+                &ornaments::info_bytes(&[pose]),
+                ornaments::INFO_TEXEL_BYTES,
             );
         };
         for (&id, &pose) in &next {
-            if self.ornament_poses.get(&id) != Some(&pose) {
-                update(id, pose);
+            if let Some(&slot) = self.ornament_slots.get(&id)
+                && self.ornament_poses.get(&id) != Some(&pose)
+            {
+                update(usize::from(slot), pose);
             }
         }
-        for &id in self.ornament_poses.keys() {
-            if !next.contains_key(&id) {
-                update(id, [0.0; 4]);
+        for slot in cleared {
+            if !used[usize::from(slot)] {
+                update(usize::from(slot), [0.0; 4]);
             }
         }
         self.ornament_poses = next;
+        if !changed.is_empty() {
+            // Cells packed with an old slot (or none) show the wrong pose.
+            let width = world.width();
+            let mut area: Option<desktank_sim::Rect> = None;
+            for (i, c) in world.cells().iter().enumerate() {
+                if self.ornament_materials[usize::from(c.material.0)] && changed.contains(&c.state)
+                {
+                    let (x, y) = (i % width, i / width);
+                    let cell = desktank_sim::Rect {
+                        x0: x,
+                        y0: y,
+                        x1: x + 1,
+                        y1: y + 1,
+                    };
+                    area = Some(area.map_or(cell, |a| a.union(cell)));
+                }
+            }
+            if let Some(area) = area {
+                dirty.add(area);
+            }
+        }
     }
 
     /// Uploads the rows of the plant tint texture whose plants changed
@@ -1181,7 +1247,7 @@ impl Renderer {
     }
 
     /// The textures every bind group binds, in binding order from 1.
-    fn bound_textures(&self) -> [&wgpu::Texture; 13] {
+    fn bound_textures(&self) -> [&wgpu::Texture; 14] {
         [
             &self.cells,
             &self.palette,
@@ -1195,6 +1261,7 @@ impl Renderer {
             &self.algae.coat,
             &self.algae.glass,
             &self.algae.look_atlas,
+            &self.ornaments,
             &self.ornament_art,
         ]
     }
@@ -1609,30 +1676,53 @@ fn create_grid_texture(
     })
 }
 
-fn create_ornament_art(gpu: &Gpu, world: &World) -> (wgpu::Texture, [bool; palette::SIDE]) {
+fn create_ornament_art(
+    gpu: &Gpu,
+    world: &World,
+) -> (wgpu::Texture, wgpu::Texture, [bool; palette::SIDE]) {
     let d = &gpu.device;
-    let art = ornaments::bake(world, d.limits().max_texture_dimension_2d as usize);
-    let art_height = art.len() / ornaments::WIDTH;
-    let ornament_art = create_grid_texture(
+    let baked = ornaments::bake(world, d.limits().max_texture_dimension_2d as usize);
+    let art_height = baked.art.len() / ornaments::WIDTH;
+    let write = |texture, height, bytes: &[u8], texel_bytes| {
+        write_rect(
+            gpu,
+            texture,
+            desktank_sim::Rect {
+                x0: 0,
+                y0: 0,
+                x1: ornaments::WIDTH,
+                y1: height,
+            },
+            bytes,
+            texel_bytes,
+        );
+    };
+    let info = create_grid_texture(
         d,
-        "ornament art and poses",
-        (side(ornaments::WIDTH), side(art_height)),
+        "ornament poses and index",
+        (side(ornaments::WIDTH), side(ornaments::INFO_ROWS)),
         wgpu::TextureFormat::Rgba32Float,
     );
-    write_rect(
-        gpu,
-        &ornament_art,
-        desktank_sim::Rect {
-            x0: 0,
-            y0: 0,
-            x1: ornaments::WIDTH,
-            y1: art_height,
-        },
-        &ornaments::bytes(&art),
-        ornaments::TEXEL_BYTES,
+    write(
+        &info,
+        ornaments::INFO_ROWS,
+        &ornaments::info_bytes(&baked.info),
+        ornaments::INFO_TEXEL_BYTES,
     );
-    let materials = std::array::from_fn(|id| ornaments::has_image(&art, id));
-    (ornament_art, materials)
+    let art = create_grid_texture(
+        d,
+        "ornament art",
+        (side(ornaments::WIDTH), side(art_height)),
+        wgpu::TextureFormat::Rgba8Unorm,
+    );
+    write(
+        &art,
+        art_height,
+        &ornaments::art_bytes(&baked.art),
+        ornaments::ART_TEXEL_BYTES,
+    );
+    let materials = std::array::from_fn(|id| ornaments::has_image(&baked.info, id));
+    (info, art, materials)
 }
 
 /// The palette texture for `world`'s materials, sRGB-encoded.
@@ -1793,7 +1883,7 @@ fn create_fields(d: &wgpu::Device, world: &World) -> (wgpu::Texture, wgpu::Textu
     (texture, flow, size)
 }
 
-/// The shared view and thirteen textures.
+/// The shared view and fourteen textures.
 fn create_bind_layout(d: &wgpu::Device) -> wgpu::BindGroupLayout {
     let texture_entry = |binding, filterable| wgpu::BindGroupLayoutEntry {
         binding,
@@ -1832,16 +1922,17 @@ fn create_bind_layout(d: &wgpu::Device) -> wgpu::BindGroupLayout {
             texture_entry(11, false),
             texture_entry(12, false),
             texture_entry(13, false),
+            texture_entry(14, false),
         ],
     })
 }
 
-/// The bind group: `view` at binding 0, then `textures` at 1–13.
+/// The bind group: `view` at binding 0, then `textures` at 1–14.
 fn create_bind_group(
     d: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     view: &wgpu::Buffer,
-    textures: [&wgpu::Texture; 13],
+    textures: [&wgpu::Texture; 14],
 ) -> wgpu::BindGroup {
     let views = textures.map(|t| t.create_view(&wgpu::TextureViewDescriptor::default()));
     let mut entries = vec![wgpu::BindGroupEntry {
