@@ -415,6 +415,99 @@ mod tests {
     use super::*;
 
     #[test]
+    fn v21_saves_build_bands_and_v20_migrates_to_derived_and_default_bands() {
+        use crate::{DeviceKind, PlantStage};
+        let materials = MaterialTable::builtin().unwrap();
+        let mut world = World::new(
+            crate::WorldConfig {
+                width: 128,
+                height: 100,
+                seed: 5,
+                water_level: 1.0,
+            },
+            materials.clone(),
+        )
+        .unwrap();
+        let rock = materials.id("rock").unwrap();
+        let soil = materials.id("aquasoil").unwrap();
+        let bed = crate::Rect {
+            x0: 0,
+            y0: 90,
+            x1: 128,
+            y1: 100,
+        };
+        world.fill_rect(bed, soil, crate::Brush::Replace).unwrap();
+        let plain = world.paint_into(30, 40, 3, rock, crate::Brush::Pour, None);
+        let plain = plain.unwrap().1.unwrap();
+        world.set_build_band(Some(3));
+        let built = world.paint_into(90, 40, 3, rock, crate::Brush::Pour, None);
+        let built = built.unwrap().1.unwrap();
+        let species = world.plant_species().id("hygrophila").unwrap();
+        let plant = world
+            .place_plant(species, PlantStage::Mature, 60, 50, false)
+            .unwrap();
+        let device = world
+            .add_device(DeviceKind::SpongeFilter, 100, 80, false)
+            .unwrap();
+        world.set_build_band(None);
+        let (plant, device) = (plant.unwrap(), device.unwrap());
+        assert_eq!(world.body(built).unwrap().bands.0, 3);
+        assert_eq!(world.plant(plant).unwrap().band, 3);
+        assert_eq!(world.device_bands(device).unwrap().0, 3);
+
+        let saved = world.to_v21();
+        assert_eq!(saved.body_fronts, vec![(built.0, 3)]);
+        assert_eq!(saved.plant_bands, vec![(plant.0, 3)]);
+        assert_eq!(saved.device_bands.len(), 1);
+        let loaded = decode(&encode(&world), materials.clone()).unwrap();
+        assert_eq!(loaded.state_hash(), world.state_hash());
+        assert_eq!(
+            loaded.body(built).unwrap().bands,
+            world.body(built).unwrap().bands
+        );
+        assert_eq!(loaded.plant(plant).unwrap().band, 3);
+        assert_eq!(loaded.device_bands(device), world.device_bands(device));
+
+        // A version 20 save has no bands: bodies and plants derive theirs,
+        // devices lie against the back glass.
+        let old = wrap(20, &postcard::to_allocvec(&world.to_v20()).unwrap());
+        let migrated = decode(&old, materials.clone()).unwrap();
+        assert_eq!(check(&encode(&migrated)), Ok(FORMAT_VERSION));
+        assert_eq!(
+            migrated.body(plain).unwrap().bands,
+            world.body(plain).unwrap().bands
+        );
+        assert_ne!(migrated.plant(plant).unwrap().band, 3);
+        assert_eq!(
+            migrated.device_bands(device),
+            Some(migrated.device_bands_for(DeviceKind::SpongeFilter, None))
+        );
+        assert_eq!(
+            migrated.device_bands(device).unwrap().1,
+            crate::DEPTH_BANDS - 1
+        );
+
+        // Bands outside the tank, or for what isn't there, are rejected.
+        for corrupt in [
+            |s: &mut v21::Save| s.body_fronts[0].1 = 8,
+            |s: &mut v21::Save| s.body_fronts[0].0 = 999,
+            |s: &mut v21::Save| s.plant_bands[0].1 = 200,
+            |s: &mut v21::Save| s.plant_bands[0].0 = 999,
+            |s: &mut v21::Save| s.device_bands[0].1 = [5, 2],
+            |s: &mut v21::Save| s.device_bands[0].1 = [0, 8],
+            |s: &mut v21::Save| s.device_bands[0].0 = 999,
+        ] {
+            let mut bad = world.to_v21();
+            corrupt(&mut bad);
+            let bytes = wrap(21, &postcard::to_allocvec(&bad).unwrap());
+            assert!(matches!(
+                decode(&bytes, materials.clone()),
+                Err(SaveError::Invalid(_))
+            ));
+        }
+    }
+
+    #[test]
     fn v19_saves_the_time_ratio_and_v18_migrates_to_real_time() {
         let materials = MaterialTable::builtin().unwrap();
         let mut world = World::new(crate::WorldConfig::default(), materials.clone()).unwrap();
