@@ -281,13 +281,43 @@
   sprite draw as ever (D21), within WebGL2's limits. Changing it asks for
   one frame.
   With it on, the web New Tank dialog builds a layered scape
-  (`NewTankConfig::layered`, #524): the presets lay out the same tank as
-  ever but set `World::set_build_band` around each placement, so stems and
+  (`NewTankConfig::layered`, #524, #537): the presets set
+  `World::set_build_band` around each placement, so stems and
   tall plants stand in the back bands (5–7 of 0–7), hardscape (its focal
   piece a band nearer than its companions) and rosettes in the middle
   (2–5), carpets and foreground plants in front (0–2), epiphytes in their
   hardscape's band and devices against the back glass. The bands come
-  from a stream of their own, so a tank built with it off is unchanged.
+  from a stream of their own, and a tank built with it off is unchanged
+  (the same cells, bit for bit).
+  The substrate slopes across the bands too (D31, #531). A layered bed puts
+  each grain in the band of its height above the floor (one band per
+  `ceil(tallest column / bands)` rows, at least two, so the front glass
+  always shows a couple of band-0 rows): band 0 at the glass, rising a band
+  at a time to the band the bed tops out at where it is tallest, so every
+  settled column's bands never decrease going up and no grain sits diagonally
+  above a band it would fall through. A bed laid this way holds still when
+  ticked. Rooted plants use soil at or in front of their own band for
+  support. Shoots can grow in front of deeper grains at the same screen
+  coordinates (#539). Per preset:
+  - **Dutch**: a deep aquasoil bank (up to 22% of the tank and at most a
+    third of the water) varies in height across the tank and rises through
+    the depth bands to band 6 where space allows. A low Monte Carlo carpet
+    in band 1, with patches of dwarf hairgrass in band 2, roots on the
+    front shelves. Grouped cryptocoryne and trimmed stems in band 3 root
+    on a higher shelf within the bank. Tall stem streets and an occasional
+    vallisneria backdrop root on the bank's upper surface in bands 5–7.
+    All three layers extend across the tank.
+  - **Nature**: the soil tops out at band 5 under the background stems,
+    stands at bands 2–3 about the driftwood and its stones (whose bases
+    nearer soil wraps) and at bands 0–1 or 2 on the low side's beach or
+    carpet, which keeps the sand beach in the front bands. Juvenile
+    cryptocoryne form a second midground layer in front of the stems; where
+    the bed is too high for the carpet's front bands the carpet grades into
+    juvenile crypts instead.
+  - **Iwagumi**: the soil tops out at band 2, so the whole carpet roots in
+    the front bands (0–2) while nearer soil wraps the stones' buried bases.
+  - **Artificial**: the gravel tops out at band 3, and the gravel poured up
+    to an ornament's base goes in by row in the same bands.
 
 ### 2.6 Time and persistence
 

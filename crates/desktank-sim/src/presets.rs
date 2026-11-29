@@ -9,14 +9,17 @@
 
 mod planted;
 
+use std::ops::Range;
+
 use rand_core::Rng;
 use rand_pcg::Pcg32;
 
+use crate::material::MaterialId;
 use crate::rng::splitmix64;
 use crate::species::CELLS_PER_CM;
 use crate::{
-    Brush, DEFAULT_CREATURE_CAP, DEFAULT_TIME_RATIO, DeviceKind, MaterialTable, Placeable, Rect,
-    World, WorldConfig, WorldError,
+    Brush, DEFAULT_CREATURE_CAP, DEFAULT_TIME_RATIO, DEPTH_BANDS, DeviceKind, MaterialTable,
+    Placeable, Rect, World, WorldConfig, WorldError,
 };
 
 /// A starter layout for a new tank.
@@ -125,9 +128,11 @@ pub struct NewTankConfig {
     /// (advanced building, #188): background stems and tall plants towards
     /// the back, hardscape and rosettes in the midground, carpets and
     /// foreground plants in front, and devices against the back glass. The
-    /// layout itself (positions, sizes) is the same either way; only the
-    /// bands differ, drawn from their own stream, so a tank built with this
-    /// off is exactly as it always was.
+    /// substrate slopes across the bands too (D31): a low band-0 front at
+    /// the glass rising band by band towards the back, with the bed taller
+    /// where the scape is, and a Dutch tank adds foreground and midground
+    /// plant layers. The bands are drawn from their own stream, and a tank
+    /// built with this off is exactly as it always was.
     pub layered: bool,
     /// Easy mode: only old age kills (D4).
     pub easy_mode: bool,
@@ -273,6 +278,90 @@ impl Bands {
         self.pick((f + 1, (f + 2).min(HARDSCAPE.1)))
     }
 }
+
+/// The fewest bed rows a depth band of a layered substrate slope spans, so
+/// the front glass always shows a couple of band-0 rows.
+const MIN_ROWS_PER_BAND: usize = 2;
+
+/// How a layered bed's substrate steps through the depth bands: the grain
+/// `row` rows above the floor sits in band `row / per_band`, never past
+/// `top`. A band depends only on the height above the floor, so a settled
+/// column's bands never decrease going up and a grain never sits diagonally
+/// above a band that would let it fall through (D31): the bed stays put
+/// when ticked. The bands a column reaches follow its height: low at the
+/// front glass in band 0, rising towards the back where the bed is taller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Layering {
+    per_band: usize,
+    top: u8,
+}
+
+impl Layering {
+    /// Bands for a bed with column heights `profile`, reaching band `top`
+    /// (at most the last band) at its tallest column.
+    fn new(profile: &[usize], top: u8) -> Self {
+        let top = top.min(DEPTH_BANDS - 1);
+        let tallest = profile.iter().copied().max().unwrap_or(0);
+        Self {
+            per_band: tallest
+                .div_ceil(usize::from(top) + 1)
+                .max(MIN_ROWS_PER_BAND),
+            top,
+        }
+    }
+
+    /// Number of rows accessible from the floor through this band.
+    fn rows_through(self, band: u8) -> usize {
+        (usize::from(band) + 1) * self.per_band
+    }
+
+    /// The band of the grain `row` rows above the floor.
+    fn band(self, row: usize) -> u8 {
+        u8::try_from((row / self.per_band).min(usize::from(self.top))).unwrap_or(self.top)
+    }
+
+    /// The band of the topmost grain of a column `height` rows tall: the
+    /// nearest band a plant can root in there.
+    fn top_band(self, height: usize) -> u8 {
+        self.band(height.saturating_sub(1))
+    }
+}
+
+/// Fills columns `x0..x1`, rows `rows` above the floor, with `material`.
+/// Layered, it fills each run of rows in its own depth band; otherwise it is
+/// one plain fill.
+fn fill_banded(
+    world: &mut World,
+    (x0, x1): (usize, usize),
+    rows: Range<usize>,
+    material: MaterialId,
+    brush: Brush,
+    layering: Option<Layering>,
+) -> Result<(), WorldError> {
+    let h = world.height();
+    let (lo, hi) = (rows.start, rows.end.min(h));
+    let Some(layers) = layering else {
+        if lo < hi {
+            world.fill_rect(rect(x0, h - hi, x1, h - lo), material, brush)?;
+        }
+        return Ok(());
+    };
+    let mut row = lo;
+    while row < hi {
+        let band = layers.band(row);
+        let mut end = row + 1;
+        while end < hi && layers.band(end) == band {
+            end += 1;
+        }
+        world.set_build_band(Some(band));
+        let filled = world.fill_rect(rect(x0, h - end, x1, h - row), material, brush);
+        world.set_build_band(None);
+        filled?;
+        row = end;
+    }
+    Ok(())
+}
+
 /// The bed is this share (percent) of the tank height at its lowest and
 /// highest, never more than a third of the water.
 const BED_LOW_PCT: usize = 8;
@@ -322,6 +411,7 @@ fn place_ornament(
     profile: &mut [usize],
     keep_clear: &[(usize, usize)],
     band: Option<u8>,
+    layering: Option<Layering>,
 ) -> Result<Option<(usize, usize)>, WorldError> {
     let w = world.width();
     let ornaments: Vec<Placeable> = Placeable::ALL
@@ -371,8 +461,9 @@ fn place_ornament(
             }
             let gravel = crate::scene::material(world, "clown_vomit_gravel")?;
             // Raise the bed to the ornament's base; pouring leaves it alone.
-            let h = world.height();
-            world.fill_rect(rect(span.0, h - level, span.1, h), gravel, Brush::Pour)?;
+            // A layered bed pours each new row in its depth band, so the
+            // columns under the ornament stay sorted.
+            fill_banded(world, span, 0..level, gravel, Brush::Pour, layering)?;
             profile[span.0..span.1].fill(level);
             let body = world.bodies().find(|b| b.material == material);
             if let Some(body) = body {
@@ -408,9 +499,19 @@ fn artificial(world: &mut World, plan: Plan) -> Result<(), WorldError> {
         .min(water_rows / 3)
         .max(low);
     let mut profile = bed_profile(&mut rng, w, low, high);
+    // A layered gravel bed slopes gently from band 0 at the front glass to
+    // band 3 where it is tallest.
+    let layering = plan.layered.then(|| Layering::new(&profile, 3));
     if low > 0 {
         for (x, &height) in profile.iter().enumerate() {
-            world.fill_rect(rect(x, h - height, x + 1, h), gravel, Brush::Replace)?;
+            fill_banded(
+                world,
+                (x, x + 1),
+                0..height,
+                gravel,
+                Brush::Replace,
+                layering,
+            )?;
         }
     }
 
@@ -446,7 +547,8 @@ fn artificial(world: &mut World, plan: Plan) -> Result<(), WorldError> {
     // One ornament, set before the rocks so they keep clear of it. It is
     // the focal piece: a layered tank sets it nearer than the rocks.
     let focal = bands.focal();
-    if let Some(span) = place_ornament(world, &mut rng, &mut profile, &keep_clear, focal)? {
+    if let Some(span) = place_ornament(world, &mut rng, &mut profile, &keep_clear, focal, layering)?
+    {
         keep_clear.push(span);
     }
 

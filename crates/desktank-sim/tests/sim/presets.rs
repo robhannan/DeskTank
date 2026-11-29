@@ -401,3 +401,78 @@ fn layered_artificial_sets_hardscape_midground_and_devices_at_the_back() {
         }
     }
 }
+
+/// The substrate front bands of column `x`, from the floor up.
+fn column_bands(w: &World, x: usize) -> Vec<u8> {
+    (0..w.height())
+        .rev()
+        .filter_map(|y| w.substrate_front_band(y * w.width() + x))
+        .collect()
+}
+
+/// Every column's bands never decrease going up (nothing falls through
+/// anything), and a grain on the floor is in band 0, at the front glass.
+fn assert_band_sorted(w: &World, what: &str) {
+    let floor = (w.height() - 1) * w.width();
+    for x in 0..w.width() {
+        let bands = column_bands(w, x);
+        assert!(bands.is_sorted(), "{what}: column {x} is {bands:?}");
+        assert!(
+            w.substrate_front_band(floor + x).is_none_or(|b| b == 0),
+            "{what}: column {x} is {bands:?}"
+        );
+    }
+}
+
+#[test]
+fn layered_artificial_gravel_slopes_from_the_front_glass_to_the_back() {
+    for (width, height) in [(160, 90), (320, 180), (640, 360)] {
+        for seed in [0, 3, 9] {
+            let mut c = config(TankPreset::Artificial, width, height, seed);
+            c.layered = true;
+            let mut w = c.build().unwrap();
+            let what = format!("{width}x{height} seed {seed}");
+            assert_band_sorted(&w, &what);
+            let tops: Vec<u8> = (0..width)
+                .filter_map(|x| column_bands(&w, x).last().copied())
+                .collect();
+            assert_eq!(tops.len(), width, "{what}: gravel in every column");
+            // Low at the glass, rising to band 2 or 3 where it is tallest,
+            // and never past band 3.
+            assert!(tops.iter().all(|&b| b <= 3), "{what}: {tops:?}");
+            assert!(tops.iter().copied().max() >= Some(2), "{what}");
+            assert!(tops.iter().copied().min() <= Some(2), "{what}");
+            // The bed under the ornament stays sorted through its levelling,
+            // and the whole bed through a long run.
+            let ornaments = ornament_bodies(&w);
+            let back = save::decode(
+                &save::encode(&w),
+                desktank_sim::MaterialTable::builtin().unwrap(),
+            )
+            .unwrap();
+            assert_band_sorted(&back, &what);
+            assert_eq!(back.state_hash(), w.state_hash(), "{what}");
+            for _ in 0..200 {
+                w.tick();
+            }
+            assert_band_sorted(&w, &what);
+            assert_eq!(ornament_bodies(&w), ornaments, "{what}: ornament moved");
+            assert_eq!(rock_bodies(&w).len(), rock_bodies(&back).len(), "{what}");
+        }
+    }
+}
+
+#[test]
+fn layered_artificial_fits_tiny_tanks_and_low_water() {
+    for (width, height) in [(1, 1), (8, 6), (30, 20), (64, 48), (128, 72)] {
+        for water_level in [0.05, 0.7, 0.9] {
+            let mut c = config(TankPreset::Artificial, width, height, 3);
+            c.layered = true;
+            c.world.water_level = water_level;
+            let w = c.build().unwrap();
+            let what = format!("{width}x{height} at {water_level}");
+            assert_band_sorted(&w, &what);
+            assert_eq!(w.build_band(), None, "{what}");
+        }
+    }
+}
