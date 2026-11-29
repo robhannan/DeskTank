@@ -3,7 +3,7 @@
 //! dirty rectangles. The state bytes give the shader a plant cell's plant
 //! id (T6b, SPEC §2.7), which it looks up in the per-plant tint texture.
 
-use desktank_sim::{CHUNK_SIZE, Cell, DEPTH_BANDS, Rect, World};
+use desktank_sim::{CHUNK_SIZE, Cell, DEPTH_BANDS, MaterialId, Part, Rect, World};
 
 /// Dirty rectangles collected across simulation ticks until the next frame
 /// uploads them, merged per chunk so a busy chunk is one upload.
@@ -68,28 +68,26 @@ pub const TEXEL_BYTES: usize = 4;
 const SHOULDER_REACH: usize = 32;
 /// An irregular flank can bulge outward before it meets the bed.
 const SHOULDER_EDGE_REACH: usize = 8;
+/// How many consecutive roots can occupy a shoulder beside the hardscape.
+const ROOT_REACH: usize = 8;
 
-/// A bed edit can affect a rigid run beside it in this row or nearby rows.
+/// A bed or root edit can affect a rigid run in this row or nearby rows.
 /// Include every affected run, even when it crosses a chunk boundary.
 pub fn band_rect(world: &World, mut r: Rect) -> Rect {
-    if world.bodies().next().is_none() {
+    if r.area() == world.width() * world.height() || world.bodies().next().is_none() {
         return r;
     }
     let Rect { x0, x1, y0, y1 } = r;
     let width = world.width();
-    let probe =
-        x0.saturating_sub(SHOULDER_EDGE_REACH + 1)..(x1 + SHOULDER_EDGE_REACH + 1).min(width);
+    let reach = SHOULDER_EDGE_REACH + ROOT_REACH + 1;
+    let probe = x0.saturating_sub(reach)..(x1 + reach).min(width);
     for y in y0.saturating_sub(SHOULDER_REACH)..(y1 + SHOULDER_REACH).min(world.height()) {
         let row = y * width;
-        let (left, right) = if (y0..y1).contains(&y) {
-            (x0, x1)
-        } else {
-            let mut rigid = probe
-                .clone()
-                .filter(|&x| world.rigid_bands(row + x).is_some());
-            let Some(first) = rigid.next() else { continue };
-            (first, rigid.next_back().unwrap_or(first) + 1)
-        };
+        let mut rigid = probe
+            .clone()
+            .filter(|&x| world.rigid_bands(row + x).is_some());
+        let Some(left) = rigid.next() else { continue };
+        let right = rigid.next_back().unwrap_or(left) + 1;
         r.y0 = r.y0.min(y);
         r.y1 = r.y1.max(y + 1);
         r.x0 = r.x0.min(run_left(world, row, left));
@@ -120,14 +118,38 @@ struct Shoulder {
     band: u8,
 }
 
-fn bed_at(world: &World, x: usize, y: usize) -> Option<Shoulder> {
-    let i = y * world.width() + x;
-    Some(Shoulder {
-        x,
-        y,
-        material: world.cells()[i].material.0,
-        band: world.substrate_front_band(i)?,
-    })
+fn bed_at(
+    world: &World,
+    x: usize,
+    y: usize,
+    left: bool,
+    root: Option<MaterialId>,
+) -> Option<Shoulder> {
+    // Roots replace grains in the simulation. A bed in the same row can
+    // back them up to the flank, provided there is no open cell in between.
+    let row = y * world.width();
+    let mut col = x;
+    for step in 0..=ROOT_REACH {
+        let i = row + col;
+        let material = world.cells()[i].material;
+        if let Some(band) = world.substrate_front_band(i) {
+            return Some(Shoulder {
+                x,
+                y,
+                material: material.0,
+                band,
+            });
+        }
+        if Some(material) != root || step == ROOT_REACH {
+            break;
+        }
+        col = if left {
+            col.checked_sub(1)?
+        } else {
+            (col + 1 < world.width()).then_some(col + 1)?
+        };
+    }
+    None
 }
 
 /// Find the exposed surface of a shoulder when only one side of a run
@@ -137,32 +159,36 @@ fn sloping_shoulders(
     world: &World,
     mut high: Shoulder,
     low_x: usize,
+    root: Option<MaterialId>,
 ) -> Option<(Shoulder, Shoulder)> {
     let min_y = high.y.saturating_sub(SHOULDER_REACH);
     let max_y = (high.y + SHOULDER_REACH).min(world.height() - 1);
     let mut low = None;
     let mut x = low_x;
+    let left = low_x < high.x;
     for y in high.y..=max_y {
         let row = y * world.width();
-        if world.rigid_bands(row + x).is_some() {
-            let edge = if low_x < high.x {
-                run_left(world, row, x).checked_sub(1)?
-            } else {
-                run_right(world, row, x)
-            };
-            if edge >= world.width() || edge.abs_diff(low_x) > SHOULDER_EDGE_REACH {
+        while world.rigid_bands(row + x).is_some() {
+            if x.abs_diff(low_x) >= SHOULDER_EDGE_REACH {
                 return None;
             }
-            x = edge;
+            x = if left {
+                x.checked_sub(1)?
+            } else {
+                (x + 1 < world.width()).then_some(x + 1)?
+            };
         }
-        if let Some(bed) = bed_at(world, x, y) {
+        if let Some(bed) = bed_at(world, x, y, left, root) {
             low = Some(bed);
             break;
         }
     }
     let low = low?;
-    while high.y > min_y && bed_at(world, high.x, high.y - 1).is_some_and(|b| b.band <= high.band) {
-        high.y -= 1;
+    while high.y > min_y
+        && let Some(above) = bed_at(world, high.x, high.y - 1, !left, root)
+        && above.band <= high.band
+    {
+        high = above;
     }
     Some((high, low))
 }
@@ -181,6 +207,7 @@ pub fn pack_bands(world: &World, r: Rect, depths: &mut Vec<u8>, out: &mut Vec<u8
         out.extend_from_slice(&[depth, 0, 0, 0]);
     }
     let span = r.x1 - r.x0;
+    let root = world.materials().id(Part::Root.material_name());
     let rigid = |tag| (DEPTH_BANDS..2 * DEPTH_BANDS).contains(&tag);
     for (y, tags) in (r.y0..r.y1).zip(depths.chunks_exact(span)) {
         let row = y * world.width();
@@ -199,14 +226,14 @@ pub fn pack_bands(world: &World, r: Rect, depths: &mut Vec<u8>, out: &mut Vec<u8
             let left = run_left(world, row, start).checked_sub(1);
             let right = run_right(world, row, x);
             let right = (right < world.width()).then_some(right);
-            let near = left.and_then(|col| bed_at(world, col, y));
-            let far = right.and_then(|col| bed_at(world, col, y));
+            let near = left.and_then(|col| bed_at(world, col, y, true, root));
+            let far = right.and_then(|col| bed_at(world, col, y, false, root));
             let (a, b) = match (near, far) {
                 (Some(a), Some(b)) => (a, b),
                 (Some(bed), None) | (None, Some(bed)) => {
                     let other = if near.is_some() { right } else { left };
                     if let Some(col) = other {
-                        let Some(shoulders) = sloping_shoulders(world, bed, col) else {
+                        let Some(shoulders) = sloping_shoulders(world, bed, col, root) else {
                             continue;
                         };
                         shoulders
@@ -284,7 +311,6 @@ pub fn pack(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use desktank_sim::MaterialId;
 
     fn rect(x0: usize, y0: usize, x1: usize, y1: usize) -> Rect {
         Rect { x0, y0, x1, y1 }
@@ -324,11 +350,78 @@ mod tests {
         pack_bands(&world, update, &mut depths, &mut packed);
         assert_eq!(packed[0], DEPTH_BANDS + 3);
         assert_eq!(packed[1], sand.0);
+        let variants: std::collections::BTreeSet<_> = packed[..270 * TEXEL_BYTES]
+            .as_chunks::<TEXEL_BYTES>()
+            .0
+            .iter()
+            .map(|t| t[2])
+            .collect();
+        assert!(
+            variants.len() > 100,
+            "a long covered row retains grain variation"
+        );
         assert_eq!(packed[3], 2 * DEPTH_BANDS);
 
         world.set_cell(270, 0, water).unwrap();
         pack_bands(&world, band_rect(&world, flank), &mut depths, &mut packed);
         assert_eq!(&packed[..4], &[DEPTH_BANDS + 3, 0, 0, 0]);
+    }
+
+    #[test]
+    fn roots_backed_by_soil_keep_burial_continuous_across_a_chunk_boundary() {
+        use desktank_sim::{Brush, MaterialTable, WorldConfig};
+        let mut world = World::new(
+            WorldConfig {
+                width: 80,
+                height: 1,
+                seed: 7,
+                water_level: 1.0,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        let id = |name| world.materials().id(name).unwrap();
+        let (soil, rock, root, water) = (id("aquasoil"), id("rock"), id("root"), id("water"));
+        let body = rect(64, 0, 70, 1);
+        world.set_build_band(Some(3));
+        world.fill_rect(body, rock, Brush::Replace).unwrap();
+        world
+            .fill_rect(rect(62, 0, 64, 1), root, Brush::Replace)
+            .unwrap();
+        world.set_build_band(Some(1));
+        for x in [60, 61, 70] {
+            world.set_cell(x, 0, soil).unwrap();
+        }
+
+        let mut depths = Vec::new();
+        let mut packed = Vec::new();
+        let edit = rect(61, 0, 62, 1);
+        let upload = band_rect(&world, edit);
+        assert_eq!(upload.intersect(body), body);
+        pack_bands(&world, upload, &mut depths, &mut packed);
+        let texel = |bytes: &[u8], x| {
+            let offset = (x - upload.x0) * TEXEL_BYTES;
+            <[u8; TEXEL_BYTES]>::try_from(&bytes[offset..offset + TEXEL_BYTES]).unwrap()
+        };
+        for x in body.x0..body.x1 {
+            let [physical, material, _, cover] = texel(&packed, x);
+            assert_eq!(
+                (physical, material, cover),
+                (DEPTH_BANDS + 3, soil.0, 2 * DEPTH_BANDS + 1)
+            );
+        }
+        let root_texel = texel(&packed, 63);
+        assert_ne!(root_texel[0], 0);
+        assert_eq!(root_texel[1..], [0; 3]);
+
+        // Even with more soil beyond it, the new water opening ends the probe.
+        world.set_cell(61, 0, water).unwrap();
+        assert_eq!(band_rect(&world, edit), upload);
+        pack_bands(&world, upload, &mut depths, &mut packed);
+        assert_eq!(texel(&packed, 63), root_texel);
+        for x in body.x0..body.x1 {
+            assert_eq!(texel(&packed, x), [DEPTH_BANDS + 3, 0, 0, 0]);
+        }
     }
 
     #[test]
@@ -362,8 +455,14 @@ mod tests {
         pack_bands(&world, target, &mut depths, &mut packed);
         assert_eq!(packed[3], 2 * DEPTH_BANDS + 1);
 
-        let edit = rect(58, 42, 59, 43);
-        world.set_cell(edit.x0, edit.y0, water).unwrap();
+        let gravel = world.materials().id("gravel").unwrap();
+        world.set_build_band(Some(0));
+        world.set_cell(120, 30, gravel).unwrap();
+        pack_bands(&world, target, &mut depths, &mut packed);
+        assert_eq!((packed[1], packed[3]), (gravel.0, 2 * DEPTH_BANDS));
+
+        let edit = rect(58, 32, 59, 43);
+        world.set_cell(58, 42, water).unwrap();
         let upload = band_rect(&world, edit);
         assert_eq!(upload.intersect(target), target);
         pack_bands(&world, upload, &mut depths, &mut packed);
