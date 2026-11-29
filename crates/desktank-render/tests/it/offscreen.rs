@@ -3702,3 +3702,110 @@ fn banded_substrate_occludes_sprites_at_and_behind_its_front_band() {
         );
     }
 }
+
+#[test]
+fn covered_rear_grains_show_through_plant_sway_and_building_fades() {
+    use desktank_render::FrontBands::{Ghost, Hide};
+    use desktank_sim::{PlantStage, Rect};
+
+    let build = || {
+        let materials = MaterialTable::builtin().unwrap();
+        let mut world = World::new(
+            WorldConfig {
+                width: 80,
+                height: 48,
+                seed: 7,
+                water_level: 1.0,
+            },
+            materials,
+        )
+        .unwrap();
+        let soil = world.materials().id("aquasoil").unwrap();
+        world
+            .fill_rect(
+                Rect {
+                    x0: 0,
+                    x1: 80,
+                    y0: 40,
+                    y1: 48,
+                },
+                soil,
+                Brush::Replace,
+            )
+            .unwrap();
+        world.set_build_band(Some(6));
+        world
+            .fill_rect(
+                Rect {
+                    x0: 0,
+                    x1: 80,
+                    y0: 18,
+                    y1: 40,
+                },
+                soil,
+                Brush::Replace,
+            )
+            .unwrap();
+        world
+    };
+    let size = (320, 192);
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    for split in [false, true] {
+        let Some(gpu) = gpu_with(GpuOptions {
+            split_grid: Some(split),
+            ..GpuOptions::default()
+        }) else {
+            return;
+        };
+        let mut planted = build();
+        // The interior of the bank gives a fixed substrate background.
+        let species = planted.plant_species().id("hygrophila").unwrap();
+        planted.set_build_band(Some(0));
+        planted
+            .place_plant(species, PlantStage::Mature, 40, 17, false)
+            .unwrap()
+            .unwrap();
+        let patches: Vec<_> = (21..36)
+            .flat_map(|y| (32..49).map(move |x| (x, y)))
+            .filter(|&(x, y)| planted.covered_substrate(y * 80 + x).is_some())
+            .flat_map(|(x, y)| {
+                let (x, y) = (u32::try_from(x).unwrap() * 4, u32::try_from(y).unwrap() * 4);
+                (y..y + 4).flat_map(move |py| (x..x + 4).map(move |px| (px, py)))
+            })
+            .collect();
+
+        let mut tank = Tank::new(planted, TankConfig::default());
+        let mut bare = Tank::new(build(), TankConfig::default());
+        let rear = render_sized(gpu, &mut bare, format, size);
+        tank.set_sway(false);
+        let still = render_sized(gpu, &mut tank, format, size);
+        tank.set_sway(true);
+        let swayed = render_sized(gpu, &mut tank, format, size);
+        tank.set_building(Some(building(6, Hide)));
+        let hidden = render_sized(gpu, &mut tank, format, size);
+        tank.set_building(Some(building(6, Ghost)));
+        let ghosted = render_sized(gpu, &mut tank, format, size);
+        let sample = |img: &[u8], x, y| px_at(img, size.0, x, y);
+        assert!(
+            patches
+                .iter()
+                .all(|&(x, y)| sample(&hidden, x, y) == sample(&rear, x, y)),
+            "split={split}: hidden plant shows the rear bank"
+        );
+        assert!(
+            patches
+                .iter()
+                .any(|&(x, y)| sample(&still, x, y) != sample(&rear, x, y)
+                    && sample(&swayed, x, y) == sample(&rear, x, y)),
+            "split={split}: sway exposes a rear grain"
+        );
+        assert!(
+            patches.iter().any(|&(x, y)| between(
+                sample(&ghosted, x, y),
+                sample(&swayed, x, y),
+                sample(&rear, x, y)
+            )),
+            "split={split}: ghost blends the plant over the rear grain"
+        );
+    }
+}

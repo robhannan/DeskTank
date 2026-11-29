@@ -247,6 +247,8 @@ pub struct World {
     banded_substrate: usize,
     /// Front bands for grains whose cell state is in use, such as aquasoil.
     substrate_fronts: BTreeMap<usize, u8>,
+    /// Full grains beneath nearer plant cells. The map allocates only on insertion.
+    covered_substrate: BTreeMap<usize, (Cell, u8)>,
     algae: algae::Algae,
     legacy_algae: Option<MaterialId>,
     moved: Vec<u32>,
@@ -386,6 +388,7 @@ impl World {
             cells,
             banded_substrate: 0,
             substrate_fronts: BTreeMap::new(),
+            covered_substrate: BTreeMap::new(),
             algae: algae::Algae::new(width, height, chunks.len()),
             legacy_algae,
             moved: vec![0; width * height],
@@ -534,6 +537,24 @@ impl World {
         Some(u8::try_from(cell.state).unwrap_or_default())
     }
 
+    /// The grain and front band behind a plant at grid index `i`, if any.
+    #[must_use]
+    pub fn covered_substrate(&self, i: usize) -> Option<(Cell, u8)> {
+        if self.covered_substrate.is_empty() {
+            return None;
+        }
+        self.covered_substrate.get(&i).copied()
+    }
+
+    fn restore_covered_substrate(&mut self, i: usize) -> bool {
+        let Some((grain, band)) = self.covered_substrate.remove(&i) else {
+            return false;
+        };
+        self.cells[i] = grain;
+        self.mark_banded_substrate(i, band);
+        true
+    }
+
     fn is_substrate(&self, material: MaterialId) -> bool {
         self.creatures.loose[usize::from(material.0)]
     }
@@ -576,6 +597,14 @@ impl World {
                 h.write(&[band]);
             }
         }
+        if !self.covered_substrate.is_empty() {
+            h.write(b"covered substrate");
+            for (&i, &(cell, band)) in &self.covered_substrate {
+                let [s0, s1] = cell.state.to_le_bytes();
+                h.write(&(i as u64).to_le_bytes());
+                h.write(&[cell.material.0, cell.variant, s0, s1, band]);
+            }
+        }
         self.hash_life(&mut h);
         self.hash_algae(&mut h);
         self.hash_creatures(&mut h);
@@ -596,8 +625,9 @@ impl World {
     /// Sets one cell to `material` (fresh state, deterministic colour
     /// noise) and wakes its chunk and any neighbour within reach. A rigid
     /// material makes a new one-cell body; a cell already of that rigid
-    /// material is left as it is (in its body). Replacing any occupied cell
-    /// of an ornament removes the whole ornament.
+    /// material is left as it is (in its body). Editing a plant cell that
+    /// covers a rear grain removes the plant cell and exposes that grain.
+    /// Replacing any occupied cell of an ornament removes the whole ornament.
     ///
     /// # Errors
     ///
@@ -705,7 +735,7 @@ impl World {
                 }
                 if self.brush_cell(x, y, material, brush, &mut body) {
                     changed += 1;
-                    if rigid {
+                    if rigid && self.cells[i].material == material {
                         self.set_mask(i, mask);
                     }
                 } else if rigid && self.cells[i].material == material {
@@ -904,12 +934,19 @@ impl World {
         material: MaterialId,
         group: &mut Option<u16>,
     ) {
+        let i = y * self.width + x;
+        let old = self.cells[i];
+        if self.restore_covered_substrate(i) {
+            self.plant_removed(old.state);
+            self.write_coat(i, 0);
+            self.mark_changed(x, y);
+            return;
+        }
         self.write_cell(x, y, material, group);
         if let Some(band) = self.build_band
             && band != 0
             && self.is_substrate(material)
         {
-            let i = y * self.width + x;
             self.mark_banded_substrate(i, band);
         }
     }

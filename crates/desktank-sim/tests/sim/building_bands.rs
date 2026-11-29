@@ -413,6 +413,8 @@ fn a_rock_built_in_a_band_hashes_differently_from_one_built_without() {
 fn rooted_plants_only_take_hold_in_substrate_that_covers_their_band() {
     let mut w = tank(530);
     let soil = id(&w, "aquasoil");
+    // Use a different material so the banded fill replaces the band-zero bed.
+    let gravel = id(&w, "gravel");
     w.set_build_band(Some(4));
     w.fill_rect(
         Rect {
@@ -421,7 +423,7 @@ fn rooted_plants_only_take_hold_in_substrate_that_covers_their_band() {
             x1: WIDTH,
             y1: HEIGHT,
         },
-        soil,
+        gravel,
         Brush::Replace,
     )
     .unwrap();

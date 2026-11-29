@@ -185,6 +185,7 @@ impl<'w> Builder<'w> {
         }
         match part {
             Part::Root if !self.substrates.is_empty() => self.substrate(x, y),
+            _ if !self.substrates.is_empty() => self.w.plant_shoot_space(i, self.band),
             _ => self.is_water(x, y),
         }
     }
@@ -276,7 +277,7 @@ impl World {
     /// The whole plant of `species` and `stage` that placing it at
     /// `(x, y)` would put down, with `flip` mirroring it left to right (see
     /// [`PlantGhost`]). The pointer snaps to where the species can stand:
-    /// a rooted plant's base to the nearest open water above a substrate it
+    /// a rooted plant's base to the open space in its band above a substrate it
     /// roots in; an epiphyte or mat to open water touching what it clings
     /// to; a floater to the surface in that column; a marimo to rest on what
     /// is below it. Where it can't, the ghost sits at the pointer with
@@ -428,9 +429,8 @@ impl World {
         self.is_fluid(m) || self.plants.part(m).is_some()
     }
 
-    /// The nearest open water cell above a substrate cell of `substrates`,
-    /// down the column of `cx` from `cy` (a pointer inside the substrate
-    /// climbs out of it first).
+    /// The first cell open in this band above suitable substrate, down the
+    /// pointer column. A pointer in rootable substrate climbs to its top first.
     fn rooted_anchor(
         &self,
         substrates: &[MaterialId],
@@ -446,10 +446,11 @@ impl World {
             climbed += 1;
         }
         while y < self.height {
-            if self.is_water_at(cx, y) && y + 1 < self.height && sub(y + 1) {
+            let i = y * self.width + cx;
+            if self.plant_shoot_space(i, band) && y + 1 < self.height && sub(y + 1) {
                 return Some((cx, y));
             }
-            if !self.passable(cx, y) {
+            if !self.passable(cx, y) && !self.substrate_behind(i, band) {
                 return None;
             }
             y += 1;

@@ -100,7 +100,12 @@ grows as a surface coat on hardscape, substrate and glass (§2.3, D28).
     species (at once, if it is placed resting on one). Substrate must
     cover the plant's base band (D31). This also applies to seedling
     establishment, whole-plant placement, and the cells that roots and
-    runners grow into. An unrooted piece,
+    runners grow into. Placement and growth can put stems and leaves in
+    front of grains in deeper bands. In a sloped bank, a foreground plant
+    snaps past rear grains to the first suitable substrate in its own
+    band. Sway and Advanced Building can reveal the rear grains, and
+    removal restores each grain with its original state and front band.
+    An unrooted piece,
     placed or cut, ages while its rooting site or conditions are
     unsuitable and becomes dead plant matter after about 7.5 minutes
     (within one in-tank day, 10 minutes), scaling with the random-tick
