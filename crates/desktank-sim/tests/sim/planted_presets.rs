@@ -31,6 +31,35 @@ fn build(preset: TankPreset, size: (usize, usize), seed: u64) -> World {
     config(preset, size, seed).build().unwrap()
 }
 
+/// The substrate front bands of column `x`, from the floor up.
+fn column_bands(w: &World, x: usize) -> Vec<u8> {
+    (0..w.height())
+        .rev()
+        .filter_map(|y| w.substrate_front_band(y * w.width() + x))
+        .collect()
+}
+
+/// The band of the topmost substrate grain of each column (`None` with no bed).
+fn top_bands(w: &World) -> Vec<Option<u8>> {
+    (0..w.width())
+        .map(|x| column_bands(w, x).last().copied())
+        .collect()
+}
+
+/// Every column's bands never decrease going up, so no grain can fall
+/// through another, and a grain on the floor is in band 0, at the front glass.
+fn assert_band_sorted(w: &World, what: &str) {
+    let floor = (w.height() - 1) * w.width();
+    for x in 0..w.width() {
+        let bands = column_bands(w, x);
+        assert!(bands.is_sorted(), "{what}: column {x} is {bands:?}");
+        assert!(
+            w.substrate_front_band(floor + x).is_none_or(|b| b == 0),
+            "{what}: column {x} is {bands:?}"
+        );
+    }
+}
+
 fn material_is(w: &World, x: usize, y: usize, names: &[&str]) -> bool {
     w.cell(x, y).is_some_and(|c| {
         names
@@ -290,9 +319,17 @@ fn planted_tanks_survive_a_save() {
 fn planted_layouts_hold_still_when_ticked() {
     for preset in PLANTED {
         for size in [(128, 72), (320, 180)] {
-            for seed in 0..3 {
-                let mut w = build(preset, size, seed);
-                let what = format!("{} {}x{} seed {seed}", preset.id(), size.0, size.1);
+            for (seed, deep) in (0..3).flat_map(|s| [(s, false), (s, true)]) {
+                let mut c = config(preset, size, seed);
+                c.layered = deep;
+                let mut w = c.build().unwrap();
+                let what = format!(
+                    "{} {}x{} seed {seed}{}",
+                    preset.id(),
+                    size.0,
+                    size.1,
+                    if deep { " layered" } else { "" }
+                );
                 let shape = |w: &World| -> Vec<_> {
                     hardscape(w).iter().map(|b| (b.bounds, b.cells)).collect()
                 };
@@ -302,6 +339,7 @@ fn planted_layouts_hold_still_when_ticked() {
                     w.tick();
                 }
                 assert_eq!(shape(&w), before, "{what}: hardscape moved");
+                assert_band_sorted(&w, &what);
                 assert!(w.plant_count() >= plants * 9 / 10, "{what}: plants lost");
                 assert!(
                     w.plants().all(|p| !w.plant_unrooted(p.id)),
@@ -315,13 +353,15 @@ fn planted_layouts_hold_still_when_ticked() {
 #[test]
 fn planted_tanks_fit_a_low_water_level() {
     for preset in PLANTED {
-        for seed in 0..3 {
+        for (seed, deep) in (0..3).flat_map(|s| [(s, false), (s, true)]) {
             let mut c = config(preset, (128, 72), seed);
             c.world.water_level = 0.7;
+            c.layered = deep;
             let w = c.build().unwrap();
-            let what = format!("{} at 70% seed {seed}", preset.id());
+            let what = format!("{} at 70% seed {seed} layered {deep}", preset.id());
             assert!(w.plant_count() > 0, "{what}");
             check_plants(&w, &what);
+            assert_band_sorted(&w, &what);
         }
     }
 }
@@ -331,12 +371,17 @@ fn planted_tanks_fit_a_low_water_level() {
 #[test]
 fn planted_tanks_keep_the_bed_under_water_at_extremes() {
     for preset in PLANTED {
-        for size in [(1, 1), (24, 16), (25, 17), (128, 72), (320, 180)] {
+        for (size, deep) in [(1, 1), (24, 16), (25, 17), (128, 72), (320, 180)]
+            .into_iter()
+            .flat_map(|size| [(size, false), (size, true)])
+        {
             for water_level in [0.0, 0.05, 0.7] {
                 let mut c = config(preset, size, 7);
                 c.world.water_level = water_level;
+                c.layered = deep;
                 let w = c.build().unwrap();
-                let what = format!("{} {size:?} at {water_level}", preset.id());
+                let what = format!("{} {size:?} at {water_level} layered {deep}", preset.id());
+                assert_band_sorted(&w, &what);
                 for y in 0..w.surface_row() {
                     for x in 0..w.width() {
                         assert!(
@@ -358,7 +403,7 @@ fn layered(preset: TankPreset, size: (usize, usize), seed: u64) -> World {
 }
 
 #[test]
-fn layered_is_off_by_default_and_builds_the_same_layout() {
+fn layered_is_off_by_default_and_changes_only_what_it_layers() {
     assert!(!NewTankConfig::default().layered);
     for preset in PLANTED {
         for size in SIZES {
@@ -366,16 +411,45 @@ fn layered_is_off_by_default_and_builds_the_same_layout() {
                 let plain = build(preset, size, seed);
                 let deep = layered(preset, size, seed);
                 let what = format!("{} {}x{} seed {seed}", preset.id(), size.0, size.1);
-                // Bands change no placement: same bodies, plants and cells.
-                assert_eq!(plain.plant_count(), deep.plant_count(), "{what}");
-                assert_eq!(plain.bodies().count(), deep.bodies().count(), "{what}");
-                assert_eq!(plain.devices().count(), deep.devices().count(), "{what}");
-                assert_eq!(plain.material_counts(), deep.material_counts(), "{what}");
+                // Off is the default and builds the same tank every time.
+                let mut off = config(preset, size, seed);
+                off.layered = false;
+                assert_eq!(
+                    off.build().unwrap().state_hash(),
+                    plain.state_hash(),
+                    "{what}"
+                );
+                // Dutch's deeper bank draws its own layout, bubbler included.
+                if preset != TankPreset::Dutch {
+                    assert_eq!(plain.devices().count(), deep.devices().count(), "{what}");
+                }
                 assert_ne!(
                     plain.state_hash(),
                     deep.state_hash(),
                     "{what}: bands hashed"
                 );
+                match preset {
+                    // The slopes and bands change no placement.
+                    TankPreset::Iwagumi => {
+                        assert_eq!(plain.plant_count(), deep.plant_count(), "{what}");
+                        assert_eq!(plain.bodies().count(), deep.bodies().count(), "{what}");
+                        assert_eq!(plain.material_counts(), deep.material_counts(), "{what}");
+                    }
+                    // Nature adds a midground layer of plants to its layout.
+                    TankPreset::Nature => {
+                        assert!(plain.plant_count() <= deep.plant_count(), "{what}");
+                        assert_eq!(plain.bodies().count(), deep.bodies().count(), "{what}");
+                    }
+                    // Dutch's bank is deeper and gains foreground and
+                    // midground layers.
+                    _ => assert!(
+                        deep.material_counts()
+                            [usize::from(deep.materials().id("aquasoil").unwrap().0)]
+                            > plain.material_counts()
+                                [usize::from(plain.materials().id("aquasoil").unwrap().0)],
+                        "{what}: a deeper bank"
+                    ),
+                }
             }
         }
     }
@@ -403,6 +477,8 @@ fn layered_builds_are_deterministic_and_round_trip_a_save() {
                 assert_eq!(bands(&back), bands(&w), "{what}");
                 let body_bands = |w: &World| -> Vec<_> { w.bodies().map(|b| b.bands).collect() };
                 assert_eq!(body_bands(&back), body_bands(&w), "{what}");
+                assert_eq!(top_bands(&back), top_bands(&w), "{what}: substrate bands");
+                assert_band_sorted(&back, &what);
             }
         }
     }
@@ -434,14 +510,20 @@ fn layered_planted_tanks_put_stems_behind_hardscape_behind_carpets() {
                 // Stems stand at the back, in the tall streets (Dutch's
                 // trimmed ones step forward) and carpets in front.
                 if preset == TankPreset::Dutch {
-                    // Tall streets at 5–7, trimmed ones at 3–4, the
-                    // vallisneria backdrop at 6–7 and other rosettes at 2–5.
+                    // Tall streets at 5–7, trimmed ones at 3–4 (or behind
+                    // the soil they root in), the vallisneria backdrop at
+                    // 6–7 and rosettes at 2–5; the foreground layer's
+                    // carpet and crypts are checked in
+                    // `layered_dutch_plants_three_layers_of_depth`.
                     assert!(stem.iter().all(|b| (3..=7).contains(b)), "{what}: {stem:?}");
                     let vals = bands_of(&["vallisneria"]);
                     assert!(vals.iter().all(|b| (6..=7).contains(b)), "{what}: {vals:?}");
-                    let all: Vec<u8> = w.plants().map(|p| p.band).collect();
-                    assert!(all.iter().all(|b| (2..=7).contains(b)), "{what}: {all:?}");
-                    assert!(!all.is_empty(), "{what}: a Dutch tank has plants");
+                    let rosettes = bands_of(&["amazon_sword", "tiger_lotus"]);
+                    assert!(
+                        rosettes.iter().all(|b| (2..=7).contains(b)),
+                        "{what}: {rosettes:?}"
+                    );
+                    assert!(w.plant_count() > 0, "{what}: a Dutch tank has plants");
                 } else {
                     assert!(stem.iter().all(|b| (5..=7).contains(b)), "{what}: {stem:?}");
                 }
@@ -494,5 +576,151 @@ fn layered_epiphytes_share_their_hardscape_band() {
     assert_ne!(ferns.len(), 0, "epiphytes grow on the wood");
     for p in ferns {
         assert_eq!(p.band, body.bands.0);
+    }
+}
+
+/// The tallest and shortest top band across a layered bed's columns.
+fn band_range(w: &World) -> (u8, u8) {
+    let tops: Vec<u8> = top_bands(w).into_iter().flatten().collect();
+    (
+        tops.iter().copied().min().unwrap(),
+        tops.iter().copied().max().unwrap(),
+    )
+}
+
+#[test]
+fn layered_beds_slope_up_across_the_depth_bands() {
+    for preset in PLANTED {
+        for size in SIZES {
+            for seed in 0..4 {
+                let w = layered(preset, size, seed);
+                let what = format!("{} {}x{} seed {seed}", preset.id(), size.0, size.1);
+                assert_band_sorted(&w, &what);
+                let (low, high) = band_range(&w);
+                assert!(
+                    low <= 1 + u8::from(preset == TankPreset::Nature),
+                    "{what}: band {low}"
+                );
+                match preset {
+                    // The soil stays in the front bands the carpet roots in.
+                    TankPreset::Iwagumi => assert_eq!(high, 2, "{what}"),
+                    TankPreset::Nature => assert!((4..=5).contains(&high), "{what}: {high}"),
+                    // The Dutch bank climbs to the back bands (the small
+                    // tank's bank is only a few rows tall).
+                    _ => assert!(
+                        (4 + u8::from(size.0 > 128)..=6).contains(&high),
+                        "{what}: {high}"
+                    ),
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn layered_dutch_bank_never_steps_down_toward_the_back() {
+    // Dutch's high side is the back of the bank: across the tank the top
+    // band rises (never falls by more than the wobble's one band) from the
+    // low front to the high back, whichever side the seed puts it on.
+    for size in SIZES {
+        for seed in 0..4 {
+            let w = layered(TankPreset::Dutch, size, seed);
+            let what = format!("{}x{} seed {seed}", size.0, size.1);
+            let tops: Vec<u8> = top_bands(&w).into_iter().flatten().collect();
+            let quarter = tops.len() / 4;
+            let (left, right) = (&tops[..quarter], &tops[tops.len() - quarter..]);
+            let mean = |t: &[u8]| t.iter().map(|&b| usize::from(b)).sum::<usize>() / t.len();
+            assert!(
+                mean(left).abs_diff(mean(right)) >= 2,
+                "{what}: {} vs {}",
+                mean(left),
+                mean(right)
+            );
+        }
+    }
+}
+
+#[test]
+fn layered_dutch_plants_three_layers_of_depth() {
+    let carpets = ["dwarf_hairgrass", "monte_carlo"];
+    for size in SIZES {
+        for seed in 0..4 {
+            let w = layered(TankPreset::Dutch, size, seed);
+            let what = format!("{}x{} seed {seed}", size.0, size.1);
+            let bands: Vec<u8> = w.plants().map(|p| p.band).collect();
+            let count = |lo, hi| bands.iter().filter(|b| (lo..=hi).contains(*b)).count();
+            assert!(count(0, 2) >= 3, "{what}: foreground {bands:?}");
+            assert!(count(2, 4) >= 3, "{what}: midground {bands:?}");
+            assert!(count(5, 7) >= 3, "{what}: background {bands:?}");
+            // A low carpet and juvenile crypts in front.
+            let names: BTreeSet<_> = w
+                .plants()
+                .filter(|p| p.band <= 2)
+                .map(|p| species_name(&w, &p))
+                .collect();
+            assert!(
+                carpets.iter().any(|c| names.contains(*c)) || names.contains("cryptocoryne"),
+                "{what}: {names:?}"
+            );
+            // Still planted edge to edge.
+            let covered = (0..size.0)
+                .filter(|&x| (0..size.1).any(|y| w.plant_at(x, y).is_some()))
+                .count();
+            assert!(
+                covered * 10 >= size.0 * 8,
+                "{what}: {covered} columns planted"
+            );
+        }
+    }
+}
+
+#[test]
+fn layered_plants_root_no_nearer_than_the_soil_under_them() {
+    for preset in PLANTED {
+        for size in SIZES {
+            for seed in 0..3 {
+                let w = layered(preset, size, seed);
+                let what = format!("{} {}x{} seed {seed}", preset.id(), size.0, size.1);
+                for p in w.plants() {
+                    let (x, y) = p.base;
+                    // The first cell under the plant that isn't its own.
+                    let below = (y + 1..w.height()).find(|&by| w.plant_at(x, by).is_none());
+                    let front = below.and_then(|by| w.substrate_front_band(by * w.width() + x));
+                    if let Some(front) = front {
+                        assert!(
+                            front <= p.band,
+                            "{what}: {} at {:?} band {} roots in soil from band {front}",
+                            species_name(&w, &p),
+                            p.base,
+                            p.band
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn layered_nature_keeps_its_beach_and_midground_in_the_nearer_bands() {
+    for size in SIZES {
+        for seed in 0..6 {
+            let w = layered(TankPreset::Nature, size, seed);
+            let what = format!("{}x{} seed {seed}", size.0, size.1);
+            let sand = w.materials().id("sand").unwrap();
+            let (cw, ch) = (w.width(), w.height());
+            for x in 0..cw {
+                let top = (0..ch).find(|&y| w.substrate_front_band(y * cw + x).is_some());
+                if let Some(y) = top
+                    && w.cell(x, y).is_some_and(|c| c.material == sand)
+                {
+                    let front = w.substrate_front_band(y * cw + x).unwrap();
+                    assert!(front <= 2, "{what}: beach at column {x} is band {front}");
+                }
+            }
+            // A secondary midground layer in front of the background stems.
+            let mid = w.plants().filter(|p| (2..=4).contains(&p.band)).count();
+            assert!(mid >= 3, "{what}: {mid} midground plants");
+        }
     }
 }

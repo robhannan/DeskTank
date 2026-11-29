@@ -10,14 +10,19 @@
 //! or clinging to wood and stone, at the larger stage that stays under the
 //! surface. Everything is integer maths over the layout stream, so every
 //! platform makes the same tank. A layered tank (advanced building, #188)
-//! builds the same layout but puts each piece in a depth band by what it is,
-//! from a stream of its own: stems at the back, hardscape and rosettes in
-//! the middle, carpets in front.
+//! puts each piece in a depth band by what it is, from a stream of its own:
+//! stems at the back, hardscape and rosettes in the middle, carpets in front.
+//! Its bed slopes across the bands too (D31): band 0 at the front glass,
+//! rising band by band where the bed is taller, and each plant roots in a
+//! band no nearer than the bed's top grain there. A layered Dutch tank adds a
+//! carpet in front and a trimmed layer in the middle.
 
 use rand_core::Rng;
 use rand_pcg::Pcg32;
 
-use super::{BACK, Bands, Depth, FRONT, LAYOUT_SALT, MID, Plan, bed_profile, between, rect};
+use super::{
+    BACK, Bands, Depth, FRONT, LAYOUT_SALT, Layering, MID, Plan, bed_profile, between, fill_banded,
+};
 use crate::material::MaterialId;
 use crate::plants::{PlantSpeciesId, PlantStage};
 use crate::rng::splitmix64;
@@ -35,6 +40,12 @@ const STEMS: [&str; 5] = ["rotala", "ludwigia", "bacopa", "hygrophila", "cabomba
 /// plants grow around is sized to it, not only to the tank, so a big tank's
 /// wood doesn't dwarf its plants.
 const STEM_ROWS: usize = 48;
+
+/// The highest top band of the bed where a layered tank plants its
+/// midground, and the highest where it plants its foreground: the bed in
+/// front stays down in the first bands, and rises behind it.
+const MIDGROUND_TOP: u8 = 4;
+const FOREGROUND_TOP: u8 = 1;
 
 /// The smallest tank (columns, water rows) a planted layout scapes; smaller
 /// tanks get only the bed.
@@ -83,6 +94,11 @@ struct Site {
     dabs: Vec<Dab>,
     /// Picks the depth bands of a layered tank.
     bands: Bands,
+    /// Whether this is a layered tank (advanced building).
+    layered: bool,
+    /// How a layered bed steps through the depth bands, once it is shaped
+    /// ([`Site::layer`]).
+    layering: Option<Layering>,
 }
 
 impl Site {
@@ -100,6 +116,8 @@ impl Site {
             keep_clear: Vec::new(),
             dabs: Vec::new(),
             bands: Bands::new(plan, salt),
+            layered: plan.layered,
+            layering: None,
         }
     }
 
@@ -159,16 +177,37 @@ impl Site {
         }
     }
 
+    /// Gives a layered bed its depth bands, reaching band `top` at its
+    /// tallest column; the profile must be final. Does nothing otherwise.
+    fn layer(&mut self, top: u8) {
+        if self.layered {
+            self.layering = Some(Layering::new(&self.profile, top));
+        }
+    }
+
+    /// The band of the bed's top grain in column `x`: the nearest band a
+    /// plant can root there (0 on a bed with no bands).
+    fn top_band(&self, x: usize) -> u8 {
+        self.layering.map_or(0, |l| l.top_band(self.profile[x]))
+    }
+
+    /// `depth` raised to the bands a plant in column `x` can root in.
+    fn depth_over(&self, x: usize, (lo, hi): Depth) -> Depth {
+        let top = self.top_band(x);
+        (lo.max(top), hi.max(top))
+    }
+
     /// Fills the bed of `material` under the profile.
     fn lay_bed(&self, world: &mut World, material: MaterialId) -> Result<(), WorldError> {
         for (x, &height) in self.profile.iter().enumerate() {
-            if height > 0 {
-                world.fill_rect(
-                    rect(x, self.h - height, x + 1, self.h),
-                    material,
-                    Brush::Replace,
-                )?;
-            }
+            fill_banded(
+                world,
+                (x, x + 1),
+                0..height,
+                material,
+                Brush::Replace,
+                self.layering,
+            )?;
         }
         Ok(())
     }
@@ -342,6 +381,9 @@ fn root(
 ) -> Result<bool, WorldError> {
     let flip = site.coin();
     let y = site.bed_top(x).saturating_sub(1);
+    // A layered bed's grains cover the bands behind their own: root no
+    // nearer than the column's top grain.
+    let depth = site.depth_over(x, depth);
     world.set_build_band(site.bands.pick(depth));
     let placed = place(world, species, (x, y), mature, flip);
     world.set_build_band(None);
@@ -412,6 +454,8 @@ pub(super) fn nature(world: &mut World, plan: Plan) -> Result<(), WorldError> {
     let (low, high) = site.bed_range(6, 17);
     let wobble = (site.h / 45).max(1);
     site.slope(low, high, wobble);
+    // The soil climbs the bands to the stems at the high side: band 5 there.
+    site.layer(5);
     site.lay_bed(world, soil)?;
     if !site.scapable() {
         return Ok(());
@@ -425,8 +469,9 @@ pub(super) fn nature(world: &mut World, plan: Plan) -> Result<(), WorldError> {
         for u in beach_from..site.w {
             let x = site.col(u);
             let d = (depth * (u - beach_from + 1) / fade).clamp(1, depth);
-            let top = site.bed_top(x);
-            world.fill_rect(rect(x, top, x + 1, top + d), sand, Brush::Replace)?;
+            let height = site.profile[x];
+            let rows = height - d.min(height)..height;
+            fill_banded(world, (x, x + 1), rows, sand, Brush::Replace, site.layering)?;
         }
     }
     if include_devices {
@@ -436,7 +481,7 @@ pub(super) fn nature(world: &mut World, plan: Plan) -> Result<(), WorldError> {
 
     let focal = site.pct_between(32, 42);
     let (wood_span, rock_spans) = nature_hardscape(world, &mut site, focal, wood, stone_mat)?;
-    nature_plants(
+    let stems_end = nature_plants(
         world,
         &mut site,
         focal,
@@ -477,6 +522,27 @@ pub(super) fn nature(world: &mut World, plan: Plan) -> Result<(), WorldError> {
                 1,
                 band,
             )?;
+        }
+    }
+    if site.layered {
+        nature_midground(world, &mut site, stems_end)?;
+    }
+    Ok(())
+}
+
+/// A layered Nature tank's secondary midground layer: juvenile crypts
+/// tucked in front of the background stems and about the wood, from the high
+/// side to column `reach`, wherever the soil there has dropped to band 4 or
+/// less and there is room.
+fn nature_midground(world: &mut World, site: &mut Site, reach: usize) -> Result<(), WorldError> {
+    let crypt = species(world, "cryptocoryne")?;
+    let gap = between(&mut site.rng, 4, 6);
+    let first = between(&mut site.rng, 1, 3);
+    let end = (reach + site.w / 10).min(site.w.saturating_sub(1));
+    for u in (first..end).step_by(gap) {
+        let x = site.col(u);
+        if site.top_band(x) <= MIDGROUND_TOP {
+            root(world, site, crypt, x, false, MID)?;
         }
     }
     Ok(())
@@ -557,13 +623,14 @@ fn nature_hardscape(
 /// The Nature planting: stems in groups of two or three species from the
 /// high side to just behind the wood at `focal`, rosettes in the middle and,
 /// on the low side from the beach (`Ok(column)`) or its would-be edge
-/// (`Err(column)`), a few crypts on open sand or a carpet.
+/// (`Err(column)`), a few crypts on open sand or a carpet. Returns the
+/// column (in from the high side) the stems end at.
 fn nature_plants(
     world: &mut World,
     site: &mut Site,
     focal: usize,
     beach: Result<usize, usize>,
-) -> Result<(), WorldError> {
+) -> Result<usize, WorldError> {
     let beach_from = beach.unwrap_or_else(|edge| edge);
     // Stems in groups of two or three species from the high side to just
     // behind the wood.
@@ -615,11 +682,17 @@ fn nature_plants(
         let carpet = species(world, name)?;
         for u in (mid_end.saturating_sub(2)..site.w.saturating_sub(1)).step_by(2) {
             let x = site.col(u);
-            root(world, site, carpet, x, true, FRONT)?;
+            // A layered bed too high here for the front bands grades into
+            // the carpet with juvenile crypts instead.
+            if site.top_band(x) > FRONT.1 {
+                root(world, site, crypt, x, false, MID)?;
+            } else {
+                root(world, site, carpet, x, true, FRONT)?;
+            }
         }
     }
 
-    Ok(())
+    Ok(stem_end)
 }
 
 /// Unit vectors ×100 for limb angles every 15° from straight up
@@ -694,6 +767,9 @@ pub(super) fn iwagumi(world: &mut World, plan: Plan) -> Result<(), WorldError> {
     let (low, high) = site.bed_range(5, 22);
     let wobble = (site.h / 60).max(1);
     site.slope(low, high, wobble);
+    // The soil rises from band 0 at the glass to band 2 at the stones, so the
+    // whole carpet roots in the front bands and nearer soil wraps the stones.
+    site.layer(FRONT.1);
     site.lay_bed(world, soil)?;
     if !site.scapable() {
         return Ok(());
@@ -799,8 +875,10 @@ pub(super) fn dutch(world: &mut World, plan: Plan) -> Result<(), WorldError> {
     let include_devices = plan.include_devices;
     let mut site = Site::new(world, plan, DUTCH_SALT);
 
-    let (low, high) = site.bed_range(6, 16);
+    // A layered bank is deeper, rising to the back across the bands.
+    let (low, high) = site.bed_range(6, if site.layered { 22 } else { 16 });
     terraces(&mut site, low, high);
+    site.layer(6);
     site.lay_bed(world, soil)?;
     if !site.scapable() {
         return Ok(());
@@ -854,10 +932,17 @@ pub(super) fn dutch(world: &mut World, plan: Plan) -> Result<(), WorldError> {
             Street::Stems(name, tall) => {
                 let sp = species(world, name)?;
                 let gap = between(&mut site.rng, 2, 3);
-                // Tall streets stand at the back, trimmed ones in the middle.
-                let depth = if tall { BACK } else { (3, 4) };
                 for v in (u..end).step_by(gap) {
                     let x = site.col(v);
+                    let top = site.top_band(x);
+                    // The low front of a layered bank is the carpet's, and
+                    // only its high back stands tall.
+                    if site.layered && top <= FOREGROUND_TOP {
+                        continue;
+                    }
+                    let tall = tall && (!site.layered || top >= MIDGROUND_TOP);
+                    // Tall streets stand at the back, trimmed ones in the middle.
+                    let depth = if tall { BACK } else { (3, 4) };
                     root(world, &mut site, sp, x, tall, depth)?;
                 }
             }
@@ -868,6 +953,9 @@ pub(super) fn dutch(world: &mut World, plan: Plan) -> Result<(), WorldError> {
                 let depth = if name == "vallisneria" { (6, 7) } else { MID };
                 for v in (first..end.max(first + 1)).step_by(gap.max(1)) {
                     let x = site.col(v.min(site.w - 1));
+                    if site.layered && site.top_band(x) <= FOREGROUND_TOP {
+                        continue;
+                    }
                     root(world, &mut site, sp, x, true, depth)?;
                 }
             }
@@ -877,31 +965,89 @@ pub(super) fn dutch(world: &mut World, plan: Plan) -> Result<(), WorldError> {
             break;
         }
     }
+    if site.layered {
+        dutch_layers(world, &mut site)?;
+    }
+    Ok(())
+}
+
+/// The foreground and midground layers of a layered Dutch tank, over the
+/// streets: a low carpet (with a juvenile crypt now and then) over the front
+/// of the bank, where its top soil is in the first bands, and, in front of the
+/// tall stems where the bank is in bands 2 to 4, juvenile crypts and trimmed
+/// stems in the gaps between streets that have room.
+fn dutch_layers(world: &mut World, site: &mut Site) -> Result<(), WorldError> {
+    let name = if site.coin() {
+        "dwarf_hairgrass"
+    } else {
+        "monte_carlo"
+    };
+    let carpet = species(world, name)?;
+    let crypt = species(world, "cryptocoryne")?;
+    for (n, v) in (1..site.w.saturating_sub(1)).step_by(2).enumerate() {
+        let x = site.col(v);
+        if site.top_band(x) <= FOREGROUND_TOP {
+            let tuft = n % 6 == 3;
+            let (sp, mature) = if tuft { (crypt, false) } else { (carpet, true) };
+            root(world, site, sp, x, mature, FRONT)?;
+        }
+    }
+    let first = between(&mut site.rng, 1, 3);
+    for (n, v) in (first..site.w.saturating_sub(1)).step_by(4).enumerate() {
+        let x = site.col(v);
+        if !(2..=MIDGROUND_TOP).contains(&site.top_band(x)) {
+            continue;
+        }
+        if n % 2 == 0 {
+            root(world, site, crypt, x, false, MID)?;
+        } else {
+            let stem = species(world, STEMS[(n / 2) % STEMS.len()])?;
+            root(world, site, stem, x, false, (3, 4))?;
+        }
+    }
     Ok(())
 }
 
 /// A terraced bed: two to five level steps between `low` and `high`, joined
 /// by ramps gentle enough for the soil to hold.
 fn terraces(site: &mut Site, low: usize, high: usize) {
-    let steps = (site.w / 90).clamp(1, 3) + between(&mut site.rng, 1, 2);
+    let mut steps = (site.w / 90).clamp(1, 3) + between(&mut site.rng, 1, 2);
     let mut levels: Vec<usize> = Vec::with_capacity(steps);
-    let rise = ((high - low) / 3).max(1);
-    for i in 0..steps {
-        let mut v = between(&mut site.rng, low, high);
-        if let Some(&prev) = levels.last()
-            && v.abs_diff(prev) < rise
-        {
-            v = if prev + rise <= high && (i % 2 == 0 || prev < low + rise) {
-                prev + rise
+    if site.layered {
+        // A bank rising to the back: at least three steps falling from the
+        // high side to the low front, each nudged a little but never past
+        // its neighbours.
+        steps = steps.max(3);
+        let gap = (high - low) / (steps - 1);
+        let nudge = gap / 4;
+        for i in 0..steps {
+            let base = high - (high - low) * i / (steps - 1);
+            let step = if i == 0 || i + 1 == steps {
+                base
             } else {
-                prev.saturating_sub(rise).max(low)
+                (base + between(&mut site.rng, 0, nudge * 2)).saturating_sub(nudge)
             };
+            levels.push(step.clamp(low, high));
         }
-        levels.push(v);
-    }
-    // The highest step goes to the high side.
-    if levels.first() < levels.last() {
-        levels.reverse();
+    } else {
+        let rise = ((high - low) / 3).max(1);
+        for i in 0..steps {
+            let mut v = between(&mut site.rng, low, high);
+            if let Some(&prev) = levels.last()
+                && v.abs_diff(prev) < rise
+            {
+                v = if prev + rise <= high && (i % 2 == 0 || prev < low + rise) {
+                    prev + rise
+                } else {
+                    prev.saturating_sub(rise).max(low)
+                };
+            }
+            levels.push(v);
+        }
+        // The highest step goes to the high side.
+        if levels.first() < levels.last() {
+            levels.reverse();
+        }
     }
     let span = site.w / steps.max(1);
     let wobble = bed_profile(&mut site.rng, site.w, 0, (site.h / 90).max(1));
