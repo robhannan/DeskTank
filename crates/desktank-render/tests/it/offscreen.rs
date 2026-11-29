@@ -3538,6 +3538,32 @@ fn half_buried_rock_shows_the_nearer_bed_on_both_grid_paths() {
         assert!(max_diff(&hidden_top, &patch(&water, 21)) <= 16);
         assert_ne!(ghosted_top, hidden_top);
         assert_ne!(ghosted_top, visible_top);
+
+        buried.set_building(None);
+        buried.step();
+        let before_edit = draw(gpu, &mut buried);
+        let water = buried.world().materials().id("water").unwrap();
+        buried
+            .world_mut()
+            .fill_rect(
+                Rect {
+                    x0: 22,
+                    x1: 34,
+                    y0: 25,
+                    y1: 48,
+                },
+                water,
+                Brush::Replace,
+            )
+            .unwrap();
+        buried.step();
+        let partial = draw(gpu, &mut buried);
+        assert_ne!(patch(&partial, 31), patch(&before_edit, 31));
+        buried.cells_edited();
+        assert!(
+            partial == draw(gpu, &mut buried),
+            "split={split_grid}: a flank edit must match a full upload"
+        );
     }
 }
 
