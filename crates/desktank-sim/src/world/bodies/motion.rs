@@ -711,8 +711,9 @@ impl World {
     /// Moves an object whose cells are `old` (ascending indices) onto
     /// `new` (index, cell, coat), as many as it has: a rigid body, or a floater
     /// (T6c part 2). The fluid in cells it enters goes to the cells it
-    /// leaves, paired top row first, so air stays above water: every cell
-    /// is conserved. Returns its new cell indices, ascending.
+    /// leaves, paired top row first, so air stays above water. If a
+    /// detached plant uncovers a grain, the grain fills that cell instead.
+    /// Returns the object's new cell indices, ascending.
     pub(in crate::world) fn carry(
         &mut self,
         old: &[usize],
@@ -753,7 +754,9 @@ impl World {
         }
         for (&k, &c) in left.iter().zip(&displaced) {
             self.write_coat(k, 0);
-            self.cells[k] = c;
+            if !self.restore_covered_substrate(k) {
+                self.cells[k] = c;
+            }
             self.moved[k] = self.stamp;
             self.mark_changed(k % self.width, k / self.width);
         }

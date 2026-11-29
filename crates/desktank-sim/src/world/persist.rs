@@ -8,7 +8,8 @@ use crate::grid::{Cell, Rect};
 use crate::material::{MaterialId, MaterialTable};
 use crate::plants::PlantSpeciesId;
 use crate::save::{
-    SaveError, runs, unrun, v1, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21, v22,
+    SaveError, runs, unrun, v1, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21,
+    v22, v23,
 };
 use crate::species::SpeciesId;
 
@@ -215,6 +216,54 @@ impl World {
                 )));
             }
             world.banded_substrate += 1;
+        }
+        Ok(world)
+    }
+
+    pub(crate) fn to_v23(&self) -> v23::Save {
+        v23::Save {
+            base: self.to_v22(),
+            covered_substrate: self
+                .covered_substrate
+                .iter()
+                .map(|(&i, &(cell, front_band))| v23::Grain {
+                    index: u32::try_from(i).unwrap_or_default(),
+                    material: cell.material.0,
+                    variant: cell.variant,
+                    state: cell.state,
+                    front_band,
+                })
+                .collect(),
+        }
+    }
+
+    pub(crate) fn from_v23(s: v23::Save, materials: MaterialTable) -> Result<Self, SaveError> {
+        let mut world = Self::from_v22(s.base, materials)?;
+        for grain in s.covered_substrate {
+            let i = grain.index as usize;
+            let material = MaterialId(grain.material);
+            let band = grain.front_band;
+            if band == 0
+                || band >= DEPTH_BANDS
+                || !world.is_substrate(material)
+                || (!world.life.state_in_use[usize::from(grain.material)]
+                    && grain.state != u16::from(band))
+                || !world.valid_substrate_cover(i, band)
+            {
+                return Err(SaveError::Invalid(format!(
+                    "invalid covered substrate at {i}"
+                )));
+            }
+            let cell = Cell {
+                material,
+                variant: grain.variant,
+                state: grain.state,
+            };
+            if world.covered_substrate.insert(i, (cell, band)).is_some() {
+                return Err(SaveError::Invalid(format!(
+                    "duplicate covered substrate at {i}"
+                )));
+            }
         }
         Ok(world)
     }

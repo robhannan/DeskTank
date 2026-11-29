@@ -218,6 +218,14 @@ pub fn pack_bands(world: &World, r: Rect, depths: &mut Vec<u8>, out: &mut Vec<u8
                 x += 1;
             }
             if start == x {
+                if let Some((grain, band)) = world.covered_substrate(row + x) {
+                    let at = ((y - r.y0) * span + x - r.x0) * TEXEL_BYTES;
+                    out[at + 1..at + TEXEL_BYTES].copy_from_slice(&[
+                        grain.material.0,
+                        grain.variant,
+                        2 * DEPTH_BANDS + band,
+                    ]);
+                }
                 x += 1;
                 continue;
             }

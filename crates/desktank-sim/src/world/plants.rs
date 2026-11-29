@@ -611,7 +611,10 @@ impl World {
         // Within ±2: exact.
         #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
         let shift = (self.band_mix(id, key + 1) % (2 * spread + 1)) as i32 - spread as i32;
-        u8::try_from((depth.base + shift).clamp(0, i32::from(DEPTH_BANDS) - 1)).ok()
+        let max_band = self
+            .covered_substrate(i)
+            .map_or(DEPTH_BANDS - 1, |(_, front)| front - 1);
+        u8::try_from((depth.base + shift).clamp(0, i32::from(max_band))).ok()
     }
 
     /// What plant `id`'s cell bands follow from: its own band and form.
@@ -656,6 +659,20 @@ impl World {
     // is no free id, the planting code will reject it at the plant cap.
     fn next_plant_band(&self, chosen: Option<u8>) -> u8 {
         chosen.unwrap_or_else(|| self.plant_band_for(self.next_plant_id().unwrap_or(1), None))
+    }
+
+    pub(super) fn valid_substrate_cover(&self, i: usize, front: u8) -> bool {
+        self.cells.get(i).is_some_and(|cell| {
+            self.plants.part(cell.material).is_some_and(|part| {
+                !matches!(part, Part::Root | Part::Runner)
+                    && self.plants.table.contains_key(&cell.state)
+                    && self.plant_base_band(cell.state) < front
+            })
+        })
+    }
+
+    fn plant_shoot_space(&self, i: usize, band: u8) -> bool {
+        Some(self.cells[i].material) == self.plants.water || self.substrate_behind(i, band)
     }
 
     fn rootable(&self, i: usize, substrates: &[MaterialId], band: u8) -> bool {
@@ -1399,7 +1416,14 @@ impl World {
                 .iter()
                 .any(|&i| core.is_some() && Some(self.cells[i].material) == core);
             let new = if fragments && has_core {
-                self.new_plant(species, self.piece_base(piece), Some(id))
+                // With an id-derived band, the fragment would get a different
+                // band. Keep it in front of the rear grains it still covers.
+                let base = self.piece_base(piece);
+                if piece.iter().any(|&i| self.covered_substrate(i).is_some()) {
+                    self.new_plant_in(species, base, Some(id), Some(self.plant_base_band(id)))
+                } else {
+                    self.new_plant(species, base, Some(id))
+                }
             } else {
                 0
             };
@@ -1530,14 +1554,16 @@ impl World {
             .unwrap_or(0)
     }
 
-    /// Turns `cells` into dead plant matter.
+    /// Turns `cells` into dead plant matter or restores the grain they covered.
     fn make_dead(&mut self, cells: &[usize]) {
         let Some(dead) = self.plants.dead else {
             return;
         };
         for &i in cells {
             self.write_coat(i, 0);
-            self.cells[i] = Cell::new(dead, variant(self.seed, self.tick, i));
+            if !self.restore_covered_substrate(i) {
+                self.cells[i] = Cell::new(dead, variant(self.seed, self.tick, i));
+            }
             self.mark_changed(i % self.width, i / self.width);
         }
     }
@@ -1992,6 +2018,13 @@ impl World {
         };
         let (x, y) = (i % self.width, i / self.width);
         self.write_coat(i, 0);
+        if !matches!(part, Part::Root | Part::Runner)
+            && self.banded_substrate != 0
+            && let Some(front) = self.substrate_front_band(i)
+            && front > self.plant_base_band(id)
+        {
+            self.covered_substrate.insert(i, (self.cells[i], front));
+        }
         self.replace_cell(
             i,
             Cell {
@@ -2331,8 +2364,8 @@ impl World {
             return Vec::new();
         };
         let band = self.plant_base_band(id);
+        let shoot_space = |j: usize| self.plant_shoot_space(j, band);
         let water = self.plants.water;
-        let is_water = |j: usize| Some(self.cells[j].material) == water;
         let is_air_like = |j: usize| {
             let m = self.cells[j].material;
             Some(m) != water && self.is_fluid(m)
@@ -2413,7 +2446,7 @@ impl World {
                         let steps: &[isize] = if slopes { &[lean, 0] } else { &[0] };
                         let target = steps.iter().find_map(|&dx| {
                             self.at(x, y, dx, -1).filter(|&j| {
-                                is_water(j)
+                                shoot_space(j)
                                     && if off == 0 {
                                         lone_main(j, i)
                                     } else {
@@ -2428,7 +2461,7 @@ impl World {
                             // the top water row.
                             for dx in [-1, 1] {
                                 if let Some(j) = self.at(x, y, dx, 0)
-                                    && is_water(j)
+                                    && shoot_space(j)
                                     && self
                                         .at(j % self.width, j / self.width, 0, -1)
                                         .is_some_and(is_air_like)
@@ -2449,19 +2482,19 @@ impl World {
                         for dx in [-1, 1] {
                             // A side shoot leaves on the diagonal, in place of
                             // this side's leaves.
-                            let shoot = self.at(x, y, dx, -1).filter(|&j| is_water(j));
+                            let shoot = self.at(x, y, dx, -1).filter(|&j| shoot_space(j));
                             let branch = f.branching > 0.0
                                 && stem_above
                                 && x == main_x
                                 && pos.saturating_add(3) < f.height
                                 && shoot.is_some_and(|j| lone_shoot(j, i))
-                                && self.at(x, y, dx, -2).is_some_and(is_water)
-                                && self.at(x, y, dx * 2, -3).is_some_and(is_water)
+                                && self.at(x, y, dx, -2).is_some_and(shoot_space)
+                                && self.at(x, y, dx * 2, -3).is_some_and(shoot_space)
                                 && !self.at(x, y, dx * 2, 0).is_some_and(is_own_stem)
                                 && self.branch_node(id, i, dx > 0, f.branching);
                             if branch && let Some(j) = shoot {
                                 sites.push(Site::new(j, Part::Stem, pos + 1, LEAF_WEIGHT));
-                            } else if let Some(j) = self.at(x, y, dx, 0).filter(|&j| is_water(j))
+                            } else if let Some(j) = self.at(x, y, dx, 0).filter(|&j| shoot_space(j))
                                 && f.leaf_taper(below_tip(x, y)) > 0
                                 && !self
                                     .at(j % self.width, j / self.width, 0, 1)
@@ -2498,7 +2531,7 @@ impl World {
                         )
                     });
                     if pos < len
-                        && let Some(j) = self.at(x, y, dx, 0).filter(|&j| is_water(j))
+                        && let Some(j) = self.at(x, y, dx, 0).filter(|&j| shoot_space(j))
                         && !self
                             .at(j % self.width, j / self.width, 0, 1)
                             .is_some_and(is_own_stem)
@@ -2510,7 +2543,7 @@ impl World {
                     if f.broad_node(node_pos)
                         && StemForm::leaf_upper(s.look.leaf, len, len == f.leaf_length)
                             .is_some_and(|(first, last)| (first..=last).contains(&pos))
-                        && let Some(j) = self.at(x, y, 0, -1).filter(|&j| is_water(j))
+                        && let Some(j) = self.at(x, y, 0, -1).filter(|&j| shoot_space(j))
                     {
                         sites.push(Site::new(j, Part::Leaf, LEAF_UPPER + pos, LEAF_WEIGHT));
                     }
@@ -2579,8 +2612,8 @@ impl World {
         runners: bool,
         members: &[usize],
     ) -> Vec<Site> {
-        let is_water = |j: usize| Some(self.cells[j].material) == self.plants.water;
         let band = self.plant_base_band(id);
+        let shoot_space = |j: usize| self.plant_shoot_space(j, band);
         let substrate = |j: usize| self.rootable(j, &f.substrates, band);
         let (bx, by) = (base % self.width, base / self.width);
         // The crown grows rightwards from the base, so its centre is fixed:
@@ -2642,11 +2675,11 @@ impl World {
         // water, puts a cell of its narrower upper row above it.
         let spread_pad = |sites: &mut Vec<Site>, x: usize, y: usize, position: u8| {
             for dx in [-1, 1] {
-                if let Some(j) = self.at(x, y, dx, 0).filter(|&j| is_water(j)) {
+                if let Some(j) = self.at(x, y, dx, 0).filter(|&j| shoot_space(j)) {
                     sites.push(Site::new(j, pad_part(j), position, PAD_WEIGHT));
                 }
             }
-            if let Some(j) = self.at(x, y, 0, -1).filter(|&j| is_water(j))
+            if let Some(j) = self.at(x, y, 0, -1).filter(|&j| shoot_space(j))
                 && pad_part(j) == Part::Leaf
             {
                 sites.push(Site::new(j, Part::Leaf, f.pad_top(), PAD_WEIGHT));
@@ -2658,7 +2691,7 @@ impl World {
             let pos = plant_position(c.variant);
             match self.plants.part(c.material) {
                 Some(Part::Stem) if new_blades && y == by => {
-                    if let Some(j) = self.at(x, y, 0, -1).filter(|&j| is_water(j)) {
+                    if let Some(j) = self.at(x, y, 0, -1).filter(|&j| shoot_space(j)) {
                         sites.push(Site::new(j, Part::Leaf, 1, NEW_BLADE_WEIGHT));
                     }
                 }
@@ -2688,7 +2721,7 @@ impl World {
                         && pos >= 2
                         && usize::from(pos - 2).is_multiple_of(lean);
                     let (dx, dy) = if out { (dir, 0) } else { (0, -1) };
-                    let next = self.at(x, y, dx, dy).filter(|&j| is_water(j));
+                    let next = self.at(x, y, dx, dy).filter(|&j| shoot_space(j));
                     match next {
                         Some(j) if pos < limit(from) => {
                             sites.push(Site::new(j, Part::Leaf, pos + 1, BLADE_WEIGHT));
@@ -2709,7 +2742,7 @@ impl World {
                         && pos >= 2
                         && usize::from(pos - 2).is_multiple_of(lean);
                     let (dx, dy) = if out { (dir, 0) } else { (0, -1) };
-                    if let Some(j) = self.at(x, y, dx, dy).filter(|&j| is_water(j)) {
+                    if let Some(j) = self.at(x, y, dx, dy).filter(|&j| shoot_space(j)) {
                         sites.push(Site::new(j, Part::Leaf, pos + 1, BLADE_WEIGHT));
                     }
                 }
@@ -2748,7 +2781,7 @@ impl World {
             }
         }
         for (x, dx) in [(bx, -1), (x1, 1)] {
-            let Some(j) = self.at(x, by, dx, 0).filter(|&j| is_water(j)) else {
+            let Some(j) = self.at(x, by, dx, 0).filter(|&j| shoot_space(j)) else {
                 continue;
             };
             if dx > 0 && crown < f.crown {
@@ -2958,13 +2991,14 @@ impl World {
     /// whether it did (not at the plant cap, nor under something else).
     fn sprout(&mut self, parent: u16, species: PlantSpeciesId, at: usize) -> bool {
         let (x, y) = (at % self.width, at / self.width);
+        let chosen = self.plants.table.get(&parent).and_then(|p| p.band);
+        let band = self.next_plant_band(chosen);
         let Some(above) = self
             .at(x, y, 0, -1)
-            .filter(|&j| Some(self.cells[j].material) == self.plants.water)
+            .filter(|&j| self.plant_shoot_space(j, band))
         else {
             return false;
         };
-        let chosen = self.plants.table.get(&parent).and_then(|p| p.band);
         if !self.next_plant_can_root(at, chosen) {
             return false;
         }
@@ -3616,6 +3650,41 @@ mod tests {
             assert_eq!(world.plants.table.len(), usize::from(front == band));
         }
         assert_eq!(world.plant_band(30, 36), Some(band));
+    }
+
+    #[test]
+    fn a_growing_stem_covers_rear_substrate_until_it_dies() {
+        let mut world = World::new(
+            WorldConfig {
+                width: 32,
+                height: 32,
+                water_level: 1.0,
+                ..WorldConfig::default()
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        let soil = world.materials().id("aquasoil").unwrap();
+        let species = world.plant_species().id("hygrophila").unwrap();
+        let table = Arc::clone(&world.plants.species);
+        let base = 29 * world.width + 16;
+        let above = base - world.width;
+        world.set_build_band(Some(5));
+        world.set_cell(16, 28, soil).unwrap();
+        let grain = world.cells[above];
+
+        world.set_build_band(Some(1));
+        let plant = world.new_plant(species, base, None);
+        world.put_part(base, Part::Stem, plant, 0);
+        assert_eq!(
+            world.grow_plant(plant, table.get(species).unwrap(), 1, false),
+            1
+        );
+        assert_eq!(world.covered_substrate(above), Some((grain, 5)));
+        world.kill_plant(plant);
+        assert_eq!(world.cells[above], grain);
+        assert_eq!(world.substrate_front_band(above), Some(5));
+        assert_eq!(world.covered_substrate(above), None);
     }
 
     #[test]
