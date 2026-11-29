@@ -6,8 +6,8 @@
 
 use desktank_sim::tools::{Button, PaletteItem, Tool, Tools};
 use desktank_sim::{
-    Brush, DEPTH_BANDS, DeviceKind, MaterialId, MaterialTable, Placeable, PlantStage, Rect, World,
-    WorldConfig, save,
+    Brush, DEPTH_BANDS, DeviceKind, FieldKind, MaterialId, MaterialTable, Placeable, PlantStage,
+    PlantStart, Propagule, Rect, World, WorldConfig, save,
 };
 
 const WIDTH: usize = 160;
@@ -407,4 +407,61 @@ fn a_rock_built_in_a_band_hashes_differently_from_one_built_without() {
     let chosen = build(Some(0));
     assert_ne!(plain.state_hash(), chosen.state_hash());
     assert_eq!(reload(&chosen).state_hash(), chosen.state_hash());
+}
+
+#[test]
+fn rooted_plants_only_take_hold_in_substrate_that_covers_their_band() {
+    let mut w = tank(530);
+    let soil = id(&w, "aquasoil");
+    w.set_build_band(Some(4));
+    w.fill_rect(
+        Rect {
+            x0: 0,
+            y0: BED - 1,
+            x1: WIDTH,
+            y1: HEIGHT,
+        },
+        soil,
+        Brush::Replace,
+    )
+    .unwrap();
+    let sp = w.plant_species().id("hygrophila").unwrap();
+    let mut tools = Tools::new(soil);
+    tools.select(PaletteItem::Tool(Tool::Plant(sp)));
+    assert!(tools.set_plant_start(&w, PlantStart::Mature));
+    tools.moved(&mut w, (60, 60));
+    for band in [3, 4] {
+        tools.set_active_band(Some(band));
+        w.set_build_band(None);
+        let preview = tools.plant_ghost(&w).unwrap();
+        w.set_build_band(Some(band));
+        let ghost = w
+            .plant_placement(sp, PlantStage::Mature, 60, 60, false)
+            .unwrap();
+        assert_eq!(ghost.fits, band == 4);
+        assert_eq!(preview, ghost);
+        let placed = w
+            .place_plant(sp, PlantStage::Mature, 60, 60, false)
+            .unwrap();
+        assert_eq!(placed.is_some(), band == 4);
+        if let Some(plant) = placed {
+            assert_eq!(w.plant(plant).unwrap().band, band);
+            assert_eq!(w.plant_at(ghost.base.0, ghost.base.1 + 1), Some(plant));
+        }
+        let x = 100 + usize::from(band) * 8;
+        let y = BED - 2;
+        // Give the lowest stem optimal conditions for immediate rooting.
+        for (kind, value) in [
+            (FieldKind::Light, 0.35),
+            (FieldKind::Nutrient, 0.4),
+            (FieldKind::Co2, 1.0),
+        ] {
+            w.add_to_field(kind, x, y, value - w.field(kind).at_cell(x, y));
+        }
+        let cutting = w
+            .place_propagule(x as i64, y as i64 - 1, sp, Propagule::Cuttings)
+            .unwrap()
+            .unwrap();
+        assert_eq!(w.plant_unrooted(cutting), band == 3);
+    }
 }

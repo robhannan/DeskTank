@@ -247,19 +247,20 @@ impl World {
         };
         let cells = |row: usize| (new.x0..new.x1).map(move |x| (x, row));
         let fresh = || (old.y1..new.y1).flat_map(cells);
+        let band = c.band();
         if !fresh().all(|(x, row)| {
             let i = row * self.width + x;
-            self.loose(i) || self.creatures.swim[usize::from(self.cells[i].material.0)]
+            self.can_overlap_while_burrowing(i)
         }) {
             return false;
         }
         for (x, row) in fresh() {
             let i = row * self.width + x;
-            if self.loose(i) {
+            if self.loose(i, band) {
                 let Some(j) = self.spoil_spot(&new, x) else {
                     return false;
                 };
-                self.swap(i, j);
+                self.swap_substrate(i, j);
             }
         }
         c.y = y;
@@ -280,7 +281,7 @@ impl World {
         // The ground beside it: the lower side's top row.
         let level = self.ground_beside(&b, c.band()).max(b.y0);
         let reach = b.x1 - b.x0 + 2;
-        let swim = |w: &World, i: usize| w.creatures.swim[usize::from(w.cells[i].material.0)];
+        let band = c.band();
         for n in 0..BACKFILL_CELLS {
             // The lowest open water in the body at or below that level,
             // resting on something, columns taken in turn.
@@ -296,7 +297,7 @@ impl World {
                             // Water only: food or detritus in it stays put.
                             self.cells[i].material == self.creatures.water
                                 && (i + self.width >= self.cells.len()
-                                    || !swim(self, i + self.width))
+                                    || !self.open_for_burrow(i + self.width, band))
                         })
                 });
             // The top grain of the tallest heap beside it, nearest first.
@@ -308,7 +309,7 @@ impl World {
                     ]
                 })
                 .flatten()
-                .filter_map(|x| self.heap_grain(x, &b))
+                .filter_map(|x| self.heap_grain(x, &b, band))
                 .min_by_key(|&i| i / self.width);
             let (Some(to), Some(from)) = (to, from) else {
                 return;
@@ -317,14 +318,14 @@ impl World {
                 // No heap stands above where the grain would go.
                 return;
             }
-            self.swap(from, to);
+            self.swap_substrate(from, to);
         }
     }
 
     /// The top loose grain in column `x` beside `body`, with open water
     /// over it, from [`SPOIL_REACH`] rows above the body down to its
     /// bottom.
-    fn heap_grain(&self, x: usize, body: &Rect) -> Option<usize> {
+    fn heap_grain(&self, x: usize, body: &Rect, band: u8) -> Option<usize> {
         let top = body
             .y0
             .saturating_sub(SPOIL_REACH)
@@ -335,7 +336,7 @@ impl World {
             return None;
         }
         let row = (top + 1..body.y1).find(|&row| !swim(at(row)))?;
-        self.loose(at(row)).then(|| at(row))
+        self.loose(at(row), band).then(|| at(row))
     }
 
     /// Where a loose cell dug from column `x` under `body` goes: the water
@@ -385,7 +386,7 @@ impl World {
         let mut covered = false;
         for row in b.y0..b.y1 {
             for i in row * self.width + b.x0..row * self.width + b.x1 {
-                if self.loose(i) {
+                if self.loose(i, c.band()) {
                     covered = true;
                 } else if self.blocks(i, Some(c.band())) {
                     return None;
@@ -420,7 +421,7 @@ impl World {
             (body.y0..self.height)
                 .find(|&row| {
                     let i = row * self.width + x;
-                    !self.creatures.swim[usize::from(self.cells[i].material.0)]
+                    !self.open_for_burrow(i, band)
                         && self
                             .rigid_bands(i)
                             .is_none_or(|(front, back)| (front..=back).contains(&band))
@@ -446,9 +447,8 @@ impl World {
             return false;
         };
         (b.y0..b.y1).all(|row| {
-            (row * self.width + b.x0..row * self.width + b.x1).all(|i| {
-                self.loose(i) || self.creatures.swim[usize::from(self.cells[i].material.0)]
-            })
+            (row * self.width + b.x0..row * self.width + b.x1)
+                .all(|i| self.can_overlap_while_burrowing(i))
         })
     }
 
@@ -462,9 +462,9 @@ impl World {
             }
             let mut loose = 0;
             for i in b.y1 * self.width + b.x0..b.y1 * self.width + b.x1 {
-                if self.loose(i) {
+                if self.loose(i, c.band()) {
                     loose += 1;
-                } else if !self.creatures.swim[usize::from(self.cells[i].material.0)] {
+                } else if !self.open_for_burrow(i, c.band()) {
                     return false;
                 }
             }
@@ -473,8 +473,20 @@ impl World {
     }
 
     /// Whether the cell at `i` is loose substrate a burrower can dig into.
-    fn loose(&self, i: usize) -> bool {
+    fn loose(&self, i: usize, band: u8) -> bool {
         self.creatures.loose[usize::from(self.cells[i].material.0)]
+            && !self.substrate_behind(i, band)
+    }
+
+    // Loose grains in the creature's band are dug away or wriggled through.
+    // Grains behind it can be overlapped directly.
+    fn can_overlap_while_burrowing(&self, i: usize) -> bool {
+        let m = usize::from(self.cells[i].material.0);
+        self.creatures.loose[m] || self.creatures.swim[m]
+    }
+
+    fn open_for_burrow(&self, i: usize, band: u8) -> bool {
+        self.creatures.swim[usize::from(self.cells[i].material.0)] || self.substrate_behind(i, band)
     }
 }
 
@@ -735,6 +747,39 @@ mod tests {
                 }
             }
             assert!(out, "{bed}: it stays in");
+        }
+    }
+
+    #[test]
+    fn loaches_only_dig_grains_that_cover_their_band() {
+        for band in [3, 4] {
+            let mut w = tank(3, "water", None);
+            let sand = w.materials().id("sand").unwrap();
+            w.set_build_band(Some(4));
+            w.fill_rect(
+                Rect {
+                    x0: 0,
+                    y0: BED,
+                    x1: WIDTH,
+                    y1: HEIGHT,
+                },
+                sand,
+                Brush::Replace,
+            )
+            .unwrap();
+            let loach = add(&mut w, "kuhli_loach", 80);
+            let mut c = w.creature(loach).unwrap().clone();
+            let k = w.grown_kind(&c).unwrap();
+            c.z = band * ONE;
+            c.y = i32::try_from(BED).unwrap() * ONE - k.h * ONE / 2;
+            assert_eq!(w.on_loose_bed(&k, &c), band == 4);
+            let before = cells(&w);
+            let counts = w.material_counts();
+            assert!(w.dig_down(&k, &mut c));
+            assert_eq!(cells(&w) != before, band == 4);
+            assert_eq!(w.material_counts(), counts);
+            assert!((0..WIDTH * HEIGHT).all(|i| w.substrate_front_band(i).is_none_or(|b| b == 4)));
+            assert_eq!(w.sunk_depth(&c) > 0, band == 4);
         }
     }
 

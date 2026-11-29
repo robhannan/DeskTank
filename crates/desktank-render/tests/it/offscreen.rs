@@ -3365,3 +3365,142 @@ fn building_never_hides_a_placement_preview_in_front_of_the_active_band() {
         }
     }
 }
+
+#[test]
+fn substrate_bands_cue_depth_and_follow_building_visibility() {
+    use desktank_render::FrontBands::{Ghost, Hide};
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    for split_grid in [false, true] {
+        let Some(gpu) = gpu_with(GpuOptions {
+            split_grid: Some(split_grid),
+            ..GpuOptions::default()
+        }) else {
+            return;
+        };
+        let make = |band: Option<u8>| {
+            let materials = MaterialTable::builtin().unwrap();
+            let mut world = World::new(
+                WorldConfig {
+                    width: 80,
+                    height: 48,
+                    seed: 7,
+                    water_level: 1.0,
+                },
+                materials,
+            )
+            .unwrap();
+            if let Some(band) = band {
+                world.set_build_band(Some(band));
+                for (x, material) in [(20, "sand"), (40, "gravel"), (60, "aquasoil")] {
+                    let id = world.materials().id(material).unwrap();
+                    world.paint(x, 24, 7, id, Brush::Replace).unwrap();
+                    assert_eq!(
+                        world.substrate_front_band(24 * 80 + usize::try_from(x).unwrap()),
+                        Some(band)
+                    );
+                }
+            }
+            Tank::new(world, TankConfig::default())
+        };
+        let mut water = make(None);
+        let mut front = make(Some(0));
+        let mut back = make(Some(5));
+        for scale in [1, 2, 4] {
+            let size = (80 * scale, 48 * scale);
+            let sample = |bytes: &[u8], x| {
+                let index = ((24 * scale * size.0 + x * scale) * 4) as usize;
+                <[u8; 3]>::try_from(&bytes[index..index + 3]).unwrap()
+            };
+            back.set_building(None);
+            let empty = render_sized(gpu, &mut water, format, size);
+            let near = render_sized(gpu, &mut front, format, size);
+            let far = render_sized(gpu, &mut back, format, size);
+            for x in [20, 40, 60] {
+                assert_ne!(sample(&near, x), sample(&far, x), "depth cue at {x}");
+            }
+
+            back.set_building(Some(building(5, Hide)));
+            assert_eq!(render_sized(gpu, &mut back, format, size), far);
+
+            back.set_building(Some(building(6, Hide)));
+            let hidden = render_sized(gpu, &mut back, format, size);
+            back.set_building(Some(building(6, Ghost)));
+            let ghosted = render_sized(gpu, &mut back, format, size);
+            for x in [20, 40, 60] {
+                assert!(max_diff(&sample(&hidden, x), &sample(&empty, x)) <= 16);
+                assert!(between(
+                    sample(&ghosted, x),
+                    sample(&hidden, x),
+                    sample(&far, x)
+                ));
+            }
+        }
+    }
+}
+
+#[test]
+fn banded_substrate_occludes_sprites_at_and_behind_its_front_band() {
+    use desktank_render::FrontBands::Hide;
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let size = (320, 192);
+    for split_grid in [false, true] {
+        let Some(gpu) = gpu_with(GpuOptions {
+            split_grid: Some(split_grid),
+            ..GpuOptions::default()
+        }) else {
+            return;
+        };
+        let make = |fish_band: Option<u8>| {
+            let materials = MaterialTable::builtin().unwrap();
+            let mut world = World::new(
+                WorldConfig {
+                    width: 80,
+                    height: 48,
+                    seed: 7,
+                    water_level: 1.0,
+                },
+                materials,
+            )
+            .unwrap();
+            if let Some(band) = fish_band {
+                let tetra = world.species().id("neon_tetra").unwrap();
+                let fish = (0..64).find_map(|_| {
+                    let fish = world.add_creature(tetra, 40, 24).unwrap();
+                    if world.creature(fish).unwrap().band() == band {
+                        Some(fish)
+                    } else {
+                        world.remove_creature(fish);
+                        None
+                    }
+                });
+                assert!(fish.is_some(), "a tetra in band {band}");
+            }
+            world.set_build_band(Some(4));
+            let sand = world.materials().id("sand").unwrap();
+            world.paint(40, 24, 12, sand, Brush::Replace).unwrap();
+            Tank::new(world, TankConfig::default())
+        };
+        let mut bed = make(None);
+        let bare = render_sized(gpu, &mut bed, format, size);
+        let mut front = make(Some(1));
+        let visible = render_sized(gpu, &mut front, format, size);
+        assert!(max_diff(&bare, &visible) > 8, "the sprite in front shows");
+        for band in [4, 7] {
+            let mut fish = make(Some(band));
+            assert_eq!(
+                render_sized(gpu, &mut fish, format, size),
+                bare,
+                "the bed hides the sprite in band {band}"
+            );
+        }
+        let mut behind = make(Some(7));
+        behind.set_building(Some(building(7, Hide)));
+        bed.set_building(Some(building(7, Hide)));
+        let hidden = render_sized(gpu, &mut bed, format, size);
+        let revealed = render_sized(gpu, &mut behind, format, size);
+        assert!(
+            max_diff(&hidden, &revealed) > 8,
+            "hiding the bed reveals the sprite"
+        );
+    }
+}

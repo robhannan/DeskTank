@@ -494,3 +494,35 @@ fn a_swimmer_can_cross_a_rigid_body_only_in_free_bands() {
     }
     assert!(tested.into_iter().all(|seen| seen));
 }
+
+#[test]
+fn a_swimmer_can_move_in_front_of_a_back_band_bed() {
+    let mut w = world(160, 96, 530);
+    w.set_build_band(Some(4));
+    w.fill_rect(
+        Rect {
+            x0: 55,
+            y0: 50,
+            x1: 105,
+            y1: 96,
+        },
+        id(&w, "sand"),
+        Brush::Replace,
+    )
+    .unwrap();
+    let tetra = species(&w, "neon_tetra");
+    let (mut front, mut back) = (false, false);
+    for x in (10..150).filter(|x| !(45..115).contains(x)) {
+        let Ok(fish) = w.add_creature(tetra, x, 25) else {
+            continue;
+        };
+        let band = w.creature(fish).unwrap().band();
+        assert_eq!(w.move_creature(fish, 80, 67), band < 4, "band {band}");
+        front |= band < 4;
+        back |= band >= 4;
+        if front && back {
+            break;
+        }
+    }
+    assert!(front && back);
+}

@@ -5,6 +5,7 @@
   - [D28 · Algae as a surface coat](../decisions/0028-algae-as-a-surface-coat.md)
   - [D29 · Screensaver camera tour](../decisions/0029-screensaver-camera-tour.md)
   - [D30 · Directional lighting and 2D lightmap](../decisions/0030-directional-lighting-and-lightmap.md)
+  - [D31 · Substrate depth bands](../decisions/0031-substrate-depth-bands.md)
 - **Technical notes & platform learnings** live in [`docs/notes/`](../notes/).
 - 🔍 marks technical claims to verify on real hardware, or against primary docs, before the work package that relies on them starts.
 

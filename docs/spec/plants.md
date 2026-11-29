@@ -97,7 +97,10 @@ grows as a surface coat on hardscape, substrate and glass (§2.3, D28).
     roots or clings starts as a `Raft` (the same buoyant body as a
     floater, D22) that drifts with the current and sinks until it rests on
     a substrate or host that suits it, then roots as a plant of the same
-    species (at once, if it is placed resting on one). An unrooted piece,
+    species (at once, if it is placed resting on one). Substrate must
+    cover the plant's base band (D31). This also applies to seedling
+    establishment, whole-plant placement, and the cells that roots and
+    runners grow into. An unrooted piece,
     placed or cut, ages while its rooting site or conditions are
     unsuitable and becomes dead plant matter after about 7.5 minutes
     (within one in-tank day, 10 minutes), scaling with the random-tick

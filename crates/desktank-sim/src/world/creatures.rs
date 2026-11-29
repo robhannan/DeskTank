@@ -627,7 +627,7 @@ pub(super) struct Creatures {
     /// Per material: a creature's body may overlap it.
     swim: Vec<bool>,
     /// Per material: loose substrate a burrower digs into.
-    loose: Vec<bool>,
+    pub(super) loose: Vec<bool>,
     water: MaterialId,
     air: MaterialId,
     detritus: Option<MaterialId>,
@@ -2219,6 +2219,7 @@ impl World {
                 let m = self.cells[i].material;
                 if !self.creatures.swim[usize::from(m.0)] {
                     if self.plants.part(m).is_none()
+                        && !self.substrate_behind(i, 0)
                         && self
                             .device_cell_bands(i)
                             .is_none_or(|bands| bands == (0, DEPTH_BANDS - 1))
@@ -2701,8 +2702,8 @@ impl World {
 
     /// Whether a `w × h`-cell box centred at `(x, y)` (fixed point) lies
     /// inside the grid on cells it may overlap: swimmable ones, plant
-    /// cells further than [`BAND_REACH`] from `band`, rigid cells outside
-    /// their occupied bands and, if `soft` and in a band, a floater's
+    /// cells further than [`BAND_REACH`] from `band`, rigid and substrate
+    /// cells outside their occupied bands and, if `soft` and in a band, a floater's
     /// hanging roots. With no band, every obstacle counts.
     fn fits_box(&self, wide: i32, tall: i32, x: i32, y: i32, band: Option<u8>, soft: bool) -> bool {
         self.fits_extent(wide * ONE, tall * ONE, x, y, band, soft)
@@ -2735,6 +2736,15 @@ impl World {
         self.blocks_with(i, band, false, &mut None)
     }
 
+    /// Whether the substrate at `i` starts behind `band`.
+    #[inline]
+    pub(super) fn substrate_behind(&self, i: usize, band: u8) -> bool {
+        self.banded_substrate != 0
+            && self
+                .substrate_front_band(i)
+                .is_some_and(|front| front > band)
+    }
+
     /// [`World::blocks`], with a plant memo for a run of cells; `soft`
     /// lets a body in a band through a floater's hanging roots.
     #[inline]
@@ -2746,7 +2756,9 @@ impl World {
         memo: &mut Option<PlantDepth>,
     ) -> bool {
         let m = self.cells[i].material;
-        if self.creatures.swim[usize::from(m.0)] {
+        if self.creatures.swim[usize::from(m.0)]
+            || band.is_some_and(|b| self.substrate_behind(i, b))
+        {
             return false;
         }
         match (band, self.plants.part(m)) {

@@ -539,7 +539,7 @@ impl Renderer {
     }
 
     /// Copies the waiting dirty rectangles (or the whole grid) into the cell
-    /// texture, and their plant and rigid cells' depth into the band texture.
+    /// texture, and their plant, rigid and substrate cells' depth into the band texture.
     pub fn upload(&mut self, gpu: &Gpu, world: &World, dirty: &mut DirtyRects) {
         let width = world.width();
         let full = desktank_sim::Rect {
@@ -2134,7 +2134,7 @@ struct Pipelines {
     /// only while a coat or a rear or side film shows.
     ground_film: Option<wgpu::RenderPipeline>,
     /// The split grid's advanced building over the ground
-    /// (`fs_building_ground`: the water showing through the rigid bodies in
+    /// (`fs_building_ground`: the water showing through terrain in
     /// front of the active band), drawn after `fs_ground` and the stone
     /// varieties while building is on; made the first time it is.
     building_ground: Option<wgpu::RenderPipeline>,

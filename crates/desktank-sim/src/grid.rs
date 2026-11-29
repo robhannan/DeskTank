@@ -12,6 +12,8 @@ pub struct Cell {
     /// Per-material state: for floating materials, ticks spent floating;
     /// for rigid materials, the id of the body the cell belongs to (0 for
     /// none: static).
+    /// Loose substrate stores its front band here when the state is spare.
+    /// Aquasoil uses its state for nutrient charge.
     pub state: u16,
 }
 

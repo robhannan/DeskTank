@@ -3,12 +3,12 @@
 //! `plants`, `creatures`).
 
 use super::algae::{DENSITY_MASK, FRONT_CAP};
-use super::{CHUNK_SIZE, World, WorldConfig, variant};
+use super::{CHUNK_SIZE, DEPTH_BANDS, World, WorldConfig, variant};
 use crate::grid::{Cell, Rect};
 use crate::material::{MaterialId, MaterialTable};
 use crate::plants::PlantSpeciesId;
 use crate::save::{
-    SaveError, runs, unrun, v1, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21,
+    SaveError, runs, unrun, v1, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21, v22,
 };
 use crate::species::SpeciesId;
 
@@ -172,6 +172,62 @@ impl World {
         world.load_plant_bands(&s.plant_bands)?;
         world.load_device_bands(&s.device_bands)?;
         Ok(world)
+    }
+
+    pub(crate) fn to_v22(&self) -> v22::Save {
+        v22::Save {
+            base: self.to_v21(),
+            substrate_fronts: self
+                .substrate_fronts
+                .iter()
+                .map(|(&i, &band)| (u32::try_from(i).unwrap_or_default(), band))
+                .collect(),
+        }
+    }
+
+    pub(crate) fn from_v22(s: v22::Save, materials: MaterialTable) -> Result<Self, SaveError> {
+        let mut world = Self::from_v21(s.base, materials)?;
+        for (i, cell) in world.cells.iter().enumerate() {
+            let material = usize::from(cell.material.0);
+            if cell.state == 0
+                || !world.creatures.loose[material]
+                || world.life.state_in_use[material]
+            {
+                continue;
+            }
+            if cell.state >= u16::from(DEPTH_BANDS) {
+                return Err(SaveError::Invalid(format!("invalid substrate band at {i}")));
+            }
+            world.banded_substrate += 1;
+        }
+        for (index, band) in s.substrate_fronts {
+            let i = index as usize;
+            if band == 0
+                || band >= DEPTH_BANDS
+                || !world.cells.get(i).is_some_and(|cell| {
+                    world.is_substrate(cell.material)
+                        && world.life.state_in_use[usize::from(cell.material.0)]
+                })
+                || world.substrate_fronts.insert(i, band).is_some()
+            {
+                return Err(SaveError::Invalid(format!(
+                    "invalid stored substrate band at {i}"
+                )));
+            }
+            world.banded_substrate += 1;
+        }
+        Ok(world)
+    }
+
+    /// Before v22 all grains occupy the whole tank depth. Preserve the
+    /// state of grains that use it for other purposes, such as aquasoil.
+    pub(crate) fn migrate_substrate_bands(&mut self) {
+        for cell in &mut self.cells {
+            let material = usize::from(cell.material.0);
+            if self.creatures.loose[material] && !self.life.state_in_use[material] {
+                cell.state = 0;
+            }
+        }
     }
 
     /// The world as a version 17 snapshot.
