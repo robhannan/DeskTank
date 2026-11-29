@@ -142,9 +142,13 @@
     without a chosen band and grains in older saves start at band 0.
     Front grains settle under back grains, so a cross-section can rise
     towards the back while each band keeps its angle of repose.
-    A horizontal run of rigid cells flanked by substrate on both sides,
-    or by substrate and a wall, shows the bed's grain and depth tint
-    wherever the substrate front is nearer than the body.
+    The visible bed continues across rigid shapes between nearby exposed
+    substrate shoulders, following the slope when the shoulders sit at different
+    heights. At a tank wall the adjacent bed carries straight across.
+    Wherever the bed front is nearer than the body, the renderer draws
+    individual grains using the surrounding bed's materials and depth tint.
+    This cover is visual and the underlying cells keep their physical materials
+    and depth bands.
   - Liquids that are blocked below spread sideways.
     - <a id="liquid-levelling"></a>*T1:* after down and the two
       diagonals, a liquid looks sideways along a free path up to
