@@ -35,7 +35,11 @@ fn build(preset: TankPreset, size: (usize, usize), seed: u64) -> World {
 fn column_bands(w: &World, x: usize) -> Vec<u8> {
     (0..w.height())
         .rev()
-        .filter_map(|y| w.substrate_front_band(y * w.width() + x))
+        .filter_map(|y| {
+            let i = y * w.width() + x;
+            w.substrate_front_band(i)
+                .or_else(|| w.covered_substrate(i).map(|(_, band)| band))
+        })
         .collect()
 }
 
@@ -433,22 +437,27 @@ fn layered_is_off_by_default_and_changes_only_what_it_layers() {
                     TankPreset::Iwagumi => {
                         assert_eq!(plain.plant_count(), deep.plant_count(), "{what}");
                         assert_eq!(plain.bodies().count(), deep.bodies().count(), "{what}");
-                        assert_eq!(plain.material_counts(), deep.material_counts(), "{what}");
+                        // A shoot in front of soil counts as plant in the grid.
+                        // Include the stored grain when comparing the banks.
+                        let soil = |w: &World| {
+                            let material = w.materials().id("aquasoil").unwrap();
+                            w.material_counts()[usize::from(material.0)]
+                                + (0..w.width() * w.height())
+                                    .filter(|&i| {
+                                        w.covered_substrate(i)
+                                            .is_some_and(|(grain, _)| grain.material == material)
+                                    })
+                                    .count()
+                        };
+                        assert_eq!(soil(&plain), soil(&deep), "{what}");
                     }
                     // Nature adds a midground layer of plants to its layout.
                     TankPreset::Nature => {
                         assert!(plain.plant_count() <= deep.plant_count(), "{what}");
                         assert_eq!(plain.bodies().count(), deep.bodies().count(), "{what}");
                     }
-                    // Dutch's bank is deeper and gains foreground and
-                    // midground layers.
-                    _ => assert!(
-                        deep.material_counts()
-                            [usize::from(deep.materials().id("aquasoil").unwrap().0)]
-                            > plain.material_counts()
-                                [usize::from(plain.materials().id("aquasoil").unwrap().0)],
-                        "{what}: a deeper bank"
-                    ),
+                    TankPreset::Dutch => {} // Layout and soil covered by the Dutch tests.
+                    _ => unreachable!(),
                 }
             }
         }
@@ -510,19 +519,11 @@ fn layered_planted_tanks_put_stems_behind_hardscape_behind_carpets() {
                 // Stems stand at the back, in the tall streets (Dutch's
                 // trimmed ones step forward) and carpets in front.
                 if preset == TankPreset::Dutch {
-                    // Tall streets at 5–7, trimmed ones at 3–4 (or behind
-                    // the soil they root in), the vallisneria backdrop at
-                    // 6–7 and rosettes at 2–5; the foreground layer's
-                    // carpet and crypts are checked in
-                    // `layered_dutch_plants_three_layers_of_depth`.
+                    // Tall streets at 5–7, trimmed ones at 3 and the
+                    // optional vallisneria backdrop at 6–7.
                     assert!(stem.iter().all(|b| (3..=7).contains(b)), "{what}: {stem:?}");
                     let vals = bands_of(&["vallisneria"]);
                     assert!(vals.iter().all(|b| (6..=7).contains(b)), "{what}: {vals:?}");
-                    let rosettes = bands_of(&["amazon_sword", "tiger_lotus"]);
-                    assert!(
-                        rosettes.iter().all(|b| (2..=7).contains(b)),
-                        "{what}: {rosettes:?}"
-                    );
                     assert!(w.plant_count() > 0, "{what}: a Dutch tank has plants");
                 } else {
                     assert!(stem.iter().all(|b| (5..=7).contains(b)), "{what}: {stem:?}");
@@ -597,10 +598,12 @@ fn layered_beds_slope_up_across_the_depth_bands() {
                 let what = format!("{} {}x{} seed {seed}", preset.id(), size.0, size.1);
                 assert_band_sorted(&w, &what);
                 let (low, high) = band_range(&w);
-                assert!(
-                    low <= 1 + u8::from(preset == TankPreset::Nature),
-                    "{what}: band {low}"
-                );
+                let max_low = match preset {
+                    TankPreset::Dutch => 4,
+                    TankPreset::Nature => 2,
+                    _ => 1,
+                };
+                assert!(low <= max_low, "{what}: top band {low} on the low side");
                 match preset {
                     // The soil stays in the front bands the carpet roots in.
                     TankPreset::Iwagumi => assert_eq!(high, 2, "{what}"),
@@ -618,10 +621,8 @@ fn layered_beds_slope_up_across_the_depth_bands() {
 }
 
 #[test]
-fn layered_dutch_bank_never_steps_down_toward_the_back() {
-    // Dutch's high side is the back of the bank: across the tank the top
-    // band rises (never falls by more than the wobble's one band) from the
-    // low front to the high back, whichever side the seed puts it on.
+fn layered_dutch_bank_is_higher_on_one_side() {
+    // Both ends have a deep bank, with extra height on the high side.
     for size in SIZES {
         for seed in 0..4 {
             let w = layered(TankPreset::Dutch, size, seed);
@@ -631,7 +632,7 @@ fn layered_dutch_bank_never_steps_down_toward_the_back() {
             let (left, right) = (&tops[..quarter], &tops[tops.len() - quarter..]);
             let mean = |t: &[u8]| t.iter().map(|&b| usize::from(b)).sum::<usize>() / t.len();
             assert!(
-                mean(left).abs_diff(mean(right)) >= 2,
+                mean(left).abs_diff(mean(right)) >= 1,
                 "{what}: {} vs {}",
                 mean(left),
                 mean(right)
@@ -642,32 +643,60 @@ fn layered_dutch_bank_never_steps_down_toward_the_back() {
 
 #[test]
 fn layered_dutch_plants_three_layers_of_depth() {
-    let carpets = ["dwarf_hairgrass", "monte_carlo"];
-    for size in SIZES {
-        for seed in 0..4 {
-            let w = layered(TankPreset::Dutch, size, seed);
-            let what = format!("{}x{} seed {seed}", size.0, size.1);
-            let bands: Vec<u8> = w.plants().map(|p| p.band).collect();
-            let count = |lo, hi| bands.iter().filter(|b| (lo..=hi).contains(*b)).count();
-            assert!(count(0, 2) >= 3, "{what}: foreground {bands:?}");
-            assert!(count(2, 4) >= 3, "{what}: midground {bands:?}");
-            assert!(count(5, 7) >= 3, "{what}: background {bands:?}");
-            // A low carpet and juvenile crypts in front.
-            let names: BTreeSet<_> = w
-                .plants()
-                .filter(|p| p.band <= 2)
-                .map(|p| species_name(&w, &p))
-                .collect();
-            assert!(
-                carpets.iter().any(|c| names.contains(*c)) || names.contains("cryptocoryne"),
-                "{what}: {names:?}"
-            );
-            // Still planted edge to edge.
-            let covered = (0..size.0)
-                .filter(|&x| (0..size.1).any(|y| w.plant_at(x, y).is_some()))
+    for (width, height) in SIZES.into_iter().chain([(235, 132)]) {
+        for seed in [0, 1, 2, 3, 9] {
+            let w = layered(TankPreset::Dutch, (width, height), seed);
+            let what = format!("{width}x{height} seed {seed}");
+            for span in 0..6 {
+                let columns = span * width / 6..(span + 1) * width / 6;
+                let mut counts = [0; 3];
+                let mut roots = [0; 3];
+                let mut tops = [0; 3];
+                for p in w.plants().filter(|p| columns.contains(&p.base.0)) {
+                    let layer = match p.band {
+                        0..=2 => 0,
+                        3..=4 => 1,
+                        5..=7 => 2,
+                        _ => unreachable!(),
+                    };
+                    counts[layer] += 1;
+                    roots[layer] += p.base.1;
+                    tops[layer] += p.bounds.y0;
+                    if layer < 2 {
+                        let i = p.base.1 * width + p.base.0;
+                        assert!(
+                            w.covered_substrate(i)
+                                .is_some_and(|(_, band)| band > p.band),
+                            "{what} span {span}: plant at {:?} in band {} lacks a bank behind it",
+                            p.base,
+                            p.band
+                        );
+                    }
+                    if layer == 0 {
+                        let name = species_name(&w, &p);
+                        assert!(["monte_carlo", "dwarf_hairgrass"].contains(&name.as_str()));
+                    }
+                }
+                assert!(
+                    counts[0] >= columns.len() / 3 && counts[1] >= 2 && counts[2] >= 2,
+                    "{what} span {span}: {counts:?}"
+                );
+                for layer in 0..2 {
+                    assert!(
+                        roots[layer] * counts[layer + 1] > roots[layer + 1] * counts[layer],
+                        "{what} span {span}: root rows {roots:?} for {counts:?}"
+                    );
+                    assert!(
+                        tops[layer] * counts[layer + 1] > tops[layer + 1] * counts[layer],
+                        "{what} span {span}: canopy rows {tops:?} for {counts:?}"
+                    );
+                }
+            }
+            let covered = (0..width)
+                .filter(|&x| (0..height).any(|y| w.plant_at(x, y).is_some()))
                 .count();
             assert!(
-                covered * 10 >= size.0 * 8,
+                covered * 10 >= width * 8,
                 "{what}: {covered} columns planted"
             );
         }

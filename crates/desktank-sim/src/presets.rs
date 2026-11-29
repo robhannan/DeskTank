@@ -310,6 +310,11 @@ impl Layering {
         }
     }
 
+    /// Number of rows accessible from the floor through this band.
+    fn rows_through(self, band: u8) -> usize {
+        (usize::from(band) + 1) * self.per_band
+    }
+
     /// The band of the grain `row` rows above the floor.
     fn band(self, row: usize) -> u8 {
         u8::try_from((row / self.per_band).min(usize::from(self.top))).unwrap_or(self.top)

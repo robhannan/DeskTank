@@ -296,17 +296,17 @@
   at a time to the band the bed tops out at where it is tallest, so every
   settled column's bands never decrease going up and no grain sits diagonally
   above a band it would fall through. A bed laid this way holds still when
-  ticked. A plant roots in a band no nearer than its column's top grain,
-  so every rooted plant roots cleanly. Per preset:
-  - **Dutch**: a deeper bank (6–22% of the tank, never past a third of the
-    water) in three or more terraces falling from the high back to a low
-    front, topping out at band 6. The front terraces (top band 0–1) carry
-    a low carpet of dwarf hairgrass or Monte Carlo with a juvenile
-    cryptocoryne now and then (bands 0–2); the middle (top band 2–4) the
-    trimmed stems and rosettes of the streets, with juvenile cryptocoryne
-    and trimmed stems tucked into the gaps between them (bands 2–4); and
-    only the high back (top band 4 and up) the tall stem streets and the
-    vallisneria backdrop (bands 5–7).
+  ticked. Rooted plants use soil at or in front of their own band for
+  support. Shoots can grow in front of deeper grains at the same screen
+  coordinates (#539). Per preset:
+  - **Dutch**: a deep aquasoil bank (up to 22% of the tank and at most a
+    third of the water) varies in height across the tank and rises through
+    the depth bands to band 6 where space allows. A low Monte Carlo carpet
+    in band 1, with patches of dwarf hairgrass in band 2, roots on the
+    front shelves. Grouped cryptocoryne and trimmed stems in band 3 root
+    on a higher shelf within the bank. Tall stem streets and an occasional
+    vallisneria backdrop root on the bank's upper surface in bands 5–7.
+    All three layers extend across the tank.
   - **Nature**: the soil tops out at band 5 under the background stems,
     stands at bands 2–3 about the driftwood and its stones (whose bases
     nearer soil wraps) and at bands 0–1 or 2 on the low side's beach or

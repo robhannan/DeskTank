@@ -13,9 +13,9 @@
 //! puts each piece in a depth band by what it is, from a stream of its own:
 //! stems at the back, hardscape and rosettes in the middle, carpets in front.
 //! Its bed slopes across the bands too (D31): band 0 at the front glass,
-//! rising band by band where the bed is taller, and each plant roots in a
-//! band no nearer than the bed's top grain there. A layered Dutch tank adds a
-//! carpet in front and a trimmed layer in the middle.
+//! rising band by band where the bed is taller. Dutch plants use the soil
+//! exposed at their own depth, so lower plants can stand in front of the
+//! deeper bank.
 
 use rand_core::Rng;
 use rand_pcg::Pcg32;
@@ -41,11 +41,8 @@ const STEMS: [&str; 5] = ["rotala", "ludwigia", "bacopa", "hygrophila", "cabomba
 /// wood doesn't dwarf its plants.
 const STEM_ROWS: usize = 48;
 
-/// The highest top band of the bed where a layered tank plants its
-/// midground, and the highest where it plants its foreground: the bed in
-/// front stays down in the first bands, and rises behind it.
+/// The highest top band where Nature plants its midground.
 const MIDGROUND_TOP: u8 = 4;
-const FOREGROUND_TOP: u8 = 1;
 
 /// The smallest tank (columns, water rows) a planted layout scapes; smaller
 /// tanks get only the bed.
@@ -875,10 +872,12 @@ pub(super) fn dutch(world: &mut World, plan: Plan) -> Result<(), WorldError> {
     let include_devices = plan.include_devices;
     let mut site = Site::new(world, plan, DUTCH_SALT);
 
-    // A layered bank is deeper, rising to the back across the bands.
-    let (low, high) = site.bed_range(6, if site.layered { 22 } else { 16 });
+    if site.layered {
+        return layered_dutch(world, &mut site, soil, include_devices);
+    }
+
+    let (low, high) = site.bed_range(6, 16);
     terraces(&mut site, low, high);
-    site.layer(6);
     site.lay_bed(world, soil)?;
     if !site.scapable() {
         return Ok(());
@@ -934,14 +933,6 @@ pub(super) fn dutch(world: &mut World, plan: Plan) -> Result<(), WorldError> {
                 let gap = between(&mut site.rng, 2, 3);
                 for v in (u..end).step_by(gap) {
                     let x = site.col(v);
-                    let top = site.top_band(x);
-                    // The low front of a layered bank is the carpet's, and
-                    // only its high back stands tall.
-                    if site.layered && top <= FOREGROUND_TOP {
-                        continue;
-                    }
-                    let tall = tall && (!site.layered || top >= MIDGROUND_TOP);
-                    // Tall streets stand at the back, trimmed ones in the middle.
                     let depth = if tall { BACK } else { (3, 4) };
                     root(world, &mut site, sp, x, tall, depth)?;
                 }
@@ -953,9 +944,6 @@ pub(super) fn dutch(world: &mut World, plan: Plan) -> Result<(), WorldError> {
                 let depth = if name == "vallisneria" { (6, 7) } else { MID };
                 for v in (first..end.max(first + 1)).step_by(gap.max(1)) {
                     let x = site.col(v.min(site.w - 1));
-                    if site.layered && site.top_band(x) <= FOREGROUND_TOP {
-                        continue;
-                    }
                     root(world, &mut site, sp, x, true, depth)?;
                 }
             }
@@ -965,47 +953,121 @@ pub(super) fn dutch(world: &mut World, plan: Plan) -> Result<(), WorldError> {
             break;
         }
     }
-    if site.layered {
-        dutch_layers(world, &mut site)?;
-    }
     Ok(())
 }
 
-/// The foreground and midground layers of a layered Dutch tank, over the
-/// streets: a low carpet (with a juvenile crypt now and then) over the front
-/// of the bank, where its top soil is in the first bands, and, in front of the
-/// tall stems where the bank is in bands 2 to 4, juvenile crypts and trimmed
-/// stems in the gaps between streets that have room.
-fn dutch_layers(world: &mut World, site: &mut Site) -> Result<(), WorldError> {
-    let name = if site.coin() {
-        "dwarf_hairgrass"
-    } else {
-        "monte_carlo"
-    };
-    let carpet = species(world, name)?;
-    let crypt = species(world, "cryptocoryne")?;
-    for (n, v) in (1..site.w.saturating_sub(1)).step_by(2).enumerate() {
-        let x = site.col(v);
-        if site.top_band(x) <= FOREGROUND_TOP {
-            let tuft = n % 6 == 3;
-            let (sp, mature) = if tuft { (crypt, false) } else { (carpet, true) };
-            root(world, site, sp, x, mature, FRONT)?;
-        }
+/// A Dutch bank stretches across the whole tank at all three planting
+/// depths. Keep even the shortest terrace above the midground shelf.
+fn layered_dutch(
+    world: &mut World,
+    site: &mut Site,
+    soil: MaterialId,
+    include_devices: bool,
+) -> Result<(), WorldError> {
+    const BANK_TOP: u8 = 6;
+    const CARPET_BAND: u8 = 1;
+    const MIDDLE_BAND: u8 = 3;
+    let (_, cap) = site.bed_range(6, 22);
+    // Round down to complete bands so small banks still climb into the
+    // back bands. Very shallow tanks keep what height they have.
+    let band_count = usize::from(BANK_TOP) + 1;
+    let high = cap - cap % band_count;
+    let high = if high >= 2 * band_count { high } else { cap };
+    let layers = Layering::new(&[high], BANK_TOP);
+    let low = (layers.rows_through(MIDDLE_BAND) + 1).min(high);
+    terraces(site, low, high);
+    site.layering = Some(layers);
+    site.lay_bed(world, soil)?;
+    if !site.scapable() {
+        return Ok(());
     }
-    let first = between(&mut site.rng, 1, 3);
-    for (n, v) in (first..site.w.saturating_sub(1)).step_by(4).enumerate() {
-        let x = site.col(v);
-        if !(2..=MIDGROUND_TOP).contains(&site.top_band(x)) {
-            continue;
-        }
-        if n % 2 == 0 {
-            root(world, site, crypt, x, false, MID)?;
+    if include_devices {
+        let bubbler = site.coin();
+        site.devices(world, bubbler)?;
+    }
+
+    // Set the carpet first so the taller plants cannot crowd it out.
+    let carpet = species(world, "monte_carlo")?;
+    for v in (1..site.w - 1).step_by(2) {
+        dutch_root(world, site, carpet, v, CARPET_BAND, true)?;
+    }
+
+    let mut stems = STEMS;
+    shuffle(&mut site.rng, &mut stems);
+    let target = (site.w / 7).clamp(10, 56);
+    let mut start = 1;
+    let mut street = 0;
+    // Give the middle groups room to fill out between rear stems.
+    // Compact tanks keep the rear streets closer together.
+    let rear_gap = if site.water_rows() < 90 { 5 } else { 6 };
+    while start < site.w - 1 {
+        let width = (target * between(&mut site.rng, 75, 125) / 100).max(6);
+        let end = (start + width).min(site.w - 1);
+        let name = if street == 0 && site.water_rows() >= 90 && site.coin() {
+            "vallisneria"
         } else {
-            let stem = species(world, STEMS[(n / 2) % STEMS.len()])?;
-            root(world, site, stem, x, false, (3, 4))?;
+            stems[street % stems.len()]
+        };
+        let sp = species(world, name)?;
+        let depth = if name == "vallisneria" { (6, 7) } else { BACK };
+        let mut v = start;
+        while v < end {
+            let x = site.col(v);
+            let planted = root(world, site, sp, x, true, depth)?;
+            v += if planted { rear_gap } else { 1 };
         }
+        start = end + 1;
+        street += 1;
     }
+
+    let mut middle = ["cryptocoryne", "ludwigia", "bacopa"];
+    shuffle(&mut site.rng, &mut middle);
+    let grass = species(world, "dwarf_hairgrass")?;
+    let mut start = 1;
+    let mut group = 0;
+    while start < site.w - 1 {
+        let width = (target * between(&mut site.rng, 75, 125) / 100).max(6);
+        let end = (start + width).min(site.w - 1);
+        let name = middle[group % middle.len()];
+        let sp = species(world, name)?;
+        let gap = if name == "cryptocoryne" { 4 } else { 3 };
+        let mut v = start;
+        while v < end {
+            let planted = dutch_root(world, site, sp, v, MIDDLE_BAND, name == "cryptocoryne")?;
+            v += if planted { gap } else { 1 };
+        }
+        // A few taller tufts at the back of each carpet section soften
+        // the edge of the lower carpet and leave gaps between the groups.
+        let tufts = (end - start) / 2;
+        for v in (start..start + tufts).step_by(2) {
+            dutch_root(world, site, grass, v, CARPET_BAND + 1, true)?;
+        }
+        start = end + 1;
+        group += 1;
+    }
+
     Ok(())
+}
+
+/// Root at the highest grain accessible in this band. Taller grains
+/// behind the plant can share its shoot cells (#539).
+fn dutch_root(
+    world: &mut World,
+    site: &mut Site,
+    species: PlantSpeciesId,
+    v: usize,
+    band: u8,
+    mature: bool,
+) -> Result<bool, WorldError> {
+    let x = site.col(v);
+    let shelf = site.layering.map_or(site.profile[x], |l| {
+        l.rows_through(band).min(site.profile[x])
+    });
+    let y = site.h - shelf - 1;
+    world.set_build_band(Some(band));
+    let planted = place(world, species, (x, y), mature, site.coin());
+    world.set_build_band(None);
+    planted
 }
 
 /// A terraced bed: two to five level steps between `low` and `high`, joined
@@ -1052,7 +1114,11 @@ fn terraces(site: &mut Site, low: usize, high: usize) {
     let span = site.w / steps.max(1);
     let wobble = bed_profile(&mut site.rng, site.w, 0, (site.h / 90).max(1));
     // Never more than a third of the water, wobble included, like `slope`.
-    let cap = (site.water_rows() / 3).max(low);
+    let cap = if site.layered {
+        high
+    } else {
+        (site.water_rows() / 3).max(low)
+    };
     for x in 0..site.w {
         let u = if site.high_left { x } else { site.w - 1 - x };
         let i = (u / span.max(1)).min(steps - 1);
