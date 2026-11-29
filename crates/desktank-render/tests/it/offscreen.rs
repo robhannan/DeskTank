@@ -3438,6 +3438,204 @@ fn substrate_bands_cue_depth_and_follow_building_visibility() {
     }
 }
 
+fn half_buried_tank(bed: Option<u8>, rock: Option<u8>) -> Tank {
+    use desktank_sim::Rect;
+    let mut world = World::new(
+        WorldConfig {
+            width: 80,
+            height: 48,
+            seed: 7,
+            water_level: 1.0,
+        },
+        MaterialTable::builtin().unwrap(),
+    )
+    .unwrap();
+    for (band, material, rect) in [
+        (
+            bed,
+            "sand",
+            Rect {
+                x0: 0,
+                y0: 25,
+                x1: 80,
+                y1: 48,
+            },
+        ),
+        (
+            rock,
+            "rock",
+            Rect {
+                x0: 34,
+                y0: 19,
+                x1: 46,
+                y1: 34,
+            },
+        ),
+    ] {
+        if let Some(band) = band {
+            world.set_build_band(Some(band));
+            let id = world.materials().id(material).unwrap();
+            world.fill_rect(rect, id, Brush::Replace).unwrap();
+        }
+    }
+    if let Some(band) = rock {
+        assert_eq!(world.rigid_bands(31 * 80 + 40).unwrap().0, band);
+    }
+    Tank::new(world, TankConfig::default())
+}
+
+#[test]
+fn half_buried_rock_shows_the_nearer_bed_on_both_grid_paths() {
+    use desktank_render::FrontBands::{Ghost, Hide};
+    use desktank_sim::Rect;
+
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let size = (320, 192);
+    let patch = |image: &[u8], y: usize| {
+        (y * 4..(y + 1) * 4)
+            .flat_map(|row| {
+                let offset = (row * size.0 as usize + 40 * 4) * 4;
+                image[offset..offset + 16].iter().copied()
+            })
+            .collect::<Vec<_>>()
+    };
+    let draw = |gpu, tank: &mut Tank| render_sized(gpu, tank, format, size);
+    for split_grid in [false, true] {
+        let Some(gpu) = gpu_with(GpuOptions {
+            split_grid: Some(split_grid),
+            ..GpuOptions::default()
+        }) else {
+            return;
+        };
+        let mut buried = half_buried_tank(Some(0), Some(3));
+        let covered = draw(gpu, &mut buried);
+        let near_rock = draw(gpu, &mut half_buried_tank(Some(3), Some(0)));
+        let level_rock = draw(gpu, &mut half_buried_tank(Some(3), Some(3)));
+        let bare_rock = draw(gpu, &mut half_buried_tank(None, Some(3)));
+        let sand = draw(gpu, &mut half_buried_tank(Some(0), None));
+        let far_sand = draw(gpu, &mut half_buried_tank(Some(2), Some(3)));
+        let deep_bed = draw(gpu, &mut half_buried_tank(Some(2), None));
+        let water = draw(gpu, &mut half_buried_tank(None, None));
+        for rock in [&near_rock, &level_rock, &bare_rock] {
+            assert_eq!(patch(rock, 21), patch(&covered, 21), "split={split_grid}");
+            assert!(
+                max_diff(&patch(rock, 31), &patch(&covered, 31)) > 32,
+                "split={split_grid}: the rock shows above and through a bed at its band or behind it"
+            );
+        }
+        // The cover has its own grain variants, with the same palette and
+        // depth as open sand and a different tint at band 2.
+        for (cover, bed) in [(&covered, &sand), (&far_sand, &deep_bed)] {
+            let average = |pixels: &[u8]| {
+                std::array::from_fn::<_, 3, _>(|channel| {
+                    pixels
+                        .iter()
+                        .skip(channel)
+                        .step_by(4)
+                        .map(|&p| u32::from(p))
+                        .sum::<u32>()
+                        / 16
+                })
+            };
+            for (a, b) in average(&patch(cover, 31))
+                .into_iter()
+                .zip(average(&patch(bed, 31)))
+            {
+                assert!(a.abs_diff(b) <= 20, "split={split_grid}: {a} vs {b}");
+            }
+        }
+        assert!(max_diff(&patch(&covered, 31), &patch(&far_sand, 31)) > 8);
+
+        buried.set_building(Some(building(4, Hide)));
+        let hidden = draw(gpu, &mut buried);
+        buried.set_building(Some(building(4, Ghost)));
+        let ghosted = draw(gpu, &mut buried);
+        let (hidden_top, ghosted_top, visible_top) =
+            (patch(&hidden, 21), patch(&ghosted, 21), patch(&covered, 21));
+        assert!(max_diff(&hidden_top, &patch(&water, 21)) <= 16);
+        assert_ne!(ghosted_top, hidden_top);
+        assert_ne!(ghosted_top, visible_top);
+
+        buried.set_building(None);
+        buried.step();
+        let before_edit = draw(gpu, &mut buried);
+        let water = buried.world().materials().id("water").unwrap();
+        buried
+            .world_mut()
+            .fill_rect(
+                Rect {
+                    x0: 22,
+                    x1: 34,
+                    y0: 25,
+                    y1: 48,
+                },
+                water,
+                Brush::Replace,
+            )
+            .unwrap();
+        buried.step();
+        let partial = draw(gpu, &mut buried);
+        assert_ne!(patch(&partial, 31), patch(&before_edit, 31));
+        buried.cells_edited();
+        assert!(
+            partial == draw(gpu, &mut buried),
+            "split={split_grid}: a flank edit must match a full upload"
+        );
+    }
+}
+
+#[test]
+fn buried_gravel_follows_the_slope_and_varies_across_both_grid_paths() {
+    use desktank_sim::Rect;
+
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let size = (320, 192);
+    let rect = |x0, y0, x1, y1| Rect { x0, y0, x1, y1 };
+    let draw = |gpu, tank: &mut Tank| render_sized(gpu, tank, format, size);
+    let pixel = |image: &[u8], x: usize, y: usize| {
+        let offset = ((y * 4 + 2) * size.0 as usize + x * 4 + 2) * 4;
+        <[u8; 3]>::try_from(&image[offset..offset + 3]).unwrap()
+    };
+    for split_grid in [false, true] {
+        let Some(gpu) = gpu_with(GpuOptions {
+            split_grid: Some(split_grid),
+            ..GpuOptions::default()
+        }) else {
+            return;
+        };
+        let mut tank = half_buried_tank(None, Some(3));
+        let rock = draw(gpu, &mut tank);
+        let world = tank.world_mut();
+        let gravel = world.materials().id("clown_vomit_gravel").unwrap();
+        let water = world.materials().id("water").unwrap();
+        world.set_build_band(Some(0));
+        for bed in [rect(0, 31, 34, 48), rect(46, 23, 80, 48)] {
+            world.fill_rect(bed, gravel, Brush::Replace).unwrap();
+        }
+        tank.cells_edited();
+        let cover = draw(gpu, &mut tank);
+        assert_eq!(pixel(&cover, 36, 27), pixel(&rock, 36, 27));
+        assert!(max_diff(&pixel(&cover, 43, 27), &pixel(&rock, 43, 27)) > 32);
+
+        // Each covered cell has its own pebble colour, even in one row.
+        let hues: std::collections::BTreeSet<_> = (34..46)
+            .map(|x| pixel(&cover, x, 32).map(|c| c > 100))
+            .collect();
+        assert!(hues.len() >= 3, "split={split_grid}: {hues:?}");
+
+        tank.step();
+        let before_edit = draw(gpu, &mut tank);
+        tank.world_mut()
+            .fill_rect(rect(0, 31, 34, 48), water, Brush::Replace)
+            .unwrap();
+        tank.step();
+        let partial = draw(gpu, &mut tank);
+        assert_ne!(pixel(&partial, 43, 27), pixel(&before_edit, 43, 27));
+        tank.cells_edited();
+        assert!(partial == draw(gpu, &mut tank), "split={split_grid}");
+    }
+}
+
 #[test]
 fn banded_substrate_occludes_sprites_at_and_behind_its_front_band() {
     use desktank_render::FrontBands::Hide;

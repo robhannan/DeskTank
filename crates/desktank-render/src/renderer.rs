@@ -155,9 +155,10 @@ pub struct Renderer {
     view_buffer: wgpu::Buffer,
     lens_view_buffer: wgpu::Buffer,
     cells: wgpu::Texture,
-    /// Each plant or rigid cell's depth, uploaded with the cell texture.
+    /// Physical depth and the substrate source covering buried rigid cells.
     bands: wgpu::Texture,
     band_scratch: Vec<u8>,
+    depth_scratch: Vec<u8>,
     algae: AlgaeTextures,
     /// Each plant's base cell when its bands were last uploaded, and the
     /// plants version then: a stem plant's leaf bands follow its base
@@ -255,7 +256,7 @@ impl Renderer {
         let grid = (side(world.width()), side(world.height()));
         // Material, variant and the state's two bytes (a plant id).
         let cells = create_grid_texture(d, "cells", grid, wgpu::TextureFormat::Rgba8Unorm);
-        let bands = create_grid_texture(d, "depth bands", grid, wgpu::TextureFormat::R8Unorm);
+        let bands = create_grid_texture(d, "depth bands", grid, wgpu::TextureFormat::Rgba8Unorm);
         let palette = create_palette(gpu, world);
         let (ornaments, ornament_art, ornament_materials) = create_ornament_art(gpu, world);
         let plant_tints = PlantTints::default();
@@ -332,6 +333,7 @@ impl Renderer {
             cells,
             bands,
             band_scratch: Vec::new(),
+            depth_scratch: Vec::new(),
             algae,
             plant_bases: BTreeMap::new(),
             bases_version: None,
@@ -404,7 +406,8 @@ impl Renderer {
         let d = &gpu.device;
         self.grid = (side(world.width()), side(world.height()));
         self.cells = create_grid_texture(d, "cells", self.grid, wgpu::TextureFormat::Rgba8Unorm);
-        self.bands = create_grid_texture(d, "depth bands", self.grid, wgpu::TextureFormat::R8Unorm);
+        self.bands =
+            create_grid_texture(d, "depth bands", self.grid, wgpu::TextureFormat::Rgba8Unorm);
         (self.fields, self.flow, self.fields_size) = create_fields(d, world);
         [self.algae.coat, self.algae.glass] =
             AlgaeTextures::textures(d, self.grid, self.fields_size);
@@ -576,7 +579,11 @@ impl Renderer {
             self.create_carpet_pipelines(gpu);
             self.create_epiphyte_pipelines(gpu);
         }
-        let (scratch, band_scratch) = (&mut self.scratch, &mut self.band_scratch);
+        let (scratch, band_scratch, depths) = (
+            &mut self.scratch,
+            &mut self.band_scratch,
+            &mut self.depth_scratch,
+        );
         let (texture, bands) = (&self.cells, &self.bands);
         let (ornament_materials, ornament_slots) = (&self.ornament_materials, &self.ornament_slots);
         dirty.take(|r| {
@@ -598,10 +605,9 @@ impl Renderer {
                 scratch,
             );
             write_rect(gpu, texture, r, scratch, grid::TEXEL_BYTES);
-            // Unbanded cells never sample this texture, so old bytes can stay.
-            if world.render_bands(r, band_scratch) {
-                write_rect(gpu, bands, r, band_scratch, 1);
-            }
+            let band_rect = grid::band_rect(world, r);
+            grid::pack_bands(world, band_rect, depths, band_scratch);
+            write_rect(gpu, bands, band_rect, band_scratch, grid::TEXEL_BYTES);
         });
         // Floaters drift without any plant changing, so look every frame.
         self.plant_area = world
@@ -630,8 +636,8 @@ impl Renderer {
                     y1: p.bounds.y1.min(full.y1),
                 };
                 if old.is_some_and(|b| b != p.base) && !r.is_empty() {
-                    world.render_bands(r, band_scratch);
-                    write_rect(gpu, bands, r, band_scratch, 1);
+                    grid::pack_bands(world, r, depths, band_scratch);
+                    write_rect(gpu, bands, r, band_scratch, grid::TEXEL_BYTES);
                 }
             }
         }

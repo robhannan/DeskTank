@@ -116,7 +116,8 @@ struct View {
 // and carpets) and the colouration texel (colour, a = 1 if it colours), as
 // bytes (plants.rs).
 @group(0) @binding(7) var plant_species: texture_2d<f32>;
-// Per cell: a plant band, a tagged rigid/substrate front band, or zero, divided by 255.
+// R: physical band (tagged for terrain). GBA: visual bed material, grain
+// variant and tagged depth. A is zero without cover. Bytes are divided by 255.
 @group(0) @binding(8) var bands: texture_2d<f32>;
 // Per 8x8-cell field cell (128/255 = 0): the 2D flow vector (rg), for the
 // overlay and surface ripples, and the sway lean (b; renderer.rs `sway_lean`).
@@ -588,28 +589,34 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     if need_ground {
         var bg: vec4<f32>;
+        var depth = 0.0;
+        var buried = false;
         if water_behind {
             bg = vec4<f32>(water_bg(at, quarter, fine_scale()), water_opacity());
         } else {
+            let packed = textureLoad(bands, ground_at, 0);
+            buried = packed.a > 0.0;
+            depth = visual_ground_depth(packed);
+            ground_texel = visual_ground_texel(ground_texel, packed);
             let style = style_of(ground_texel);
             if view.scale >= 2.0 && is_stone_variety(style) {
                 bg = stone_variety(at, ground_texel, quarter, style);
             } else {
-                bg = ground(at, ground_at, ground_texel, quarter);
+                bg = ground(at, depth, ground_texel, quarter);
             }
         }
         var fade = 1.0;
         if !water_behind {
             // Advanced building: terrain in front of the active band
             // (also one behind a plant) fades towards the water.
-            fade = terrain_fade(at, ground_at, ground_texel, quarter);
+            fade = terrain_fade(at, depth, ground_texel, quarter);
             if fade < 1.0 {
                 let open = open_bg(at, quarter, true);
                 bg = vec4<f32>(mix(open.rgb, bg.rgb, fade), mix(open.a, bg.a, fade));
             }
         }
         var under = 1.0;
-        let film = ground_film(at, ground_at, ground_texel, quarter, water_behind, fade, &under);
+        let film = ground_film(at, ground_at, ground_texel, quarter, water_behind, buried, fade, &under);
         bg = vec4<f32>(mix(bg.rgb, film.rgb, film.a), bg.a);
         if overlay_enabled() && plant_alpha > 0.0 {
             // Match the split passes: blend in the attachment's colour space.
@@ -680,11 +687,9 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let rgb = water_bg(at, quarter, fine_scale());
         return layer_out(grid_post(rgb, cell), water_opacity());
     }
-    var ground_texel = texel;
-    if any(source != at) {
-        ground_texel = textureLoad(cells, source, 0);
-    }
-    let bg = ground(at, source, ground_texel, quarter);
+    let packed = textureLoad(bands, source, 0);
+    let ground_texel = visual_ground_texel(textureLoad(cells, source, 0), packed);
+    let bg = ground(at, visual_ground_depth(packed), ground_texel, quarter);
     return layer_out(grid_post(bg.rgb, cell), bg.a);
 }
 
@@ -702,17 +707,22 @@ fn fs_stone_varieties(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f3
         discard;
     }
     var texel = textureLoad(cells, at, 0);
-    var style = style_of(texel);
     let quarter = quarter_of(grid_pos, cell);
     // A variety can show in its own cell, or behind a plant.
+    var source = at;
     if part_of(texel) >= 0 {
-        let source = split_ground_source(grid_pos, at, texel, quarter);
+        source = split_ground_source(grid_pos, at, texel, quarter);
         if source.x < 0 || all(source == at) {
             discard;
         }
-        texel = textureLoad(cells, source, 0);
-        style = style_of(texel);
     }
+    if textureLoad(bands, source, 0).a > 0.0 {
+        discard;
+    }
+    if any(source != at) {
+        texel = textureLoad(cells, source, 0);
+    }
+    let style = style_of(texel);
     if !is_stone_variety(style) {
         discard;
     }
@@ -742,7 +752,9 @@ fn fs_building_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f3
     let source = building_behind_source(grid_source(grid_pos, at, textureLoad(cells, at, 0), quarter), at, quarter);
     var share = 1.0;
     if source.x >= 0 {
-        share = 1.0 - terrain_fade(at, source, textureLoad(cells, source, 0), quarter);
+        let packed = textureLoad(bands, source, 0);
+        let ground_texel = visual_ground_texel(textureLoad(cells, source, 0), packed);
+        share = 1.0 - terrain_fade(at, visual_ground_depth(packed), ground_texel, quarter);
         if share <= 0.0 {
             discard;
         }
@@ -783,9 +795,13 @@ fn fs_ground_film(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             discard;
         }
     }
+    let packed = textureLoad(bands, ground_at, 0);
+    let buried = !water_behind && packed.a > 0.0;
+    let depth = visual_ground_depth(packed);
+    ground_texel = visual_ground_texel(ground_texel, packed);
     var under = 1.0;
-    let fade = select(terrain_fade(at, ground_at, ground_texel, quarter), 1.0, water_behind);
-    let film = ground_film(at, ground_at, ground_texel, quarter, water_behind, fade, &under);
+    let fade = select(terrain_fade(at, depth, ground_texel, quarter), 1.0, water_behind);
+    let film = ground_film(at, ground_at, ground_texel, quarter, water_behind, buried, fade, &under);
     if film.a <= 0.0 {
         discard;
     }
@@ -1218,6 +1234,7 @@ fn ground_film(
     t: vec4<f32>,
     quarter: vec2<i32>,
     water_behind: bool,
+    buried: bool,
     fade: f32,
     under: ptr<function, f32>,
 ) -> vec4<f32> {
@@ -1280,7 +1297,7 @@ fn ground_film(
         }
         return rear;
     }
-    if !host || (!coarse_1x && style == STYLE_DETRITUS) {
+    if !host || buried || (!coarse_1x && style == STYLE_DETRITUS) {
         return vec4<f32>(0.0);
     }
     let coat = host_coat(at, source, p, rigid, !rigid);
@@ -2074,7 +2091,7 @@ fn ornament_face(at: vec2<i32>, t: vec4<f32>, quarter: vec2<i32>) -> vec4<f32> {
 // whole-cell depth darkening; at scale >= 2 (2x2) and fine scales (4x4),
 // sub-cell background gradients, sand/gravel/aquasoil grains, stone/wood
 // textures, bubbles, surface films and detritus (before the daylight tint).
-fn ground(at: vec2<i32>, source: vec2<i32>, t: vec4<f32>, quarter: vec2<i32>) -> vec4<f32> {
+fn ground(at: vec2<i32>, depth_tag: f32, t: vec4<f32>, quarter: vec2<i32>) -> vec4<f32> {
     var mat = i32(round(t.r * 255.0));
     let v = u32(round(t.g * 255.0));
     let flags = material_flags(t);
@@ -2116,7 +2133,7 @@ fn ground(at: vec2<i32>, source: vec2<i32>, t: vec4<f32>, quarter: vec2<i32>) ->
             rgb = surface_ripple(rgb, at, vec2<i32>(1, 1), false, s == STYLE_AIR);
         }
         if is_substrate(s) {
-            rgb = depth_cue(rgb, band_at(source) - SUBSTRATE_BAND_TAG);
+            rgb = depth_cue(rgb, depth_tag - SUBSTRATE_BAND_TAG);
         }
         return vec4<f32>(rgb, ground_opacity(s));
     }
@@ -2395,7 +2412,7 @@ fn ground(at: vec2<i32>, source: vec2<i32>, t: vec4<f32>, quarter: vec2<i32>) ->
             }
             rgb = base * k;
         }
-        return vec4<f32>(depth_cue(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), band_at(source) - SUBSTRATE_BAND_TAG), 1.0);
+        return vec4<f32>(depth_cue(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), depth_tag - SUBSTRATE_BAND_TAG), 1.0);
     }
 
     // Rock and driftwood share the sub-cell outline. Keep one test and
@@ -2569,6 +2586,16 @@ fn band_at(at: vec2<i32>) -> f32 {
     return round(textureLoad(bands, at, 0).r * 255.0);
 }
 
+// Ground art can show CPU-resolved substrate over a rigid cell. The
+// physical grid and the red depth channel still drive plants and occlusion.
+fn visual_ground_texel(physical: vec4<f32>, packed: vec4<f32>) -> vec4<f32> {
+    return select(physical, vec4<f32>(packed.gb, 0.0, 0.0), packed.a > 0.0);
+}
+
+fn visual_ground_depth(packed: vec4<f32>) -> f32 {
+    return round(select(packed.r, packed.a, packed.a > 0.0) * 255.0);
+}
+
 // Whether a thing in `band` is in front of the band being built in (always
 // false with advanced building off: view.building.x is 0).
 fn building_front(band: f32) -> bool {
@@ -2586,7 +2613,7 @@ fn is_substrate(style: i32) -> bool {
 }
 
 // The opacity advanced building leaves a rigid or substrate cell.
-fn terrain_fade(at: vec2<i32>, source: vec2<i32>, t: vec4<f32>, quarter: vec2<i32>) -> f32 {
+fn terrain_fade(at: vec2<i32>, depth_tag: f32, t: vec4<f32>, quarter: vec2<i32>) -> f32 {
     if view.building.x < 0.5 {
         return 1.0;
     }
@@ -2595,7 +2622,7 @@ fn terrain_fade(at: vec2<i32>, source: vec2<i32>, t: vec4<f32>, quarter: vec2<i3
     if !rigid && !is_substrate(flags & 127) {
         return 1.0;
     }
-    let fade = building_fade(band_at(source) - select(SUBSTRATE_BAND_TAG, RIGID_BAND_TAG, rigid));
+    let fade = building_fade(depth_tag - select(SUBSTRATE_BAND_TAG, RIGID_BAND_TAG, rigid));
     if fade < 1.0 && !rigid && view.scale >= 2.0
         && !substrate_drawn(at, i32(round(t.r * 255.0)), quarter) {
         return 1.0;
