@@ -116,7 +116,8 @@ struct View {
 // and carpets) and the colouration texel (colour, a = 1 if it colours), as
 // bytes (plants.rs).
 @group(0) @binding(7) var plant_species: texture_2d<f32>;
-// Per cell: a plant band, a tagged rigid/substrate front band, or zero, divided by 255.
+// R: physical band (tagged for terrain). GB: buried terrain's substrate
+// source column plus one, little endian. Each byte is divided by 255.
 @group(0) @binding(8) var bands: texture_2d<f32>;
 // Per 8x8-cell field cell (128/255 = 0): the 2D flow vector (rg), for the
 // overlay and surface ripples, and the sway lean (b; renderer.rs `sway_lean`).
@@ -588,9 +589,16 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     if need_ground {
         var bg: vec4<f32>;
+        var buried = false;
         if water_behind {
             bg = vec4<f32>(water_bg(at, quarter, fine_scale()), water_opacity());
         } else {
+            let cover = buried_ground_source(ground_at);
+            buried = cover.x != ground_at.x;
+            if buried {
+                ground_at = cover;
+                ground_texel = textureLoad(cells, cover, 0);
+            }
             let style = style_of(ground_texel);
             if view.scale >= 2.0 && is_stone_variety(style) {
                 bg = stone_variety(at, ground_texel, quarter, style);
@@ -609,7 +617,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             }
         }
         var under = 1.0;
-        let film = ground_film(at, ground_at, ground_texel, quarter, water_behind, fade, &under);
+        let film = ground_film(at, ground_at, ground_texel, quarter, water_behind, buried, fade, &under);
         bg = vec4<f32>(mix(bg.rgb, film.rgb, film.a), bg.a);
         if overlay_enabled() && plant_alpha > 0.0 {
             // Match the split passes: blend in the attachment's colour space.
@@ -675,11 +683,12 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let at = vec2<i32>(cell);
     let texel = textureLoad(cells, at, 0);
     let quarter = quarter_of(grid_pos, cell);
-    let source = split_ground_source(grid_pos, at, texel, quarter);
+    var source = split_ground_source(grid_pos, at, texel, quarter);
     if source.x < 0 {
         let rgb = water_bg(at, quarter, fine_scale());
         return layer_out(grid_post(rgb, cell), water_opacity());
     }
+    source = buried_ground_source(source);
     var ground_texel = texel;
     if any(source != at) {
         ground_texel = textureLoad(cells, source, 0);
@@ -702,17 +711,22 @@ fn fs_stone_varieties(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f3
         discard;
     }
     var texel = textureLoad(cells, at, 0);
-    var style = style_of(texel);
     let quarter = quarter_of(grid_pos, cell);
     // A variety can show in its own cell, or behind a plant.
+    var source = at;
     if part_of(texel) >= 0 {
-        let source = split_ground_source(grid_pos, at, texel, quarter);
+        source = split_ground_source(grid_pos, at, texel, quarter);
         if source.x < 0 || all(source == at) {
             discard;
         }
-        texel = textureLoad(cells, source, 0);
-        style = style_of(texel);
     }
+    if buried_ground_source(source).x != source.x {
+        discard;
+    }
+    if any(source != at) {
+        texel = textureLoad(cells, source, 0);
+    }
+    let style = style_of(texel);
     if !is_stone_variety(style) {
         discard;
     }
@@ -739,9 +753,10 @@ fn fs_building_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f3
     }
     let at = vec2<i32>(cell);
     let quarter = quarter_of(grid_pos, cell);
-    let source = building_behind_source(grid_source(grid_pos, at, textureLoad(cells, at, 0), quarter), at, quarter);
+    var source = building_behind_source(grid_source(grid_pos, at, textureLoad(cells, at, 0), quarter), at, quarter);
     var share = 1.0;
     if source.x >= 0 {
+        source = buried_ground_source(source);
         share = 1.0 - terrain_fade(at, source, textureLoad(cells, source, 0), quarter);
         if share <= 0.0 {
             discard;
@@ -783,9 +798,15 @@ fn fs_ground_film(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             discard;
         }
     }
+    let cover = buried_ground_source(ground_at);
+    let buried = !water_behind && cover.x != ground_at.x;
+    if buried {
+        ground_at = cover;
+        ground_texel = textureLoad(cells, cover, 0);
+    }
     var under = 1.0;
     let fade = select(terrain_fade(at, ground_at, ground_texel, quarter), 1.0, water_behind);
-    let film = ground_film(at, ground_at, ground_texel, quarter, water_behind, fade, &under);
+    let film = ground_film(at, ground_at, ground_texel, quarter, water_behind, buried, fade, &under);
     if film.a <= 0.0 {
         discard;
     }
@@ -1218,6 +1239,7 @@ fn ground_film(
     t: vec4<f32>,
     quarter: vec2<i32>,
     water_behind: bool,
+    buried: bool,
     fade: f32,
     under: ptr<function, f32>,
 ) -> vec4<f32> {
@@ -1280,7 +1302,7 @@ fn ground_film(
         }
         return rear;
     }
-    if !host || (!coarse_1x && style == STYLE_DETRITUS) {
+    if !host || buried || (!coarse_1x && style == STYLE_DETRITUS) {
         return vec4<f32>(0.0);
     }
     let coat = host_coat(at, source, p, rigid, !rigid);
@@ -2567,6 +2589,13 @@ fn ground(at: vec2<i32>, source: vec2<i32>, t: vec4<f32>, quarter: vec2<i32>) ->
 // A plant cell's depth band (D21).
 fn band_at(at: vec2<i32>) -> f32 {
     return round(textureLoad(bands, at, 0).r * 255.0);
+}
+
+// For ground art only. Sprite occlusion and plant art use the physical grid.
+fn buried_ground_source(at: vec2<i32>) -> vec2<i32> {
+    let packed = vec2<i32>(round(textureLoad(bands, at, 0).gb * 255.0));
+    let column = packed.x + 256 * packed.y;
+    return vec2<i32>(select(at.x, column - 1, column != 0), at.y);
 }
 
 // Whether a thing in `band` is in front of the band being built in (always
