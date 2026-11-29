@@ -2755,6 +2755,12 @@ impl World {
         soft: bool,
         memo: &mut Option<PlantDepth>,
     ) -> bool {
+        if band.is_some_and(|b| {
+            self.covered_substrate(i)
+                .is_some_and(|(_, front)| b >= front)
+        }) {
+            return true;
+        }
         let m = self.cells[i].material;
         if self.creatures.swim[usize::from(m.0)]
             || band.is_some_and(|b| self.substrate_behind(i, b))

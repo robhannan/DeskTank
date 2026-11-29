@@ -95,3 +95,78 @@ fn front_substrate_sinks_below_rear_grains_and_builds_a_slope() {
     }
     assert!(slopes > 1);
 }
+
+#[test]
+fn rooted_plant_covers_rear_grains_and_scooping_restores_them_after_load() {
+    use desktank_sim::PlantStage;
+
+    let mut world = tank(64, 48);
+    let soil = world.materials().id("aquasoil").unwrap();
+    let gravel = world.materials().id("gravel").unwrap();
+    let species = world.plant_species().id("hygrophila").unwrap();
+    world
+        .fill_rect(
+            Rect {
+                x0: 0,
+                x1: 64,
+                y0: 40,
+                y1: 48,
+            },
+            soil,
+            Brush::Replace,
+        )
+        .unwrap();
+    world.set_build_band(Some(6));
+    world
+        .fill_rect(
+            Rect {
+                x0: 0,
+                x1: 64,
+                y0: 28,
+                y1: 40,
+            },
+            soil,
+            Brush::Replace,
+        )
+        .unwrap();
+    for _ in 0..100 {
+        world.tick();
+    }
+    world.set_cell(32, 38, gravel).unwrap();
+    let at = |y: usize| y * 64 + 32;
+    let soil_cell = world.cells()[at(39)];
+    let gravel_cell = world.cells()[at(38)];
+    assert!(soil_cell.state > 0);
+
+    let rear = world
+        .plant_placement(species, PlantStage::Mature, 32, 28, false)
+        .unwrap();
+    assert!(rear.fits);
+    assert_eq!(rear.base, (32, 27));
+
+    world.set_build_band(Some(1));
+    let front = world
+        .plant_placement(species, PlantStage::Mature, 32, 28, false)
+        .unwrap();
+    assert!(front.fits);
+    assert_eq!(front.base, (32, 39));
+    world
+        .place_plant(species, PlantStage::Mature, 32, 28, false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(world.covered_substrate(at(39)), Some((soil_cell, 6)));
+    assert_eq!(world.covered_substrate(at(38)), Some((gravel_cell, 6)));
+
+    let encoded = save::encode(&world);
+    assert_eq!(save::check(&encoded), Ok(23));
+    let mut loaded = save::decode(&encoded, world.materials().clone()).unwrap();
+    assert_eq!(loaded.state_hash(), world.state_hash());
+
+    let mut tools = Tools::new(soil);
+    tools.press(&mut loaded, Button::Secondary, (32, 39));
+    for (y, original) in [(38, gravel_cell), (39, soil_cell)] {
+        assert_eq!(loaded.cells()[at(y)], original);
+        assert_eq!(loaded.substrate_front_band(at(y)), Some(6));
+        assert_eq!(loaded.covered_substrate(at(y)), None);
+    }
+}
