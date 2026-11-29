@@ -116,7 +116,7 @@ struct View {
 // and carpets) and the colouration texel (colour, a = 1 if it colours), as
 // bytes (plants.rs).
 @group(0) @binding(7) var plant_species: texture_2d<f32>;
-// Per cell: a plant band or a rigid front band tagged with RIGID_BAND_TAG, divided by 255.
+// Per cell: a plant band, a tagged rigid/substrate front band, or zero, divided by 255.
 @group(0) @binding(8) var bands: texture_2d<f32>;
 // Per 8x8-cell field cell (128/255 = 0): the 2D flow vector (rg), for the
 // overlay and surface ripples, and the sway lean (b; renderer.rs `sway_lean`).
@@ -138,6 +138,7 @@ struct View {
 // The back band (DEPTH_BANDS - 1; renderer.rs checks it).
 const BACK_BAND: f32 = 7.0;
 const RIGID_BAND_TAG: f32 = BACK_BAND + 1.0;
+const SUBSTRATE_BAND_TAG: f32 = 2.0 * RIGID_BAND_TAG;
 // Depth cue at the back band: how far colours fade towards HAZE and how
 // much darker they get (none at the front glass).
 const HAZE_MIX: f32 = 0.22;
@@ -508,7 +509,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     var alpha = 1.0;
     var ground_texel = texel;
     // The cell `ground_texel` is from (its band tells how advanced building
-    // draws a rigid body there).
+    // fades the terrain there).
     var ground_at = at;
     var water_behind = false;
     var need_ground = true;
@@ -594,21 +595,21 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             if view.scale >= 2.0 && is_stone_variety(style) {
                 bg = stone_variety(at, ground_texel, quarter, style);
             } else {
-                bg = ground(at, ground_texel, quarter);
+                bg = ground(at, ground_at, ground_texel, quarter);
             }
         }
-        var rigid = 1.0;
+        var fade = 1.0;
         if !water_behind {
-            // Advanced building: a rigid body in front of the active band
+            // Advanced building: terrain in front of the active band
             // (also one behind a plant) fades towards the water.
-            rigid = rigid_fade(ground_at, ground_texel);
-            if rigid < 1.0 {
+            fade = terrain_fade(at, ground_at, ground_texel, quarter);
+            if fade < 1.0 {
                 let open = open_bg(at, quarter, true);
-                bg = vec4<f32>(mix(open.rgb, bg.rgb, rigid), mix(open.a, bg.a, rigid));
+                bg = vec4<f32>(mix(open.rgb, bg.rgb, fade), mix(open.a, bg.a, fade));
             }
         }
         var under = 1.0;
-        let film = ground_film(at, ground_texel, quarter, water_behind, rigid, &under);
+        let film = ground_film(at, ground_at, ground_texel, quarter, water_behind, fade, &under);
         bg = vec4<f32>(mix(bg.rgb, film.rgb, film.a), bg.a);
         if overlay_enabled() && plant_alpha > 0.0 {
             // Match the split passes: blend in the attachment's colour space.
@@ -683,7 +684,7 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if any(source != at) {
         ground_texel = textureLoad(cells, source, 0);
     }
-    let bg = ground(at, ground_texel, quarter);
+    let bg = ground(at, source, ground_texel, quarter);
     return layer_out(grid_post(bg.rgb, cell), bg.a);
 }
 
@@ -721,7 +722,7 @@ fn fs_stone_varieties(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f3
 
 // Advanced building on the split grid, drawn only while a band is active and
 // after fs_ground and fs_stone_varieties: over the ground they drew, the open
-// water behind a rigid body in front of the active band (`rigid_fade`, also
+// water behind terrain in front of the active band (`terrain_fade`, also
 // one behind a plant), by what the body does not keep, and the water outright
 // where a see-through plant fills every cell it could show behind. fs_ground
 // has no registers to spare for any of it. Premultiplied, so its alpha is
@@ -741,7 +742,7 @@ fn fs_building_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f3
     let source = building_behind_source(grid_source(grid_pos, at, textureLoad(cells, at, 0), quarter), at, quarter);
     var share = 1.0;
     if source.x >= 0 {
-        share = 1.0 - rigid_fade(source, textureLoad(cells, source, 0));
+        share = 1.0 - terrain_fade(at, source, textureLoad(cells, source, 0), quarter);
         if share <= 0.0 {
             discard;
         }
@@ -783,8 +784,8 @@ fn fs_ground_film(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
     }
     var under = 1.0;
-    let rigid = select(rigid_fade(ground_at, ground_texel), 1.0, water_behind);
-    let film = ground_film(at, ground_texel, quarter, water_behind, rigid, &under);
+    let fade = select(terrain_fade(at, ground_at, ground_texel, quarter), 1.0, water_behind);
+    let film = ground_film(at, ground_at, ground_texel, quarter, water_behind, fade, &under);
     if film.a <= 0.0 {
         discard;
     }
@@ -960,12 +961,14 @@ fn is_open_fluid(at: vec2<i32>, self_mat: i32) -> bool {
     if !inside(at) {
         return false;
     }
-    let nt = textureLoad(cells, at, 0);
-    if i32(round(nt.r * 255.0)) == self_mat {
+    let mat = i32(round(textureLoad(cells, at, 0).r * 255.0));
+    if mat == self_mat {
         return false;
     }
-    let s = style_of(nt);
-    return s == STYLE_WATER || s == STYLE_AIR || s == STYLE_FERTILISER || s == STYLE_BUBBLE || s == STYLE_DEVICE;
+    let style = u32(round(textureLoad(palette, vec2<i32>(mat, 0), 0).a * 255.0)) & 127u;
+    const OPEN_STYLES = (1u << u32(STYLE_WATER)) | (1u << u32(STYLE_AIR))
+        | (1u << u32(STYLE_FERTILISER)) | (1u << u32(STYLE_BUBBLE)) | (1u << u32(STYLE_DEVICE));
+    return ((OPEN_STYLES >> style) & 1u) != 0u;
 }
 
 // Per-texel hash mixed with a cell's variant byte so moving powders carry
@@ -1096,7 +1099,7 @@ fn algae_slime(p: vec2<i32>, density: f32, dark: vec3<f32>, light: vec3<f32>) ->
 
 // Patchy coverage on a host: patches of clean stone, wood or grain stay open
 // where the coat is thin, and join up as its density rises.
-fn host_coat(at: vec2<i32>, p: vec2<i32>, rigid: bool, loose: bool) -> vec4<f32> {
+fn host_coat(at: vec2<i32>, source: vec2<i32>, p: vec2<i32>, rigid: bool, loose: bool) -> vec4<f32> {
     if view.algae.x <= 0.0 {
         return vec4<f32>(0.0);
     }
@@ -1121,7 +1124,7 @@ fn host_coat(at: vec2<i32>, p: vec2<i32>, rigid: bool, loose: bool) -> vec4<f32>
     let id = u32(film.y);
     let dark = look_dark(id);
     let light = look_light(id);
-    let depth = select(0.0, band_at(at) - RIGID_BAND_TAG, rigid);
+    let depth = select(max(0.0, band_at(source) - SUBSTRATE_BAND_TAG), band_at(at) - RIGID_BAND_TAG, rigid);
     let style = look_style(id);
     if style == ALGAE_SPOTS {
         // Spots keep to the rigid face itself, a little thinner on loose grains.
@@ -1207,10 +1210,11 @@ fn film_over(top: vec4<f32>, bottom: vec4<f32>) -> vec4<f32> {
 // detritus, stone and wood) and its strands over water. fs_main blends it
 // over ground(); the split grid draws it in fs_ground_film, since fs_ground
 // has no registers to spare. `under` gets the opacity of what it lies over.
-// `fade` is the opacity advanced building leaves a rigid body (`rigid_fade`):
+// `fade` is the opacity advanced building leaves a terrain cell (`terrain_fade`):
 // its coat fades with it.
 fn ground_film(
     at: vec2<i32>,
+    source: vec2<i32>,
     t: vec4<f32>,
     quarter: vec2<i32>,
     water_behind: bool,
@@ -1229,7 +1233,7 @@ fn ground_film(
         mat = max(i32(round(select(view.plant_parts.w, view.plant_parts2.w, f32(at.y) < view.surface_row))), 0);
     }
     let rigid = (flags & 128) != 0;
-    let host = rigid || raw_style == STYLE_SAND || raw_style == STYLE_GRAVEL || raw_style == STYLE_AQUASOIL;
+    let host = rigid || is_substrate(raw_style);
     let coarse_1x = !water_behind && view.scale < 2.0;
     let fine = fine_scale();
     let sub = quarter / 2;
@@ -1250,14 +1254,8 @@ fn ground_film(
         } else if !coarse_1x {
             let row = select(sub.y, quarter.y, fine);
             var shows = true;
-            if style == STYLE_SAND {
-                let open_up = is_open_fluid(at + vec2<i32>(0, -1), mat);
-                let open_l = is_open_fluid(at + vec2<i32>(-1, 0), mat);
-                let open_r = is_open_fluid(at + vec2<i32>(1, 0), mat);
-                shows = row >= loose_top(open_up, open_l, open_r, at, quarter, fine);
-            } else if style == STYLE_GRAVEL || style == STYLE_AQUASOIL {
-                let open_up = is_open_fluid(at + vec2<i32>(0, -1), mat);
-                shows = row >= loose_top_at(at, mat, open_up, quarter, fine);
+            if is_substrate(style) {
+                shows = substrate_drawn(at, mat, quarter);
             } else if is_stone(style) || style == STYLE_DRIFTWOOD {
                 let own = outline_of(t);
                 shows = own == 0xffffu || rigid_drawn(at, mat, own, quarter, fine);
@@ -1285,7 +1283,7 @@ fn ground_film(
     if !host || (!coarse_1x && style == STYLE_DETRITUS) {
         return vec4<f32>(0.0);
     }
-    let coat = host_coat(at, p, rigid, !rigid);
+    let coat = host_coat(at, source, p, rigid, !rigid);
     return vec4<f32>(coat.rgb, coat.a * fade);
 }
 
@@ -1715,9 +1713,10 @@ fn rigid_drawn(at: vec2<i32>, mat: i32, own: u32, quarter: vec2<i32>, fine: bool
     var covered = quarter_set(own, quarter);
     if !fine {
         let b = (quarter / 2) * 2;
-        let n = u32(quarter_set(own, b)) + u32(quarter_set(own, b + vec2<i32>(1, 0)))
-            + u32(quarter_set(own, b + vec2<i32>(0, 1))) + u32(quarter_set(own, b + vec2<i32>(1, 1)));
-        covered = n >= 2u;
+        // Shift the 2x2 block to bits 0, 1, 4 and 5 and count both rows.
+        let block = own >> u32(b.y * 4 + b.x);
+        let rows = (block & 0x11u) + ((block >> 1u) & 0x11u);
+        covered = ((rows & 3u) + (rows >> 4u)) >= 2u;
     }
     if covered {
         return true;
@@ -2075,7 +2074,7 @@ fn ornament_face(at: vec2<i32>, t: vec4<f32>, quarter: vec2<i32>) -> vec4<f32> {
 // whole-cell depth darkening; at scale >= 2 (2x2) and fine scales (4x4),
 // sub-cell background gradients, sand/gravel/aquasoil grains, stone/wood
 // textures, bubbles, surface films and detritus (before the daylight tint).
-fn ground(at: vec2<i32>, t: vec4<f32>, quarter: vec2<i32>) -> vec4<f32> {
+fn ground(at: vec2<i32>, source: vec2<i32>, t: vec4<f32>, quarter: vec2<i32>) -> vec4<f32> {
     var mat = i32(round(t.r * 255.0));
     let v = u32(round(t.g * 255.0));
     let flags = material_flags(t);
@@ -2115,6 +2114,9 @@ fn ground(at: vec2<i32>, t: vec4<f32>, quarter: vec2<i32>) -> vec4<f32> {
         }
         if s == STYLE_WATER || s == STYLE_AIR {
             rgb = surface_ripple(rgb, at, vec2<i32>(1, 1), false, s == STYLE_AIR);
+        }
+        if is_substrate(s) {
+            rgb = depth_cue(rgb, band_at(source) - SUBSTRATE_BAND_TAG);
         }
         return vec4<f32>(rgb, ground_opacity(s));
     }
@@ -2189,231 +2191,221 @@ fn ground(at: vec2<i32>, t: vec4<f32>, quarter: vec2<i32>) -> vec4<f32> {
         return vec4<f32>(surface_ripple(rgb, at, quarter, fine, true), air_opacity());
     }
 
-    if style == STYLE_SAND {
+    if is_substrate(style) {
         let open_up = is_open_fluid(at + vec2<i32>(0, -1), mat);
         let open_l = is_open_fluid(at + vec2<i32>(-1, 0), mat);
         let open_r = is_open_fluid(at + vec2<i32>(1, 0), mat);
-        let h = hash_grain(p, v);
-        let top_row = loose_top(open_up, open_l, open_r, at, quarter, fine);
-        if select(sub.y, quarter.y, fine) < top_row {
-            return vec4<f32>(water_bg(at, quarter, fine), water_opacity());
-        }
-        let r = h & 31u;
-        // Multi-grain quartz palette: warm base, soft tan shadow, bright glint,
-        // pale quartz sparkle and occasional dark mineral fleck.
-        var k = 1.0;
-        var tint = vec3<f32>(1.0);
-        if r < 2u {
-            k = 0.80;
-            tint = vec3<f32>(0.95, 0.93, 0.90);
-        } else if r < 9u {
-            k = 0.91;
-        } else if r < 15u {
-            k = 1.08;
-        } else if r < 18u {
-            k = 1.13;
-            tint = vec3<f32>(1.02, 1.02, 1.00);
-        }
-        // Subtle horizontal bedding strata.
-        let band = (u32(p.y) >> 1u) & 3u;
-        k = k * select(1.0, 0.975, band == 0u);
-        // Top-edge water lighting along the actual exposed contour.
-        if open_up {
-            if fine {
-                let dy = quarter.y - top_row;
-                if dy == 0 {
-                    k = k * 1.13;
-                } else if dy == 1 {
-                    k = k * 1.04;
-                } else if quarter.y == 3 {
-                    k = k * 0.95;
-                }
-            } else {
-                k = k * select(0.96, 1.10, sub.y == top_row);
-            }
-        } else {
-            k = k * 0.96;
-        }
-        if select(sub.x == 0, quarter.x == 0, fine) && open_l {
-            k = k * 1.07;
-        } else if select(sub.x == 1, quarter.x == 3, fine) && open_r {
-            k = k * 0.93;
-        }
-        let rgb = clamp(base * tint * k, vec3<f32>(0.0), vec3<f32>(1.0));
-        return vec4<f32>(rgb, 1.0);
-    }
-
-    if style == STYLE_GRAVEL {
-        // Whole rounded river pebbles laid out per cell from its variant (so
-        // moving gravel carries them): mostly one stone filling the cell, else
-        // a stone beside a dark gap row or column, flipped at random so gaps
-        // don't line up. Each stone's top follows the trimmed contour
-        // (`loose_top`), so a sloped or rippled surface shows lit, rounded
-        // stones rather than sliced ones.
-        let open_up = is_open_fluid(at + vec2<i32>(0, -1), mat);
-        let top_row = loose_top_at(at, mat, open_up, quarter, fine);
         let q = select(sub, quarter, fine);
+        let top_row = loose_top(open_up, open_l, open_r, at, quarter, fine);
         if q.y < top_row {
             return vec4<f32>(water_bg(at, quarter, fine), water_opacity());
         }
-        // Cell-constant layout bits (glue bit dropped so gluing keeps the look).
-        let cv = hash(vec2<i32>(i32(v >> 1u), 0x4b1d));
-        let cell_n = (f32((v >> 3u) & 3u) - 1.5) * 0.025;
-        let spek = (hash_grain(p, v) & 7u) == 0u;
-        var k: f32;
-        var warm: vec3<f32>;
-        if fine {
-            let fx = select(q.x, 3 - q.x, ((cv >> 8u) & 1u) != 0u);
-            // Stone box (x0, y0, x1, y1) within the cell, or none (gap).
-            var b = vec4<i32>(0, 0, 3, 3);
-            switch cv & 7u {
-                case 4u: {
-                    // A wide stone over a gap row.
-                    b = vec4<i32>(0, 0, 3, 2);
-                }
-                case 5u: {
-                    // A tall stone beside a gap column.
-                    b = vec4<i32>(0, 0, 2, 3);
-                }
-                case 6u: {
-                    // A wide stone under a gap row.
-                    b = vec4<i32>(0, 1, 3, 3);
-                }
-                default: {
-                    // One stone filling the cell.
-                }
+        var rgb: vec3<f32>;
+        if style == STYLE_SAND {
+            let h = hash_grain(p, v);
+            let r = h & 31u;
+
+            // Multi-grain quartz palette: warm base, soft tan shadow, bright glint,
+            // pale quartz sparkle and occasional dark mineral fleck.
+            var k = 1.0;
+            var tint = vec3<f32>(1.0);
+            if r < 2u {
+                k = 0.80;
+                tint = vec3<f32>(0.95, 0.93, 0.90);
+            } else if r < 9u {
+                k = 0.91;
+            } else if r < 15u {
+                k = 1.08;
+            } else if r < 18u {
+                k = 1.13;
+                tint = vec3<f32>(1.02, 1.02, 1.00);
             }
-            let inside_b = fx >= b.x && fx <= b.z && q.y >= b.y && q.y <= b.w;
-            // The stone's visible top in this column: its own top or the
-            // trimmed contour, whichever is lower.
-            let top = max(b.y, top_row);
-            if !inside_b {
-                // Dark grit between stones.
-                k = select(0.64, 0.70, spek) + cell_n;
-                warm = vec3<f32>(0.97, 0.98, 1.02);
+            // Subtle horizontal bedding strata.
+            let band = (u32(p.y) >> 1u) & 3u;
+            k = k * select(1.0, 0.975, band == 0u);
+            // Top-edge water lighting along the actual exposed contour.
+            if open_up {
+                if fine {
+                    let dy = quarter.y - top_row;
+                    if dy == 0 {
+                        k = k * 1.13;
+                    } else if dy == 1 {
+                        k = k * 1.04;
+                    } else if quarter.y == 3 {
+                        k = k * 0.95;
+                    }
+                } else {
+                    k = k * select(0.96, 1.10, sub.y == top_row);
+                }
             } else {
-                let ph = hash(vec2<i32>(i32(cv >> 3u), 1));
-                k = 0.92 + f32(ph & 7u) * 0.04 + cell_n;
-                let tone = (ph >> 3u) & 3u;
-                warm = vec3<f32>(0.96, 0.99, 1.04);
-                if tone == 1u {
-                    warm = vec3<f32>(1.06, 1.00, 0.91);
-                } else if tone == 2u {
-                    warm = vec3<f32>(1.02, 1.00, 0.97);
+                k = k * 0.96;
+            }
+            if select(sub.x == 0, quarter.x == 0, fine) && open_l {
+                k = k * 1.07;
+            } else if select(sub.x == 1, quarter.x == 3, fine) && open_r {
+                k = k * 0.93;
+            }
+            rgb = base * tint * k;
+        } else if style == STYLE_GRAVEL {
+            // Whole rounded river pebbles laid out per cell from its variant (so
+            // moving gravel carries them): mostly one stone filling the cell, else
+            // a stone beside a dark gap row or column, flipped at random so gaps
+            // don't line up. Each stone's top follows the trimmed contour
+            // (`loose_top`), so a sloped or rippled surface shows lit, rounded
+            // stones rather than sliced ones.
+            // Cell-constant layout bits (glue bit dropped so gluing keeps the look).
+            let cv = hash(vec2<i32>(i32(v >> 1u), 0x4b1d));
+            let cell_n = (f32((v >> 3u) & 3u) - 1.5) * 0.025;
+            let spek = (hash_grain(p, v) & 7u) == 0u;
+            var k: f32;
+            var warm: vec3<f32>;
+            if fine {
+                let fx = select(q.x, 3 - q.x, ((cv >> 8u) & 1u) != 0u);
+                // Stone box (x0, y0, x1, y1) within the cell, or none (gap).
+                var b = vec4<i32>(0, 0, 3, 3);
+                switch cv & 7u {
+                    case 4u: {
+                        // A wide stone over a gap row.
+                        b = vec4<i32>(0, 0, 3, 2);
+                    }
+                    case 5u: {
+                        // A tall stone beside a gap column.
+                        b = vec4<i32>(0, 0, 2, 3);
+                    }
+                    case 6u: {
+                        // A wide stone under a gap row.
+                        b = vec4<i32>(0, 1, 3, 3);
+                    }
+                    default: {
+                        // One stone filling the cell.
+                    }
                 }
-                let left = fx == b.x;
-                let right = fx == b.z;
-                let crown = q.y == top;
-                let bottom = q.y == b.w;
-                if right && bottom {
-                    k = k * 0.62;
-                } else if (left || right) && (crown || bottom) {
-                    // Rounded corners, nearly as dark as the gaps.
-                    k = k * select(0.68, 0.74, crown);
-                } else if bottom || right {
-                    k = k * 0.86;
-                } else if crown && fx == b.x + 1 {
-                    // Specular glint near the top-left.
-                    k = k * 1.18;
-                } else if (crown && fx == b.x + 2) || (q.y == top + 1 && fx == b.x + 1) {
-                    k = k * 1.08;
-                } else if spek {
-                    k = k * 0.95;
+                let inside_b = fx >= b.x && fx <= b.z && q.y >= b.y && q.y <= b.w;
+                // The stone's visible top in this column: its own top or the
+                // trimmed contour, whichever is lower.
+                let top = max(b.y, top_row);
+                if !inside_b {
+                    // Dark grit between stones.
+                    k = select(0.64, 0.70, spek) + cell_n;
+                    warm = vec3<f32>(0.97, 0.98, 1.02);
+                } else {
+                    let ph = hash(vec2<i32>(i32(cv >> 3u), 1));
+                    k = 0.92 + f32(ph & 7u) * 0.04 + cell_n;
+                    let tone = (ph >> 3u) & 3u;
+                    warm = vec3<f32>(0.96, 0.99, 1.04);
+                    if tone == 1u {
+                        warm = vec3<f32>(1.06, 1.00, 0.91);
+                    } else if tone == 2u {
+                        warm = vec3<f32>(1.02, 1.00, 0.97);
+                    }
+                    let left = fx == b.x;
+                    let right = fx == b.z;
+                    let crown = q.y == top;
+                    let bottom = q.y == b.w;
+                    if right && bottom {
+                        k = k * 0.62;
+                    } else if (left || right) && (crown || bottom) {
+                        // Rounded corners, nearly as dark as the gaps.
+                        k = k * select(0.68, 0.74, crown);
+                    } else if bottom || right {
+                        k = k * 0.86;
+                    } else if crown && fx == b.x + 1 {
+                        // Specular glint near the top-left.
+                        k = k * 1.18;
+                    } else if (crown && fx == b.x + 2) || (q.y == top + 1 && fx == b.x + 1) {
+                        k = k * 1.08;
+                    } else if spek {
+                        k = k * 0.95;
+                    }
+                    if crown && open_up {
+                        // Lit by the water above along the exposed contour.
+                        k = k * 1.06;
+                    }
                 }
-                if crown && open_up {
-                    // Lit by the water above along the exposed contour.
+            } else {
+                // 2x: one stone per cell, lit top-left and shadowed bottom-right;
+                // one cell in four leaves its bottom-right as a dark gap.
+                let ph = hash(vec2<i32>(i32(cv >> 3u), 0));
+                k = 0.88 + f32(ph & 7u) * 0.032 + cell_n;
+                warm = select(
+                    vec3<f32>(0.96, 0.99, 1.04),
+                    vec3<f32>(1.05, 1.00, 0.93),
+                    ((ph >> 3u) & 1u) != 0u,
+                );
+                let flip = (cv & 4u) != 0u;
+                let lx = select(q.x, 1 - q.x, flip);
+                if q.y == top_row {
+                    k = k * select(1.08, 1.14, open_up && lx == 0);
+                } else if lx == 1 && q.y == 1 {
+                    k = k * select(0.84, 0.66, (cv & 3u) == 0u);
+                }
+            }
+            if !open_up {
+                k = k * 0.96;
+            }
+            var pebble_base = base;
+            if max(base.r, max(base.g, base.b)) - min(base.r, min(base.g, base.b)) > 0.4 {
+                pebble_base = textureLoad(palette, vec2<i32>(mat, i32(v)), 0).rgb;
+            }
+            rgb = pebble_base * warm * k;
+        } else {
+            // Staggered dark rounded matte soil pellets (3x3 texels at 4x,
+            // offset 2x2 at 2x): smaller than gravel pebbles, breaking the cell grid.
+            var k: f32;
+            if fine {
+                let ry = p.y / 3;
+                let shift = (ry & 1) + ((ry / 2) & 1);
+                let sx = p.x + shift;
+                let rx = sx / 3;
+                let lx = sx - rx * 3;
+                let ly = p.y - ry * 3;
+                let ph = hash(vec2<i32>(rx, ry));
+                let cell_n = (f32((v >> 3u) & 3u) - 1.5) * 0.02;
+                k = 0.90 + f32(ph & 7u) * 0.028 + cell_n;
+                if lx == 2 && ly == 2 {
+                    k = k * 0.74;
+                } else if lx == 0 && ly == 0 {
+                    k = k * 1.15;
+                } else if (lx == 1 && ly == 0) || (lx == 0 && ly == 1) {
                     k = k * 1.06;
+                } else if lx == 2 || ly == 2 {
+                    k = k * 0.85;
+                }
+                if open_up && quarter.y == top_row {
+                    k = k * 1.15;
+                }
+            } else {
+                let ry = p.y / 2;
+                let sx = p.x + (ry & 1);
+                let rx = sx / 2;
+                let lx = sx - rx * 2;
+                let ly = p.y - ry * 2;
+                let ph = hash(vec2<i32>(rx, ry));
+                let cell_n = (f32((v >> 3u) & 3u) - 1.5) * 0.02;
+                k = 0.91 + f32(ph & 7u) * 0.026 + cell_n;
+                let tl = lx == 0 && ly == 0;
+                let br = lx == 1 && ly == 1;
+                k = k * select(select(0.99, 0.82, br), 1.11, tl);
+                if open_up && sub.y == top_row {
+                    k = k * 1.11;
                 }
             }
-        } else {
-            // 2x: one stone per cell, lit top-left and shadowed bottom-right;
-            // one cell in four leaves its bottom-right as a dark gap.
-            let ph = hash(vec2<i32>(i32(cv >> 3u), 0));
-            k = 0.88 + f32(ph & 7u) * 0.032 + cell_n;
-            warm = select(
-                vec3<f32>(0.96, 0.99, 1.04),
-                vec3<f32>(1.05, 1.00, 0.93),
-                ((ph >> 3u) & 1u) != 0u,
-            );
-            let flip = (cv & 4u) != 0u;
-            let lx = select(q.x, 1 - q.x, flip);
-            if q.y == top_row {
-                k = k * select(1.08, 1.14, open_up && lx == 0);
-            } else if lx == 1 && q.y == 1 {
-                k = k * select(0.84, 0.66, (cv & 3u) == 0u);
+            if !open_up {
+                k = k * 0.95;
             }
+            rgb = base * k;
         }
-        if !open_up {
-            k = k * 0.96;
-        }
-        var pebble_base = base;
-        if max(base.r, max(base.g, base.b)) - min(base.r, min(base.g, base.b)) > 0.4 {
-            pebble_base = textureLoad(palette, vec2<i32>(mat, i32(v)), 0).rgb;
-        }
-        let rgb = clamp(pebble_base * warm * k, vec3<f32>(0.0), vec3<f32>(1.0));
-        return vec4<f32>(rgb, 1.0);
+        return vec4<f32>(depth_cue(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), band_at(source) - SUBSTRATE_BAND_TAG), 1.0);
     }
 
-    if style == STYLE_AQUASOIL {
-        // Staggered dark rounded matte soil pellets (3x3 texels at 4x,
-        // offset 2x2 at 2x): smaller than gravel pebbles, breaking the cell grid.
-        let open_up = is_open_fluid(at + vec2<i32>(0, -1), mat);
-        let top_row = loose_top_at(at, mat, open_up, quarter, fine);
-        if select(sub.y, quarter.y, fine) < top_row {
-            return vec4<f32>(water_bg(at, quarter, fine), water_opacity());
-        }
-        var k: f32;
-        if fine {
-            let ry = p.y / 3;
-            let shift = (ry & 1) + ((ry / 2) & 1);
-            let sx = p.x + shift;
-            let rx = sx / 3;
-            let lx = sx - rx * 3;
-            let ly = p.y - ry * 3;
-            let ph = hash(vec2<i32>(rx, ry));
-            let cell_n = (f32((v >> 3u) & 3u) - 1.5) * 0.02;
-            k = 0.90 + f32(ph & 7u) * 0.028 + cell_n;
-            if lx == 2 && ly == 2 {
-                k = k * 0.74;
-            } else if lx == 0 && ly == 0 {
-                k = k * 1.15;
-            } else if (lx == 1 && ly == 0) || (lx == 0 && ly == 1) {
-                k = k * 1.06;
-            } else if lx == 2 || ly == 2 {
-                k = k * 0.85;
-            }
-            if open_up && quarter.y == top_row {
-                k = k * 1.15;
-            }
-        } else {
-            let ry = p.y / 2;
-            let sx = p.x + (ry & 1);
-            let rx = sx / 2;
-            let lx = sx - rx * 2;
-            let ly = p.y - ry * 2;
-            let ph = hash(vec2<i32>(rx, ry));
-            let cell_n = (f32((v >> 3u) & 3u) - 1.5) * 0.02;
-            k = 0.91 + f32(ph & 7u) * 0.026 + cell_n;
-            let tl = lx == 0 && ly == 0;
-            let br = lx == 1 && ly == 1;
-            k = k * select(select(0.99, 0.82, br), 1.11, tl);
-            if open_up && sub.y == top_row {
-                k = k * 1.11;
-            }
-        }
-        if !open_up {
-            k = k * 0.95;
-        }
-        let rgb = clamp(base * k, vec3<f32>(0.0), vec3<f32>(1.0));
-        return vec4<f32>(rgb, 1.0);
+    // Rock and driftwood share the sub-cell outline. Keep one test and
+    // water fallback for both, since SwiftShader inlines them at each call.
+    let own = outline_of(t);
+    if (style == STYLE_ROCK || style == STYLE_DRIFTWOOD) && own != 0xffffu
+        && !rigid_drawn(at, mat, own, quarter, fine) {
+        return vec4<f32>(water_bg(at, quarter, fine), water_opacity());
     }
-
     if style == STYLE_ROCK {
-        // Sub-cell outline: round brushes draw round stones.
-        let own = outline_of(t);
-        if own != 0xffffu && !rigid_drawn(at, mat, own, quarter, fine) {
-            return vec4<f32>(water_bg(at, quarter, fine), water_opacity());
-        }
         // World-space faceted stone strata and fine mineral grain.
         let facet = hash(vec2<i32>((p.x + p.y / 2) / 3, (p.y - p.x / 4) / 3));
         let grain = hash(p);
@@ -2428,10 +2420,6 @@ fn ground(at: vec2<i32>, t: vec4<f32>, quarter: vec2<i32>) -> vec4<f32> {
     }
 
     if style == STYLE_DRIFTWOOD {
-        let own = outline_of(t);
-        if own != 0xffffu && !rigid_drawn(at, mat, own, quarter, fine) {
-            return vec4<f32>(water_bg(at, quarter, fine), water_opacity());
-        }
         // Driftwood encodes per-cell waterlogging in variant >> 1 (and glue in bit 0).
         let wood_base = textureLoad(palette, vec2<i32>(mat, i32(v)), 0).rgb;
         // Flowing horizontal wood grain fibres with gentle organic wave.
@@ -2593,12 +2581,26 @@ fn building_fade(band: f32) -> f32 {
     return select(1.0, view.building.y, building_front(band));
 }
 
-// The same for the rigid cell with texel `t` at `at` (1 for any other cell).
-fn rigid_fade(at: vec2<i32>, t: vec4<f32>) -> f32 {
-    if view.building.x < 0.5 || (material_flags(t) & 128) == 0 {
+fn is_substrate(style: i32) -> bool {
+    return style >= STYLE_SAND && style <= STYLE_AQUASOIL;
+}
+
+// The opacity advanced building leaves a rigid or substrate cell.
+fn terrain_fade(at: vec2<i32>, source: vec2<i32>, t: vec4<f32>, quarter: vec2<i32>) -> f32 {
+    if view.building.x < 0.5 {
         return 1.0;
     }
-    return building_fade(band_at(at) - RIGID_BAND_TAG);
+    let flags = material_flags(t);
+    let rigid = (flags & 128) != 0;
+    if !rigid && !is_substrate(flags & 127) {
+        return 1.0;
+    }
+    let fade = building_fade(band_at(source) - select(SUBSTRATE_BAND_TAG, RIGID_BAND_TAG, rigid));
+    if fade < 1.0 && !rigid && view.scale >= 2.0
+        && !substrate_drawn(at, i32(round(t.r * 255.0)), quarter) {
+        return 1.0;
+    }
+    return fade;
 }
 
 // What shows in an empty cell at `at`: water below the surface, air above.
@@ -2607,7 +2609,7 @@ fn open_texel(at: vec2<i32>) -> vec4<f32> {
     return vec4<f32>(mat / 255.0, 0.0, 0.0, 0.0);
 }
 
-// The cheap background of an empty cell: what a faded rigid body shows over
+// The cheap background of an empty cell: what faded terrain shows over
 // (water at any height where `air_above` is false).
 fn open_bg(at: vec2<i32>, quarter: vec2<i32>, air_above: bool) -> vec4<f32> {
     if air_above && f32(at.y) < view.surface_row {
@@ -4533,65 +4535,34 @@ fn hidden_by_stem(src: GridSource, depth: f32) -> bool {
     return occludes(band, depth) && stem_hides(src.at, src.texel, src.part, src.quarter);
 }
 
-// A sprite in front of the body's first occupied band is visible. Test the
-// same outline as ground(), including a partial cell's exposed corners, and
-// an ornament's fine art.
-fn hidden_by_rigid(pos: vec2<f32>, depth: f32) -> bool {
-    if !hidden_by_rigid_cell(pos, depth) {
-        return false;
-    }
-    if !fine_scale() {
-        return true;
-    }
-    let grid_pos = (pos - view.offset) / view.scale;
-    let cell = floor(grid_pos);
-    let at = vec2<i32>(cell);
-    let t = textureLoad(cells, at, 0);
-    if (material_flags(t) & 127) != STYLE_ORNAMENT {
-        return true;
-    }
-    return ornament_face(at, t, quarter_of(grid_pos, cell)).a != 0.0;
-}
-
-// `hidden_by_rigid` with an ornament's cells whole.
-fn hidden_by_rigid_cell(pos: vec2<f32>, depth: f32) -> bool {
-    let grid_pos = (pos - view.offset) / view.scale;
-    let at = vec2<i32>(floor(grid_pos));
-    return inside(at) && rigid_cell_hides(grid_pos, at, textureLoad(cells, at, 0), depth);
-}
-
-// `hidden_by_rigid_cell` for the cell `at` (inside the grid) with texel `t`.
-fn rigid_cell_hides(grid_pos: vec2<f32>, at: vec2<i32>, t: vec4<f32>, depth: f32) -> bool {
+// A sprite in front of the terrain's first band is visible. Rigid outlines
+// expose corners, and substrate shows water in its trimmed top rows.
+fn terrain_cell_hides(grid_pos: vec2<f32>, at: vec2<i32>, t: vec4<f32>, depth: f32, burrowing: bool) -> bool {
     let flags = material_flags(t);
-    if (flags & 128) == 0 {
+    let rigid = (flags & 128) != 0;
+    let style = flags & 127;
+    if !rigid && !is_substrate(style) {
         return false;
     }
-    let band = band_at(at) - RIGID_BAND_TAG;
+    let band = band_at(at) - select(SUBSTRATE_BAND_TAG, RIGID_BAND_TAG, rigid);
     if depth < band - 0.5 || building_front(band) {
         return false;
     }
-    let style = flags & 127;
-    let own = outline_of(t);
-    if view.scale < 2.0 || own == 0xffffu || (!is_stone(style) && style != STYLE_DRIFTWOOD) {
-        return true;
-    }
     let mat = i32(round(t.r * 255.0));
-    return rigid_drawn(at, mat, own, quarter_of(grid_pos, floor(grid_pos)), fine_scale());
+    let quarter = quarter_of(grid_pos, vec2<f32>(at));
+    if !rigid {
+        // Band-zero beds keep their existing burrower clipping.
+        if band < 0.5 && !burrowing {
+            return false;
+        }
+        return (view.scale < 2.0 && band > 0.5) || substrate_drawn(at, mat, quarter);
+    }
+    let own = outline_of(t);
+    return view.scale < 2.0 || own == 0xffffu || (!is_stone(style) && style != STYLE_DRIFTWOOD)
+        || rigid_drawn(at, mat, own, quarter, fine_scale());
 }
 
-// Whether loose substrate (sand, gravel, aquasoil) covers the pixel at
-// `pos`: a burrower in the bed shows only where the ground drawn there is
-// open, so the cell's trimmed top (`loose_top`) shows it too.
-fn hidden_by_substrate(grid_pos: vec2<f32>, at: vec2<i32>, within: bool, t: vec4<f32>) -> bool {
-    if !within {
-        return false;
-    }
-    let style = style_of(t);
-    if style != STYLE_SAND && style != STYLE_GRAVEL && style != STYLE_AQUASOIL {
-        return false;
-    }
-    let mat = i32(round(t.r * 255.0));
-    let quarter = vec2<i32>(floor(fract(grid_pos) * 4.0));
+fn substrate_drawn(at: vec2<i32>, mat: i32, quarter: vec2<i32>) -> bool {
     let fine = fine_scale();
     let open_up = is_open_fluid(at - vec2<i32>(0, 1), mat);
     let trim = loose_top_at(at, mat, open_up, quarter, fine);
@@ -4642,11 +4613,15 @@ fn glow_weight(frame: vec4<f32>, p: vec2<f32>, t: vec4<f32>) -> f32 {
     if a == ALPHA_EYE {
         return 0.45;
     }
-    let edge = frame_texel(frame, p + vec2<f32>(1.0, 0.0)).a < 0.5
-        || frame_texel(frame, p - vec2<f32>(1.0, 0.0)).a < 0.5
-        || frame_texel(frame, p + vec2<f32>(0.0, 1.0)).a < 0.5
-        || frame_texel(frame, p - vec2<f32>(0.0, 1.0)).a < 0.5;
-    return select(0.07, 0.4, edge);
+    // Rotate through the four neighbours with one atlas lookup site.
+    var dir = vec2<f32>(1.0, 0.0);
+    for (var i = 0; i < 4; i += 1) {
+        if frame_texel(frame, p + dir).a < 0.5 {
+            return 0.4;
+        }
+        dir = vec2<f32>(-dir.y, dir.x);
+    }
+    return 0.07;
 }
 
 @fragment
@@ -4798,7 +4773,9 @@ fn sprite_colour(v: SpriteOut, p: vec2<f32>, grid_pos: vec2<f32>, at: vec2<i32>,
     if within {
         t = textureLoad(cells, at, 0);
     }
-    return sprite_texel_colour(v, p, grid_pos, at, within, t, hidden || (v.look.x < 2.5 && hidden_by_rigid(v.pos.xy, v.depth)));
+    let opening = within && fine_scale() && style_of(t) == STYLE_ORNAMENT
+        && abs(ornament_face(at, t, quarter_of(grid_pos, vec2<f32>(at))).a) < 0.5;
+    return sprite_texel_colour(v, p, grid_pos, at, within, t, hidden, opening);
 }
 
 // `sprite_colour` without the fine ornament art, for the split grid's sprite
@@ -4825,7 +4802,7 @@ fn sprite_colour_without_art(
     if within {
         t = textureLoad(cells, at, 0);
     }
-    return sprite_texel_colour(v, p, grid_pos, at, within, t, hidden || (v.look.x < 2.5 && within && rigid_cell_hides(grid_pos, at, t, v.depth)));
+    return sprite_texel_colour(v, p, grid_pos, at, within, t, hidden, false);
 }
 
 // One cell of a placement ghost: see-through over everything and red where
@@ -4860,7 +4837,8 @@ fn sprite_texel_colour(
     at: vec2<i32>,
     within: bool,
     cell_texel: vec4<f32>,
-    covered: bool,
+    plant_covered: bool,
+    ornament_opening: bool,
 ) -> vec4<f32> {
     let texel = vec2<i32>(v.frame.xy + p);
     let t = frame_texel(v.frame, p);
@@ -4872,6 +4850,9 @@ fn sprite_texel_colour(
     if fade <= 0.0 {
         discard;
     }
+    let burrowing = t.a >= 0.5 && v.look.x < 1.5 && v.look.y > 0.5;
+    let covered = plant_covered || (within && !ornament_opening && v.look.x < 2.5
+        && terrain_cell_hides(grid_pos, at, cell_texel, v.depth, burrowing));
     if t.a < 0.5 {
         // Only a glowing creature at night draws past its texels: the halo.
         if k <= 0.0 || covered {
@@ -4889,7 +4870,7 @@ fn sprite_texel_colour(
         let tint = select(vec3<f32>(1.0), vec3<f32>(1.0, 0.35, 0.3), v.look.y > 0.5);
         return vec4<f32>(min(t.rgb * 1.4 + 0.08, vec3<f32>(1.0)) * tint, 0.55);
     }
-    if covered || (v.look.x < 1.5 && v.look.y > 0.5 && hidden_by_substrate(grid_pos, at, within, cell_texel)) {
+    if covered {
         discard;
     }
     var rgb = t.rgb;

@@ -13,6 +13,7 @@
 // and algae scenes match the native references like the render tests
 // (at most 0.5% of pixels over CIEDE2000 ΔE 2), and that the one-pass
 // shaders (?grid=single) fail with the error on screen, not a black tank.
+// A banded sand pour also checks the lazy advanced-building pipeline.
 // Screenshots go to target/shots/chrome68-*.png.
 //
 // CI uses the Linux snapshot r561732 (68.0.3440.0); on macOS, r561733's
@@ -232,6 +233,55 @@ try {
     if (sceneError) throw new Error(`the page shows an error in ${scene}: ${sceneError}`);
     if (share > 0.005) throw new Error(`the ${scene} scene doesn't match the native reference`);
   }
+
+  // Exercise a real banded pour and the lazily created building pass.
+  const clip = { width: 320, height: 192 };
+  const empty = "ticks = 0\n[world]\nwidth = 80\nheight = 48\nwater_level = 1.0";
+  await cdp.eval(`window.desktank.loadScene(${JSON.stringify(empty)}, 7, ${clip.width}, ${clip.height})`);
+  const drawBed = (band: number, hide: boolean, pour = false) => cdp.eval<number>(`
+    (function () {
+      var tank = window.desktank.tank;
+      tank.setBuilding(true, ${band}, ${hide});
+      var changed = 0;
+      if (${pour}) {
+        tank.select(tank.palette().indexOf('material sand'));
+        tank.setRadius(6);
+        var p = tank.pixelAt(40, 24);
+        changed = tank.pointerDown(0, p[0], p[1]);
+        tank.pointerUp(0);
+        tank.pointerLeave();
+      }
+      return new Promise(function (resolve) {
+        var drawn = tank.framesDrawn();
+        function draw(now) {
+          if (tank.framesDrawn() === drawn) tank.frame(now);
+          if (tank.framesDrawn() !== drawn) resolve(changed);
+          else requestAnimationFrame(draw);
+        }
+        requestAnimationFrame(draw);
+      });
+    })()
+  `);
+  const sampleBed = async (name: string) => {
+    const { rgba } = decodePng(await cdp.screenshot(name, clip));
+    const i = ((24 * 4 + 2) * clip.width + 40 * 4 + 2) * 4;
+    return rgba.slice(i, i + 3);
+  };
+  const water = await sampleBed("substrate-water");
+  if (await drawBed(5, false, true) <= 0) throw new Error("the substrate test could not pour sand");
+  const bed = await sampleBed("substrate-band-5");
+  await drawBed(6, false);
+  const ghost = await sampleBed("substrate-ghost");
+  await drawBed(6, true);
+  const hidden = await sampleBed("substrate-hidden");
+  const buildingError = await cdp.eval<string>(statusText);
+  if (buildingError) throw new Error(`the banded substrate test shows an error: ${buildingError}`);
+  if (!bed.some((c, i) => Math.abs(c - hidden[i]) > 12) ||
+      !ghost.some((c, i) => Math.abs(c - bed[i]) > 4 && Math.abs(c - hidden[i]) > 4) ||
+      hidden.some((c, i) => Math.abs(c - water[i]) > 12)) {
+    throw new Error(`banded substrate pixels differ from the expected visibility: water ${water}, bed ${bed}, ghost ${ghost}, hidden ${hidden}`);
+  }
+  console.log("Banded substrate draws, ghosts and hides on SwiftShader.");
 
   // 3. The one-pass shaders fail here, and say so on screen.
   await openPage(cdp, "?grid=single");
