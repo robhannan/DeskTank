@@ -939,7 +939,10 @@ fn plant_pass_colour(pos: vec2<f32>, src: GridSource, pt: vec4<f32>, band: f32) 
 
 // Palette alpha holds the ground style in the low seven bits and rigidity in bit 7.
 fn material_flags(t: vec4<f32>) -> i32 {
-    let mat = i32(round(t.r * 255.0));
+    return material_flags_at(i32(round(t.r * 255.0)));
+}
+
+fn material_flags_at(mat: i32) -> i32 {
     return i32(round(textureLoad(palette, vec2<i32>(mat, 0), 0).a * 255.0));
 }
 
@@ -4571,8 +4574,9 @@ fn terrain_cell_hides(grid_pos: vec2<f32>, at: vec2<i32>, physical: vec4<f32>, d
     let packed = textureLoad(bands, at, 0);
     // Rigid cells keep their physical occlusion, even where bed art covers them.
     let covered = packed.r * 255.0 < RIGID_BAND_TAG - 0.5 && packed.a > 0.0;
-    let t = select(physical, visual_ground_texel(physical, packed), covered);
-    let flags = material_flags(t);
+    // Sprite occlusion uses the rear grain's material and depth only.
+    let mat = i32(round(select(physical.r, packed.g, covered) * 255.0));
+    let flags = material_flags_at(mat);
     let rigid = (flags & 128) != 0;
     let style = flags & 127;
     if !rigid && !is_substrate(style) {
@@ -4582,7 +4586,6 @@ fn terrain_cell_hides(grid_pos: vec2<f32>, at: vec2<i32>, physical: vec4<f32>, d
     if depth < band - 0.5 || building_front(band) {
         return false;
     }
-    let mat = i32(round(t.r * 255.0));
     let quarter = quarter_of(grid_pos, vec2<f32>(at));
     if !rigid {
         // Band-zero beds keep their existing burrower clipping.
@@ -4591,7 +4594,7 @@ fn terrain_cell_hides(grid_pos: vec2<f32>, at: vec2<i32>, physical: vec4<f32>, d
         }
         return (view.scale < 2.0 && band > 0.5) || substrate_drawn(at, mat, quarter);
     }
-    let own = outline_of(t);
+    let own = outline_of(physical);
     return view.scale < 2.0 || own == 0xffffu || (!is_stone(style) && style != STYLE_DRIFTWOOD)
         || rigid_drawn(at, mat, own, quarter, fine_scale());
 }
@@ -4770,7 +4773,8 @@ fn fs_sprite_stems(v: SpriteOut) -> @location(0) vec4<f32> {
     if sprite_skipped(v, within) || v.look.x > 2.5 {
         discard;
     }
-    let src = plant_source(v.pos.xy);
+    // sprite_skipped already checked the HUD, as in the other sprite passes.
+    let src = grid_plant_source(grid_pos);
     if epiphyte_rhizome_pixel(src) {
         discard;
     }
