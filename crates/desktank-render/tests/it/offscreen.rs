@@ -3438,6 +3438,52 @@ fn substrate_bands_cue_depth_and_follow_building_visibility() {
     }
 }
 
+fn half_buried_tank(bed: Option<u8>, rock: Option<u8>) -> Tank {
+    use desktank_sim::Rect;
+    let mut world = World::new(
+        WorldConfig {
+            width: 80,
+            height: 48,
+            seed: 7,
+            water_level: 1.0,
+        },
+        MaterialTable::builtin().unwrap(),
+    )
+    .unwrap();
+    for (band, material, rect) in [
+        (
+            bed,
+            "sand",
+            Rect {
+                x0: 0,
+                y0: 25,
+                x1: 80,
+                y1: 48,
+            },
+        ),
+        (
+            rock,
+            "rock",
+            Rect {
+                x0: 34,
+                y0: 19,
+                x1: 46,
+                y1: 34,
+            },
+        ),
+    ] {
+        if let Some(band) = band {
+            world.set_build_band(Some(band));
+            let id = world.materials().id(material).unwrap();
+            world.fill_rect(rect, id, Brush::Replace).unwrap();
+        }
+    }
+    if let Some(band) = rock {
+        assert_eq!(world.rigid_bands(31 * 80 + 40).unwrap().0, band);
+    }
+    Tank::new(world, TankConfig::default())
+}
+
 #[test]
 fn half_buried_rock_shows_the_nearer_bed_on_both_grid_paths() {
     use desktank_render::FrontBands::{Ghost, Hide};
@@ -3445,50 +3491,6 @@ fn half_buried_rock_shows_the_nearer_bed_on_both_grid_paths() {
 
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let size = (320, 192);
-    let make = |bed: Option<u8>, rock: Option<u8>| {
-        let mut world = World::new(
-            WorldConfig {
-                width: 80,
-                height: 48,
-                seed: 7,
-                water_level: 1.0,
-            },
-            MaterialTable::builtin().unwrap(),
-        )
-        .unwrap();
-        for (band, material, rect) in [
-            (
-                bed,
-                "sand",
-                Rect {
-                    x0: 0,
-                    y0: 25,
-                    x1: 80,
-                    y1: 48,
-                },
-            ),
-            (
-                rock,
-                "rock",
-                Rect {
-                    x0: 34,
-                    y0: 19,
-                    x1: 46,
-                    y1: 34,
-                },
-            ),
-        ] {
-            if let Some(band) = band {
-                world.set_build_band(Some(band));
-                let id = world.materials().id(material).unwrap();
-                world.fill_rect(rect, id, Brush::Replace).unwrap();
-            }
-        }
-        if let Some(band) = rock {
-            assert_eq!(world.rigid_bands(31 * 80 + 40).unwrap().0, band);
-        }
-        Tank::new(world, TankConfig::default())
-    };
     let patch = |image: &[u8], y: usize| {
         (y * 4..(y + 1) * 4)
             .flat_map(|row| {
@@ -3505,15 +3507,15 @@ fn half_buried_rock_shows_the_nearer_bed_on_both_grid_paths() {
         }) else {
             return;
         };
-        let mut buried = make(Some(0), Some(3));
+        let mut buried = half_buried_tank(Some(0), Some(3));
         let covered = draw(gpu, &mut buried);
-        let near_rock = draw(gpu, &mut make(Some(3), Some(0)));
-        let level_rock = draw(gpu, &mut make(Some(3), Some(3)));
-        let bare_rock = draw(gpu, &mut make(None, Some(3)));
-        let sand = draw(gpu, &mut make(Some(0), None));
-        let far_sand = draw(gpu, &mut make(Some(2), Some(3)));
-        let deep_bed = draw(gpu, &mut make(Some(2), None));
-        let water = draw(gpu, &mut make(None, None));
+        let near_rock = draw(gpu, &mut half_buried_tank(Some(3), Some(0)));
+        let level_rock = draw(gpu, &mut half_buried_tank(Some(3), Some(3)));
+        let bare_rock = draw(gpu, &mut half_buried_tank(None, Some(3)));
+        let sand = draw(gpu, &mut half_buried_tank(Some(0), None));
+        let far_sand = draw(gpu, &mut half_buried_tank(Some(2), Some(3)));
+        let deep_bed = draw(gpu, &mut half_buried_tank(Some(2), None));
+        let water = draw(gpu, &mut half_buried_tank(None, None));
         for rock in [&near_rock, &level_rock, &bare_rock] {
             assert_eq!(patch(rock, 21), patch(&covered, 21), "split={split_grid}");
             assert!(
