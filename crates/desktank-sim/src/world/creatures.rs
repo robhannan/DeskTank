@@ -2102,11 +2102,21 @@ impl World {
     }
 
     /// The world moved something solid into `c`: it shifts to a free band
-    /// where it is, or hops out. Returns whether it was stuck (which takes
-    /// its tick).
+    /// where it is, or hops out. A crawler on a pane keeps to the pane's
+    /// band (see [`panes`]): it hops out within it, or lets go of the glass.
+    /// Returns whether it was stuck (which takes its tick).
     fn unstick(&self, k: &Kind, c: &mut Creature) -> bool {
         if self.fits(k, c.turn, c.x, c.y, c.band()) {
             return false;
+        }
+        if c.pane != Pane::Off {
+            if let Some((x, y)) = self.nearest_fit(k, c.turn, c.x, c.y, c.band(), UNSTUCK_RADIUS) {
+                (c.x, c.y, c.vx, c.vy) = (x, y, 0, 0);
+                c.retarget = 0;
+            } else {
+                self.step_off(k, c);
+            }
+            return true;
         }
         if let Some(b) = self.free_band(k, c.turn, c.x, c.y, c.band()) {
             (c.z, c.tz) = (z_of(b), z_of(b));
