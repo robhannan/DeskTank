@@ -1900,7 +1900,7 @@ impl World {
                 && c.fear == 0
                 && !matches!(
                     c.needs.action,
-                    needs::Action::Cover | needs::Action::Surface
+                    needs::Action::Cover | needs::Action::Surface | needs::Action::ReturnHome
                 )
         }) {
             self.swim_step(&k, c, swim);
@@ -2108,12 +2108,16 @@ impl World {
         let mut moved = self.try_move_with_slide(k, c, foraging);
         if moved == Move::Blocked
             && bottom_walking
-            && matches!(c.needs.action, needs::Action::Forage | needs::Action::Cover)
+            && matches!(
+                c.needs.action,
+                needs::Action::Forage | needs::Action::Cover | needs::Action::ReturnHome
+            )
             && c.vx == 0
             && (tx - c.x).abs() >= ONE
         {
-            // Settled on the bed, possibly reversing towards food or cover. The
-            // downward bias alone hitting ground is not a blocked route.
+            // Settled on the bed, possibly reversing towards food, cover or
+            // home. The downward bias alone hitting ground is not a blocked
+            // route.
             c.vy = 0;
             moved = Move::Moved;
         }

@@ -648,6 +648,10 @@ pub struct NeedWeights {
     /// facultative gulper, `gulps_air`). Zero leaves the need out.
     #[serde(default)]
     pub air: u8,
+    /// Influence of time spent away from a claimed home (a species with a
+    /// `home_carpet`). Zero leaves the need out.
+    #[serde(default)]
+    pub home: u8,
 }
 
 impl NeedWeights {
@@ -660,6 +664,7 @@ impl NeedWeights {
             crate::Need::Shelter => self.shelter > 0,
             crate::Need::Territory => self.territory > 0,
             crate::Need::Air => self.air > 0,
+            crate::Need::Home => self.home > 0,
             crate::Need::Light | crate::Need::Co2 | crate::Need::Nutrients => false,
         }
     }
@@ -1077,8 +1082,17 @@ fn validate(
         ));
     }
     if let Some(w) = d.needs {
-        if w.hunger == 0 && w.social == 0 && w.shelter == 0 && w.territory == 0 && w.air == 0 {
+        if w.hunger == 0
+            && w.social == 0
+            && w.shelter == 0
+            && w.territory == 0
+            && w.air == 0
+            && w.home == 0
+        {
             return Err(invalid("needs must weight at least one need"));
+        }
+        if w.home > 0 && d.home_carpet.is_none() {
+            return Err(invalid("home needs home_carpet"));
         }
         if w.air > 0 && !(d.breathes_air || d.gulps_air) {
             return Err(invalid("air needs breathes_air or gulps_air"));

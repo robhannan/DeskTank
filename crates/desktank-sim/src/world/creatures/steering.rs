@@ -578,6 +578,7 @@ impl World {
     ) -> (i32, i32, i32) {
         self.observe_shelter(k, c);
         self.observe_air(k, c);
+        self.observe_home(k, c);
         let intruder = self.observe_territory(k, c);
         if let Some(target) = super::pursuit::flee_target(k, c) {
             c.needs.interrupt();
@@ -720,6 +721,7 @@ impl World {
             },
             super::needs::Action::Cover => Some(self.cover_target(k, c)),
             super::needs::Action::Surface => self.gap_target(k, c),
+            super::needs::Action::ReturnHome => super::needs::home_target(k, c),
             super::needs::Action::Patrol => {
                 if let Some(target) = self.chase_target(k, c) {
                     self.steer_to_quarry_band(k, c);
