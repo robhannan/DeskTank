@@ -1556,17 +1556,9 @@ mod tests {
         for (bar, reading) in card.needs.iter().zip(&readings) {
             assert_eq!(*bar, NeedBar::of(*reading));
         }
-        // Hunger starts comfortable and Shelter starts full. A new
-        // gourami's first breath falls due within a second, so Air starts
-        // half-way.
-        let [hunger, shelter, air] = bars_of(&card)[..] else {
-            panic!("three bars");
-        };
-        assert_eq!((hunger, shelter), (38, needs::LEVELS));
-        assert!(
-            (needs::LEVELS / 2 - 1..=needs::LEVELS / 2 + 1).contains(&air),
-            "{air}"
-        );
+        // Hunger starts comfortable and Shelter and Air start full: a new
+        // gourami's first breath is a whole time between breaths away.
+        assert_eq!(bars_of(&card), [38, needs::LEVELS, needs::LEVELS]);
 
         // With no cover in the tank the shelter bar only falls, and shows
         // the decline.

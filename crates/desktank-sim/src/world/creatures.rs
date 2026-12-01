@@ -1105,6 +1105,9 @@ impl World {
             pane: Pane::Off,
             needs: needs::State::at_spawn(base.needs),
         };
+        if base.breathes_air {
+            probe.next_breath = self.first_breath(&probe);
+        }
         let k = self.grown_kind(&probe).unwrap_or(base);
         let (fx, fy) = (centre_of(x), centre_of(y));
         let band = default_band(self.seed, probe.id.0, k.bands);
@@ -3610,6 +3613,10 @@ mod tests {
             }
             let gourami = world.species().id("honey_gourami").unwrap();
             let id = world.add_creature(gourami, 60, 24).unwrap();
+            // Its first breath falls due within a second, so the run starts
+            // with a trip to the surface and a retreat from it to cover.
+            let due = world.tick + u64::from(id.0 % 20);
+            world.creature_mut(id).unwrap().next_breath = due;
             let mut covered = 0;
             for tick in 0..3 * 60 * TICKS_PER_SECOND {
                 world.tick();

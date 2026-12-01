@@ -649,7 +649,8 @@ impl World {
             self.tired_of_open_water(k, c)
                 && (self.tick + u64::from(c.id.0)).is_multiple_of(SHELTER_SAMPLE)
         };
-        let surface = self.surface_available(k, c);
+        let air = self.surface_option(k, c, weights.air);
+        let surface = air.is_some();
         let feasible = match c.needs.action {
             // An idle fish that has had enough of open water looks for cover
             // on its shelter-sample cadence rather than carrying on.
@@ -700,7 +701,6 @@ impl World {
         let cover = self.cover_option(k, c);
         let territory =
             self.territory_score(c, weights.territory, drive.as_ref(), patrol, food.is_some());
-        let air = surface.then(|| self.air_score(k, c, weights.air));
         let action = pick_action(
             [
                 (Action::Forage, forage),
@@ -735,6 +735,21 @@ impl World {
     fn browses_claim(c: &Creature) -> bool {
         let resting = c.quarry.is_none() && c.pursuit > 0;
         c.home.is_some() && c.needs.territory_pressure >= PATROL_PRESSURE && !resting
+    }
+
+    /// What a trip to the surface is worth to a fish that can make one now
+    /// (see [`World::surface_available`]), if it is a choice. A new trip is
+    /// a choice only once it is worth more than wandering by more than the
+    /// jitter (a gulper just past its tolerance wants a gulp by a point or
+    /// two, which a re-decision every second would flip with wandering),
+    /// and once chosen it stays a choice until the breath is taken.
+    fn surface_option(&self, k: &Kind, c: &Creature, weight: u8) -> Option<u64> {
+        self.surface_available(k, c)
+            .then(|| self.air_score(k, c, weight))
+            .filter(|&score| {
+                c.needs.action == Action::Surface
+                    || score >= WANDER_SCORE + u64::from(CHOICE_JITTER)
+            })
     }
 
     /// What a breath is worth to a fish that wants one: its deficit in Air,
@@ -1565,13 +1580,9 @@ mod tests {
         assert_eq!(readings(&world, ids[3]), [74, 0]);
         let betta = world.species().id("betta").unwrap();
         let betta = world.add_creature(betta, 40, 170).unwrap();
-        // A new betta's first breath falls due within a second, so its Air
-        // bar starts half-way, just above the point it is wanted.
-        let [hunger, territory, air] = readings(&world, betta)[..] else {
-            panic!("a betta has Hunger, Territory and Air");
-        };
-        assert_eq!((hunger, territory), (75, 100));
-        assert!((50..=53).contains(&air), "{air}");
+        // A new betta's first breath is a whole time between breaths away,
+        // so its Air bar starts full.
+        assert_eq!(readings(&world, betta), [75, 100, 100]);
     }
 
     #[test]
@@ -1899,26 +1910,16 @@ mod tests {
             let species = world.species().id(name).unwrap();
             world.add_creature(species, x, 160).unwrap();
         }
-        // The breathers' Air bars read their breath timers (a new fish's
-        // first breath is due within a second), so they start half-way and
-        // are checked on their own.
-        let expected = [
-            (vec![75, 75], false),
-            (vec![75, 100], true),
-            (vec![75, 100], true),
-        ];
-        for (c, (values, breathes)) in world.creatures().iter().zip(expected) {
-            let mut seen = readings(&world, c.id());
-            if breathes {
-                let air = seen.pop().unwrap();
-                assert!((50..=53).contains(&air), "{air}");
-            }
-            assert_eq!(seen, values);
+        // The breathers' Air bars read their breath timers: a new fish's
+        // first breath is a whole time between breaths away, so they start
+        // full like the rest.
+        let expected = [vec![75, 75], vec![75, 100, 100], vec![75, 100, 100]];
+        for (c, values) in world.creatures().iter().zip(expected) {
+            assert_eq!(readings(&world, c.id()), values);
             assert!(
                 world
                     .creature_needs(c)
                     .iter()
-                    .filter(|r| r.need != Need::Air)
                     .all(|r| r.level() == Comfortable)
             );
             assert!(c.hungry());

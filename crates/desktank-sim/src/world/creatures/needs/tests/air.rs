@@ -662,3 +662,69 @@ fn only_a_gulper_can_save_an_air_observation() {
     assert!(load(&surfacing, tetra).is_err());
     assert!(load(&|s: &mut NeedState| (s.action, s.remaining) = (7, 5), betta).is_err());
 }
+
+/// Gulps and aborted trips (Surface dropped without a gulp) of a half-fed
+/// axolotl in an open 160×200 tank over `minutes`, on `seed`.
+fn axolotl_trips(seed: u64, minutes: u64) -> (u32, u32) {
+    let mut world = World::new(
+        WorldConfig {
+            width: 160,
+            height: 200,
+            seed,
+            water_level: 0.95,
+        },
+        MaterialTable::builtin().unwrap(),
+    )
+    .unwrap();
+    let sand = world.materials().id("sand").unwrap();
+    let bed = Rect {
+        x0: 0,
+        y0: 194,
+        x1: 160,
+        y1: 200,
+    };
+    world.fill_rect(bed, sand, Brush::Replace).unwrap();
+    let axolotl = world.species().id("axolotl").unwrap();
+    let id = world.add_creature(axolotl, 80, 180).unwrap();
+    let (mut gulps, mut aborts) = (0, 0);
+    let (mut prev_air, mut prev_action, mut gulped) = (0, Action::Idle, false);
+    for tick in 0..minutes * 60 * 20 {
+        if tick % 20 == 0 {
+            keep_half_fed(&mut world, &[id]);
+        }
+        world.tick();
+        let c = world.creature(id).unwrap();
+        if prev_air > 20 && c.needs.air == 0 {
+            gulps += 1;
+            gulped = true;
+        }
+        if prev_action == Action::Surface && c.needs.action != Action::Surface {
+            aborts += u32::from(!gulped);
+            gulped = false;
+        }
+        (prev_air, prev_action) = (c.needs.air, c.needs.action);
+    }
+    (gulps, aborts)
+}
+
+#[test]
+fn an_axolotl_that_sets_out_for_a_gulp_does_not_turn_back() {
+    // A tall tank, so the rise takes the best part of half a minute and
+    // outlasts the end of its search window. Just past its tolerance a
+    // gulper wants a gulp by a point or two, which must not flip it
+    // between rising and wandering, and a rise doesn't end with the window.
+    // Over half an hour it gulps every three or four minutes and drops a
+    // trip without a gulp (but for a meal) hardly ever: before, on these
+    // seeds, up to thirty-odd times.
+    for seed in 1..=6 {
+        let (gulps, aborts) = axolotl_trips(seed, 30);
+        assert!(
+            (7..=12).contains(&gulps),
+            "seed {seed}: {gulps} gulps in 30 minutes"
+        );
+        assert!(
+            aborts * 4 <= gulps,
+            "seed {seed}: {aborts} trips dropped for {gulps} gulps"
+        );
+    }
+}

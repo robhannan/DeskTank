@@ -37,12 +37,14 @@
 //!   needs state, rises by a point every [`GULP_DRAIN`] (a few minutes from
 //!   fresh to stale) and a gulp at the surface clears it. A stale
 //!   observation only makes the trip more urgent: it never harms the
-//!   gulper, which can't suffocate.
+//!   gulper, which can't suffocate. A trip is a new choice only once it
+//!   scores more than wandering does with its jitter (see `needs`), and
+//!   one it has set out on carries on to the gulp past its search window.
 //!
 //! An obligate breather adds no state: the phases and the Air bar follow
 //! from the saved `next_breath`.
 
-use super::needs::PERCENT;
+use super::needs::{Action, PERCENT};
 use super::quirks::salt;
 use super::{Creature, Kind, ONE, TICKS_PER_SECOND, World, centre_of, to_i64};
 use crate::STRESS_LIMIT;
@@ -105,12 +107,29 @@ pub(super) fn air_stress(seconds: u32) -> u32 {
 }
 
 impl World {
+    /// `c`'s own time between breaths: 80–125% of [`BETWEEN_BREATHS`].
+    pub(super) fn between_breaths(&self, c: &Creature) -> u64 {
+        self.quirks(c).scale(salt::BREATH, 80, 125, BETWEEN_BREATHS)
+    }
+
+    /// When a new air-breather's first breath falls due: a whole time
+    /// between breaths away, as after a breath, so its Air bar starts full
+    /// (new creatures start comfortable) and it surfaces in its own time.
+    pub(super) fn first_breath(&self, c: &Creature) -> u64 {
+        self.tick + self.between_breaths(c)
+    }
+
     /// Whether `c` is searching for air this tick (see [`SEEK`]). A gulper
-    /// that wants a gulp searches in the same windows, at a phase of its
-    /// own, so a surface it can't reach costs no more than a frog's.
+    /// that wants a gulp starts searching in the same windows, at a phase of
+    /// its own, so a surface it can't reach costs no more than a frog's. A
+    /// search it has started carries on past the window's end to the gulp:
+    /// the window is when it sets out, not when it must turn back, and its
+    /// phase doesn't depend on when the rise began.
     pub(super) fn seeking_air(&self, k: &Kind, c: &Creature) -> bool {
         if k.gulps_air {
-            return self.gulp_wanted(c) > 0 && (self.tick + u64::from(c.id.0)) % RETRY < SEEK;
+            return self.gulp_wanted(c) > 0
+                && (c.needs.action == Action::Surface
+                    || (self.tick + u64::from(c.id.0)) % RETRY < SEEK);
         }
         k.breathes_air
             && self
@@ -169,10 +188,7 @@ impl World {
         let to_due = c.next_breath.saturating_sub(self.tick);
         let drop = u64::from(PERCENT - DUE_SATISFACTION);
         let lost = if to_due > 0 {
-            let between = self
-                .quirks(c)
-                .scale(salt::BREATH, 80, 125, BETWEEN_BREATHS)
-                .max(1);
+            let between = self.between_breaths(c).max(1);
             between.saturating_sub(to_due) * drop / between
         } else {
             let late = self.tick - c.next_breath;
@@ -276,8 +292,7 @@ impl World {
             if k.gulps_air {
                 c.needs.air = 0;
             } else {
-                let between = self.quirks(c).scale(salt::BREATH, 80, 125, BETWEEN_BREATHS);
-                c.next_breath = self.tick + between;
+                c.next_breath = self.tick + self.between_breaths(c);
             }
         }
         at_air

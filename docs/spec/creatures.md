@@ -178,7 +178,8 @@
       else the fish wants, so a mixed tank with a gap never drowns its
       air-breathers. A species that weights no Air surfaces the moment a
       breath is due, as before. A newly placed fish's first breath falls
-      due within a second, so its bar starts near 50%.
+      due a whole time between breaths away, as after a breath, so its bar
+      starts full like its other needs.
     - **Facultative gulpers** (`gulps_air`, the axolotl) breathe through
       their gills and swim up for air now and then. The flag is separate
       from `breathes_air`, which keeps meaning "must reach air or die", and
@@ -188,10 +189,14 @@
       The bar reads 100% minus it. A gulper ignores the first 40 points
       (70–130% by individual) and then wants a gulp, scored as the stale
       part times its weight (100, so at most about 60), below hunger and
-      full exposure, so a hungry or exposed axolotl finishes first. It
-      swims up at top speed and doesn't sink back while rising, gulps where
-      the water meets the air, then sinks back to the bed and walks as
-      before. An empty bar only makes the trip more urgent: it never
+      full exposure, so a hungry or exposed axolotl finishes first. A trip
+      is only chosen once it scores more than wandering does with its
+      jitter, so a gulper just past its tolerance doesn't flip between
+      rising and wandering, and a trip it has set out on carries on to the
+      gulp past the end of its search window (the window is when it sets
+      out, not when it turns back). It swims up at top speed and doesn't
+      sink back while rising, gulps where the water meets the air, then
+      sinks back to the bed and walks as before. An empty bar only makes the trip more urgent: it never
       costs health, and the axolotl never drowns. With the surface covered
       it stays on the bed with an empty bar.
   - shoaling for shoalers: each wanders on its own and often picks a
