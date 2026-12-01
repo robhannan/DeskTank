@@ -138,6 +138,13 @@
     stay on their terraces and keep their cover. Level beds are unaffected.
     Mystery, nerite and ramshorn snails and fancy goldfish have Hunger.
     Live bloodworms and live brine shrimp have Shelter alone.
+  - Angelfish, bettas, flowerhorns and pea puffers weigh Hunger against
+    Territory (#437). Adults sample for intruders every half second.
+    An unchallenged rival adds eight points of territory pressure.
+    A clear claim removes four, or eight while the fish is patrolling.
+    Driving off a rival also removes eight points per sample. Inspect
+    shows 100% minus the pressure. At 50% satisfaction or below, a fish
+    can patrol inside its claim even when it sees no rival.
   - shoaling for shoalers: each wanders on its own and often picks a
     target near a mate of its own stage (young with young, adults with
     adults). A straggler aims near its closest such mate. Surface
@@ -439,9 +446,13 @@
   - **Territory.** A species with `temperament = "territorial"` may give
     `territory_cm` (2–50; betta 15 cm, 30 cells). An adult claims a home
     when it first senses (its column, at the nearest row of its zone) and
-    wanders within that radius of it. It drives out intruders inside its
+    wanders near it. It drives out intruders inside its
     territory and within 40 cells of it: surface and mid-water swimmers
-    too big to eat, and adults of its own species and sex. It chases at
+    too big to eat, and adults of its own species and sex. If the species
+    has a Territory need, a fresh sighting counts as at least 60 points
+    of deficit in the choice between driving off the intruder and feeding.
+    A fed fish still defends its patch. Hunting prey counts towards Hunger.
+    Once committed to a drive, it chases at
     top speed until the intruder is 6 cells past the edge or for 3 s,
     then turns for home and rests 5 s. An intruder chased within 14 cells
     flees straight away. Blocked outside its territory (driven out of
