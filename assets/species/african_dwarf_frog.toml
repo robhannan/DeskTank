@@ -25,10 +25,10 @@ air_tolerance_seconds = 120
 prey_cm = 0.8
 
 # Hunger against air. A breath that has just fallen due is worth about 75
-# (a deficit of 50), so it comes before a meal more than 55 cells off, and a
-# hungry frog beside prey or a pellet finishes first. This frog has the
-# shortest tolerance, so it weighs air the most. It goes up whatever else it
-# wants once the breath is 30 s overdue.
+# (a deficit of 50): it comes before a meal more than about 50 cells off,
+# and a hungry frog beside prey or a pellet finishes first. This frog has
+# the shortest tolerance, so it weighs air the most. It goes up whatever
+# else it wants once the breath is 30 s overdue.
 [needs]
 hunger = 140
 air = 150

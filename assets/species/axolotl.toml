@@ -22,9 +22,10 @@ gulps_air = true
 
 # A hungry axolotl heads for prey or a pellet. Between meals it seeks
 # cover it can reach by walking the bed, and swims up for a gulp of air when
-# the last is stale. Air is worth less than the others (at most 60 once the
-# observation is wholly stale), so a hungry or exposed axolotl finishes
-# first and a fed, hidden one goes up.
+# the last is stale. Air is worth less than the others (about 60 once the
+# observation is wholly stale, less before), so a hungry axolotl with food
+# within about 110 cells, or an exposed one, finishes first and a fed,
+# hidden one goes up.
 [needs]
 hunger = 180
 shelter = 110
