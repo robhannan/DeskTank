@@ -547,3 +547,34 @@ fn a_home_weight_needs_a_home_carpet() {
     // A needs table must still weight something.
     assert!(load(&crab.replace("hunger = 150", "hunger = 0")).is_err());
 }
+
+#[test]
+fn a_crab_blocked_on_its_way_home_keeps_its_depth() {
+    // The walk home is aimed at the home column, not at the wander target,
+    // so a block redrew a target (and, every other draw, a band) for
+    // nothing: each blocked tick sent the crab into the band behind and,
+    // the draw after, back to the front, which a stepped bed makes a climb
+    // and a drop again and again.
+    let (mut world, id) = homed_tank(31, 140);
+    let mut c = world.creature(id).unwrap().clone();
+    let k = world.grown_kind(&c).unwrap();
+    let front = c.tz;
+    c.needs.action = Action::ReturnHome;
+    c.needs.home = 100;
+    for n in 0..200 {
+        let mut rng = chunk_stream(world.seed, world.tick, 7 + n);
+        world.blocked_steering(&k, &mut c, &mut rng);
+        assert_eq!(c.tz, front, "block {n}: still heading for the same band");
+        world.tick += 1;
+    }
+    // Wandering, a block still draws a new target and, at times, a band.
+    c.needs.action = Action::Idle;
+    let mut bands = std::collections::BTreeSet::new();
+    for n in 0..200 {
+        let mut rng = chunk_stream(world.seed, world.tick, 7 + n);
+        world.blocked_steering(&k, &mut c, &mut rng);
+        bands.insert(c.tz);
+        world.tick += 1;
+    }
+    assert!(bands.len() > 1, "{bands:?}");
+}

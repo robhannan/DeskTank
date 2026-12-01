@@ -585,9 +585,14 @@ impl World {
             return target;
         }
         // A fish committed to cover keeps its spot: it holds there rather
-        // than wandering off on arrival.
-        let covering = c.needs.action == super::needs::Action::Cover;
-        if !covering && (c.retarget == 0 || dist(c.tx - c.x, c.ty - c.y) <= REACHED) {
+        // than wandering off on arrival. One walking home follows the home
+        // column, not a wander target, so it draws none either (which would
+        // pick it a band at random, too).
+        let holding = matches!(
+            c.needs.action,
+            super::needs::Action::Cover | super::needs::Action::ReturnHome
+        );
+        if !holding && (c.retarget == 0 || dist(c.tx - c.x, c.ty - c.y) <= REACHED) {
             self.pick_target(k, c, rng);
         } else {
             c.retarget = c.retarget.saturating_sub(1);

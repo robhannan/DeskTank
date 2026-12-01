@@ -2047,7 +2047,13 @@ impl World {
         if k.zone == Zone::Bottom && c.needs.action == needs::Action::Cover {
             c.needs.interrupt();
         }
-        self.pick_target(k, c, rng);
+        // A walk home is aimed at the home column, not at the wander target,
+        // and keeps its depth. Drawing a target (and, every other draw, a
+        // band) on each blocked tick sent a crab against a hard edge up the
+        // step of the band behind and back down it, over and over.
+        if c.needs.action != needs::Action::ReturnHome {
+            self.pick_target(k, c, rng);
+        }
         // Draw a short, downward escape from the underside before returning
         // to the normal swim target. Keep the target inside the tank.
         if retreat && self.fits(k, c.turn, c.x, c.y + ONE, c.band()) {
