@@ -321,7 +321,13 @@ impl State {
         Self::build(
             action & ((1 << ACTION_BITS) - 1),
             remaining & ((1 << REMAINING_BITS) - 1),
-            [social, exposure & !BLOCKED_BIT, territory_pressure, air, home],
+            [
+                social,
+                exposure & !BLOCKED_BIT,
+                territory_pressure,
+                air,
+                home,
+            ],
             exposure & BLOCKED_BIT != 0,
             seen,
         )
