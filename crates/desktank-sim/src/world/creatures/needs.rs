@@ -680,6 +680,75 @@ mod tests {
         (world, fish)
     }
 
+    fn oto_obstacle_tank(seed: u64) -> World {
+        let mut world = World::new(
+            WorldConfig {
+                width: 160,
+                height: 80,
+                seed,
+                water_level: 0.95,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        let rock = world.materials().id("rock").unwrap();
+        world
+            .fill_rect(
+                crate::Rect {
+                    x0: 60,
+                    y0: 66,
+                    x1: 72,
+                    y1: 80,
+                },
+                rock,
+                crate::Brush::Replace,
+            )
+            .unwrap();
+        assert!(world.set_anchored(world.body_at(60, 66).unwrap(), true));
+        world
+    }
+
+    #[test]
+    fn a_hungry_otocinclus_crawls_over_rock_to_eat() {
+        for seed in [1, 2, 3, 7] {
+            let mut world = oto_obstacle_tank(seed);
+            let species = world.species().id("otocinclus").unwrap();
+            let fish = world.add_creature(species, 40, 77).unwrap();
+            let wafer = world.materials().id("algae_wafer").unwrap();
+            world.set_cell(90, 79, wafer).unwrap();
+            assert!(
+                (0..900).any(|_| {
+                    world.tick();
+                    world.creature(fish).unwrap().eaten() > 0
+                }),
+                "seed {seed}: wafer still uneaten"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fed_otocinclus_crawls_over_rock_to_rejoin_company() {
+        for seed in [1, 2, 3, 7] {
+            let mut world = oto_obstacle_tank(seed);
+            let species = world.species().id("otocinclus").unwrap();
+            let fish = world.add_creature(species, 96, 77).unwrap();
+            let mate = world.add_creature(species, 30, 77).unwrap();
+            world.creature_mut(fish).unwrap().satiety = FULL;
+            assert!(
+                (0..900).any(|_| {
+                    // Keep the mate in view on the far side of the rock.
+                    if world.move_creature(mate, 30, 77) {
+                        world.release_creature(mate);
+                    }
+                    world.tick();
+                    let fish = world.creature(fish).unwrap();
+                    fish.x < 60 * ONE && fish.needs.social >= 50
+                }),
+                "seed {seed}: fish failed to rejoin its mate"
+            );
+        }
+    }
+
     #[test]
     fn social_species_choose_food_or_company_and_update_inspect() {
         for (name, row, meal) in SOCIAL_FISH {
@@ -758,7 +827,17 @@ mod tests {
 
     #[test]
     fn social_species_vary_their_choice_near_a_tie() {
-        for (name, row, _) in SOCIAL_FISH {
+        // Distances in cells at which each species prefers food, can go
+        // either way, and prefers company, with the same sensed mate.
+        let crossovers = [
+            ("harlequin_rasbora", 35, [82, 91, 100]),
+            ("corydoras", 76, [107, 121, 135]),
+            ("guppy", 24, [132, 150, 169]),
+            ("common_goldfish", 35, [122, 138, 153]),
+            ("otocinclus", 77, [142, 161, 180]),
+            ("kuhli_loach", 76, [121, 137, 153]),
+        ];
+        for (name, row, [near, tie, far]) in crossovers {
             let (mut world, fish) = social_tank(name, row);
             world
                 .add_creature(world.creature(fish).unwrap().species, 195, to_i64(row))
@@ -775,16 +854,16 @@ mod tests {
                 let mut rng = crate::rng::chunk_stream(seed, world.tick, 99);
                 world.choose_need_action(&kind, &mut c, food, shoal.as_ref(), &mut rng)
             };
-            // The scorer only needs a distance. Vary it to find a fixed
-            // near-tie where the seeded decisions go both ways.
+            for seed in 1..=12 {
+                assert_eq!(choose(near, seed), Action::Forage, "{name}, seed {seed}");
+                assert_eq!(choose(far, seed), Action::School, "{name}, seed {seed}");
+            }
+            let outcomes = std::array::from_fn::<_, 12, _>(|seed| {
+                choose(tie, u64::try_from(seed).unwrap() + 1)
+            });
             assert!(
-                (1..=240).any(|distance| {
-                    let outcomes = std::array::from_fn::<_, 12, _>(|seed| {
-                        choose(distance, u64::try_from(seed).unwrap() + 1)
-                    });
-                    outcomes.contains(&Action::School) && outcomes.contains(&Action::Forage)
-                }),
-                "{name}: both choices should occur at the same distance"
+                outcomes.contains(&Action::Forage) && outcomes.contains(&Action::School),
+                "{name}: the same food distance should yield both choices"
             );
         }
     }

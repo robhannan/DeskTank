@@ -42,7 +42,7 @@ pub(super) fn interested(seed: u64, id: super::CreatureId, tick: u64) -> bool {
 
 impl World {
     /// One pixel step at the species' cruising speed. Trace the contour
-    /// with solid material on the right, including inside/outside corners.
+    /// with solid material against the foot, including inside/outside corners.
     /// A scooped support or a net drop into open water lets the snail sink.
     /// After the step it turns its foot onto the face it holds.
     pub(super) fn crawl(&self, k: &Kind, c: &mut Creature, target: Option<(i32, i32)>) {
@@ -69,16 +69,37 @@ impl World {
             return;
         };
         let (dx, dy) = heading;
-        let mut steps = [(-dy, dx), heading, (dy, -dx), (-dx, -dy)];
-        if let Some((x, y)) = target {
-            // Prefer steps towards food or company, then trace the contour
-            // where the direct route leaves the surface.
+        let right = (-dy, dx);
+        let left = (dy, -dx);
+        // Targeted crawlers can travel around a contour in either direction.
+        // Keep their foot on the same side as they round a corner.
+        let (inside, outside) = if k.needs.is_some() && FEET[usize::from(turn)] == left {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        let direct = target.zip(face).and_then(|((x, y), (fx, fy))| {
             let (dx, dy) = (x - c.x, y - c.y);
-            let here = dist(dx, dy);
-            steps.sort_by_key(|&(sx, sy)| dist(dx - sx * ONE, dy - sy * ONE).min(here));
-        }
-        if let Some((x, y)) = steps.into_iter().find(|&(x, y)| {
-            free(x, y) && self.on_surface(k, turn, c.x + x * ONE, c.y + y * ONE, band)
+            let (w, h) = extent(k, turn);
+            let reach =
+                (w * fx.abs() + h * fy.abs()) * ONE / 2 + i32::try_from(k.reach).unwrap_or(0) * ONE;
+            // A target beyond this face is around the contour. Turning back
+            // towards it here would undo the climb on the next tick.
+            let along = dx * fy - dy * fx;
+            if dx * fx + dy * fy > reach || along.abs() < ONE {
+                return None;
+            }
+            let (sx, sy) = (fy * along.signum(), -fx * along.signum());
+            (free(sx, sy)
+                && self.supported(k, turn, c.x + (sx + fx) * ONE, c.y + (sy + fy) * ONE, band))
+            .then_some((sx, sy))
+        });
+        if let Some((x, y)) = direct.or_else(|| {
+            [inside, heading, outside, (-dx, -dy)]
+                .into_iter()
+                .find(|&(x, y)| {
+                    free(x, y) && self.on_surface(k, turn, c.x + x * ONE, c.y + y * ONE, band)
+                })
         }) {
             c.x += x * ONE;
             c.y += y * ONE;
