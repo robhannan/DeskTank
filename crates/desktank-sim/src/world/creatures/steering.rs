@@ -45,7 +45,7 @@ impl World {
     /// with solid material on the right, including inside/outside corners.
     /// A scooped support or a net drop into open water lets the snail sink.
     /// After the step it turns its foot onto the face it holds.
-    pub(super) fn crawl(&self, k: &Kind, c: &mut Creature) {
+    pub(super) fn crawl(&self, k: &Kind, c: &mut Creature, target: Option<(i32, i32)>) {
         let interval = u64::try_from((ONE + k.cruise / 2) / k.cruise).unwrap_or(1);
         if !(self.tick + u64::from(c.id.0)).is_multiple_of(interval) {
             return;
@@ -69,12 +69,17 @@ impl World {
             return;
         };
         let (dx, dy) = heading;
-        if let Some((x, y)) = [(-dy, dx), heading, (dy, -dx), (-dx, -dy)]
-            .into_iter()
-            .find(|&(x, y)| {
-                free(x, y) && self.on_surface(k, turn, c.x + x * ONE, c.y + y * ONE, band)
-            })
-        {
+        let mut steps = [(-dy, dx), heading, (dy, -dx), (-dx, -dy)];
+        if let Some((x, y)) = target {
+            // Prefer steps towards food or company, then trace the contour
+            // where the direct route leaves the surface.
+            let (dx, dy) = (x - c.x, y - c.y);
+            let here = dist(dx, dy);
+            steps.sort_by_key(|&(sx, sy)| dist(dx - sx * ONE, dy - sy * ONE).min(here));
+        }
+        if let Some((x, y)) = steps.into_iter().find(|&(x, y)| {
+            free(x, y) && self.on_surface(k, turn, c.x + x * ONE, c.y + y * ONE, band)
+        }) {
             c.x += x * ONE;
             c.y += y * ONE;
             (c.vx, c.vy) = (x * k.cruise, y * k.cruise);
@@ -85,6 +90,31 @@ impl World {
             self.attach(k, c, face);
         }
         c.face_along(c.vx, c.vy);
+    }
+
+    /// A crawler scores food and company before moving. The result biases
+    /// steps along a face or the direction of a scheduled swim.
+    pub(super) fn surface_need_target(
+        &self,
+        k: &Kind,
+        c: &mut Creature,
+        hungry: bool,
+        rng: &mut Pcg32,
+    ) -> Option<(i32, i32)> {
+        let weights = k.needs?;
+        if c.fear > 0 {
+            c.needs.interrupt();
+            return None;
+        }
+        self.choose_food(k, c, hungry);
+        let food = c.food.map(|i| self.food_steering_target(k, c, i));
+        let shoal = (k.shoaling && weights.social > 0 && c.needs.wants_company())
+            .then(|| self.shoal_company(k, c));
+        match self.choose_need_action(k, c, food, shoal.as_ref(), rng) {
+            super::needs::Action::Forage => food.map(|(x, y, _)| (x, y)),
+            super::needs::Action::School => shoal?.approach.map(|(_, x, y)| (x, y)),
+            _ => None,
+        }
     }
 
     /// Turns `c` so its foot rests on `face`. The new box keeps the old

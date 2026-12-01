@@ -64,7 +64,8 @@
     with the lead's pace, splitting now and then into groups that travel
     apart (a sub-lead each) and rejoining, with followers always aiming
     inside the zone and the side walls;
-  - Neon tetras choose among wandering, foraging and schooling (#433).
+  - Neon tetras and harlequin rasboras choose among wandering, foraging and
+    schooling (#433, #437).
     Hunger satisfaction comes from feeding satiety. Social satisfaction
     reflects the last decision-time observation of up to two schoolmates, measured
     within two and a half adult body lengths. Inspect reads both as 0–100%
@@ -78,6 +79,12 @@
     for roughly one second, with an early decision if its opportunity
     disappears and an immediate interruption on danger.
     Existing movement and feeding rules still apply.
+  - Corydoras, guppies, common goldfish, otocinclus and kuhli loaches weigh
+    Hunger against Social (#437). They count company within four adult
+    body lengths and approach mates when the shoal spreads further apart.
+    Otocinclus follows food and company along surfaces and can swim
+    towards company during its usual swim windows. Kuhli loaches also
+    weigh Shelter against food and company.
   - Honey gouramis weigh hunger against shelter (#436), and have no social
     need: they don't school, and a tetra has no shelter need. Each species
     lists only the needs that apply in its `[needs]` table (a zero or

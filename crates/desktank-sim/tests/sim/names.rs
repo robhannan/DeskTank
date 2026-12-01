@@ -141,14 +141,23 @@ fn the_card_shows_the_life_cycle_and_young_are_born_unnamed() {
     assert!((0.0..=1.0).contains(&card.health) && (0.0..=1.0).contains(&card.energy));
     // Guppies come in strains; the palette adds the wild one.
     assert_eq!(card.morph.as_deref(), Some("wild"));
+    let [fed, social] = card.needs[..] else {
+        panic!("a guppy shows Hunger and Social");
+    };
+    assert_eq!(
+        [fed.need.label(), social.need.label()],
+        ["Hunger", "Social"]
+    );
     assert_eq!(
         card.summary(),
         format!(
             "Mum · guppy #{} · adult female · {maturity} days old · health {:.0}% · \
-             energy {:.0}% · wild",
+             energy {:.0}% · wild · {} · {}",
             female.0,
             card.health * 100.0,
-            card.energy * 100.0
+            card.energy * 100.0,
+            fed.describe(),
+            social.describe()
         )
     );
     // Neon tetras have one morph, so the card leaves it out.
@@ -163,7 +172,6 @@ fn the_card_shows_the_life_cycle_and_young_are_born_unnamed() {
             .summary()
             .contains(&format!(" · {} · {}", fed.describe(), social.describe()))
     );
-    assert!(!card.summary().contains("Hunger"), "a guppy shows none");
     assert!(!w.creature_card(male).unwrap().female);
     assert!(w.creature_card(CreatureId(999)).is_none());
 
@@ -178,7 +186,7 @@ fn the_card_shows_the_life_cycle_and_young_are_born_unnamed() {
     assert!(carrying, "she conceives");
     let card = w.creature_card(female).unwrap();
     assert_eq!(card.carrying_days, Some(28));
-    assert!(card.summary().ends_with("carrying, 28 days to go"));
+    assert!(card.summary().contains(" · carrying, 28 days to go · "));
     // Her young are born unnamed; she keeps her name.
     let before = w.creatures().len();
     w.skip_breeding_time(28 * LIFE_DAY_TICKS);

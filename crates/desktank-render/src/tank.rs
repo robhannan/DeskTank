@@ -2028,8 +2028,8 @@ mod tests {
     #[test]
     fn naming_edits_the_name_row_and_rebuilds_the_card_only_when_the_text_changes() {
         let mut tank = settled_planted_tank();
-        let guppy = tank.world().species().id("guppy").unwrap();
-        let id = tank.world_mut().add_creature(guppy, 16, 20).unwrap();
+        let betta = tank.world().species().id("betta").unwrap();
+        let id = tank.world_mut().add_creature(betta, 16, 20).unwrap();
         let target = (1280, 720);
         tank.set_inspected(Some(Inspected::Creature(id)));
         // Naming is off until the host allows it: no prompt, nothing to
@@ -2118,7 +2118,7 @@ mod tests {
         assert!(tank.world_mut().remove_creature(id));
         tank.step();
         assert_eq!(tank.inspected(), None);
-        let other = tank.world_mut().add_creature(guppy, 40, 20).unwrap();
+        let other = tank.world_mut().add_creature(betta, 40, 20).unwrap();
         tank.set_inspected(Some(Inspected::Creature(other)));
         assert!(tank.inspect_name_rect(target).is_some());
     }

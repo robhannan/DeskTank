@@ -627,7 +627,7 @@ impl World {
 
 #[cfg(test)]
 mod tests {
-    use super::super::BITE;
+    use super::super::{BITE, SEARCH_EVERY, to_i64};
     use super::NeedLevel::{Comfortable, Critical, Low, Middling};
     use super::*;
     use crate::{CreatureId, MaterialTable, WorldConfig, save};
@@ -653,6 +653,200 @@ mod tests {
             .collect()
     }
 
+    // Start each species in its usual depth, with enough space for even a
+    // goldfish to lose contact with its shoal.
+    const SOCIAL_FISH: [(&str, usize, &str); 6] = [
+        ("harlequin_rasbora", 35, "flake_food"),
+        ("corydoras", 76, "sinking_pellet"),
+        ("guppy", 24, "flake_food"),
+        ("common_goldfish", 35, "flake_food"),
+        ("otocinclus", 77, "algae_wafer"),
+        ("kuhli_loach", 76, "sinking_pellet"),
+    ];
+
+    fn social_tank(name: &str, row: usize) -> (World, CreatureId) {
+        let mut world = World::new(
+            WorldConfig {
+                width: 240,
+                height: 80,
+                seed: 7,
+                water_level: 0.95,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        let species = world.species().id(name).unwrap();
+        let fish = world.add_creature(species, 60, to_i64(row)).unwrap();
+        (world, fish)
+    }
+
+    #[test]
+    fn social_species_choose_food_or_company_and_update_inspect() {
+        for (name, row, meal) in SOCIAL_FISH {
+            let (mut world, fish) = social_tank(name, row);
+            let species = world.creature(fish).unwrap().species;
+            world.tick();
+            assert_eq!(state(&world, fish).action, Action::Idle, "{name}");
+            assert_eq!(readings(&world, fish)[1], 0, "{name}");
+
+            let mate = world.add_creature(species, 195, to_i64(row)).unwrap();
+            let food = world.materials().id(meal).unwrap();
+            world.set_cell(38, row, food).unwrap();
+            world.creature_mut(fish).unwrap().satiety = 2 * BITE;
+            for _ in 0..SEARCH_EVERY {
+                world.tick();
+            }
+            // Decide again with both opportunities already in view.
+            world.creature_mut(fish).unwrap().needs.interrupt();
+            world.tick();
+            let creature = world.creature(fish).unwrap();
+            assert!(creature.food.is_some(), "{name} sensed food");
+            assert_eq!(
+                creature.needs.action,
+                Action::School,
+                "{name} stays with company"
+            );
+
+            let creature = world.creature_mut(fish).unwrap();
+            creature.needs.interrupt();
+            creature.satiety = 0;
+            world.tick();
+            assert_eq!(state(&world, fish).action, Action::Forage, "{name}");
+            assert_eq!(readings(&world, fish)[0], 0, "{name}");
+            assert!(
+                (0..200).any(|_| {
+                    world.tick();
+                    world.creature(fish).unwrap().eaten() > 0
+                }),
+                "{name} reached and ate its food"
+            );
+            assert!(readings(&world, fish)[0] > 0, "{name} fed");
+
+            let creature = world.creature(fish).unwrap();
+            if matches!(name, "corydoras" | "kuhli_loach") {
+                let (top, bottom) = world.zone_rows(species).unwrap();
+                let body = world.creature_body(creature);
+                assert!(
+                    body.y0 >= top && body.y1 <= bottom,
+                    "{name} fed in its zone"
+                );
+            }
+            let (x, y) = (i64::from(creature.x / ONE), i64::from(creature.y / ONE));
+            assert!(world.move_creature(mate, x + 10, y));
+            world.release_creature(mate);
+            world.add_creature(species, x + 20, y).unwrap();
+            world.release_creature(fish);
+            world.tick();
+            assert!(
+                matches!(state(&world, fish).action, Action::School | Action::Idle),
+                "{name} has company and no food"
+            );
+            assert_eq!(
+                readings(&world, fish)[1],
+                100,
+                "{name} has two nearby mates"
+            );
+            let inspected = world.creature_card(fish).unwrap();
+            let labels: Vec<_> = inspected.needs.iter().map(|r| r.need.label()).collect();
+            let mut expected = vec!["Hunger", "Social"];
+            if name == "kuhli_loach" {
+                expected.push("Shelter");
+            }
+            assert_eq!(labels, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn social_species_vary_their_choice_near_a_tie() {
+        for (name, row, _) in SOCIAL_FISH {
+            let (mut world, fish) = social_tank(name, row);
+            world
+                .add_creature(world.creature(fish).unwrap().species, 195, to_i64(row))
+                .unwrap();
+            world.tick();
+            let mut creature = world.creature(fish).unwrap().clone();
+            creature.satiety = BITE / 2;
+            creature.needs.interrupt();
+            let kind = world.grown_kind(&creature).unwrap();
+            let shoal = kind.shoaling.then(|| world.shoal_company(&kind, &creature));
+            let choose = |distance, seed| {
+                let mut c = creature.clone();
+                let food = Some((c.x - distance * ONE, c.y, kind.top));
+                let mut rng = crate::rng::chunk_stream(seed, world.tick, 99);
+                world.choose_need_action(&kind, &mut c, food, shoal.as_ref(), &mut rng)
+            };
+            // The scorer only needs a distance. Vary it to find a fixed
+            // near-tie where the seeded decisions go both ways.
+            assert!(
+                (1..=240).any(|distance| {
+                    let outcomes = std::array::from_fn::<_, 12, _>(|seed| {
+                        choose(distance, u64::try_from(seed).unwrap() + 1)
+                    });
+                    outcomes.contains(&Action::School) && outcomes.contains(&Action::Forage)
+                }),
+                "{name}: both choices should occur at the same distance"
+            );
+        }
+    }
+
+    #[test]
+    fn a_common_goldfish_feeds_and_browses_in_mid_water() {
+        let (mut world, fish) = social_tank("common_goldfish", 35);
+        let food = world.materials().id("flake_food").unwrap();
+        world.set_cell(60, 35, food).unwrap();
+        world.tick();
+        let c = world.creature(fish).unwrap();
+        assert_eq!(c.eaten(), 1);
+        let (top, bottom) = world.zone_rows(c.species).unwrap();
+        let from = c.x;
+        for _ in 0..100 {
+            world.tick();
+            let body = world.creature_body(world.creature(fish).unwrap());
+            assert!(body.y0 >= top && body.y1 <= bottom);
+        }
+        assert!((world.creature(fish).unwrap().x - from).abs() > 3 * ONE);
+    }
+
+    #[test]
+    fn an_exposed_kuhli_picks_cover_over_company_and_settles_on_the_bed() {
+        let (mut world, fish) = social_tank("kuhli_loach", 76);
+        let species = world.creature(fish).unwrap().species;
+        world.add_creature(species, 195, 76).unwrap();
+        let stem = world.materials().id("stem").unwrap();
+        world
+            .fill_rect(
+                crate::Rect {
+                    x0: 83,
+                    y0: 68,
+                    x1: 84,
+                    y1: 80,
+                },
+                stem,
+                crate::Brush::Replace,
+            )
+            .unwrap();
+        let c = world.creature_mut(fish).unwrap();
+        c.satiety = FULL;
+        // The loach has spent a while in the open and is due for a choice.
+        c.needs.exposure = 95;
+        c.needs.action = Action::Wander;
+        assert!(!in_cover(&world, fish));
+        world.tick();
+        assert_eq!(state(&world, fish).action, Action::Cover);
+        let before = readings(&world, fish);
+        assert!(
+            (0..160).any(|_| {
+                world.tick();
+                in_cover(&world, fish) && readings(&world, fish)[2] >= before[2] + 10
+            }),
+            "shelter rises once the loach reaches the stem"
+        );
+        let (top, _) = world.zone_rows(species).unwrap();
+        let body = world.creature_body(world.creature(fish).unwrap());
+        assert!(body.y0 >= top);
+        assert_eq!(body.y1, world.height());
+    }
+
     #[test]
     fn readings_use_feeding_state_and_nearby_mates() {
         let (mut world, ids) = tank(&[(40, 160), (45, 160), (50, 160), (300, 160)]);
@@ -660,9 +854,9 @@ mod tests {
         world.tick();
         assert_eq!(readings(&world, ids[0]), [49, 100]);
         assert_eq!(readings(&world, ids[3]), [74, 0]);
-        let guppy = world.species().id("guppy").unwrap();
-        let guppy = world.add_creature(guppy, 40, 170).unwrap();
-        assert_eq!(readings(&world, guppy), [] as [u8; 0]);
+        let betta = world.species().id("betta").unwrap();
+        let betta = world.add_creature(betta, 40, 170).unwrap();
+        assert_eq!(readings(&world, betta), [] as [u8; 0]);
     }
 
     #[test]
@@ -977,15 +1171,15 @@ mod tests {
         // A solitary fish has no social need and a schooler has no shelter.
         assert_eq!(labels(&world, gourami), ["Hunger", "Shelter"]);
         assert_eq!(labels(&world, tetra), ["Hunger", "Social"]);
-        let guppy = world.species().id("guppy").unwrap();
-        let guppy = world.add_creature(guppy, 80, 20).unwrap();
-        assert_eq!(labels(&world, guppy), [] as [&str; 0]);
+        let betta = world.species().id("betta").unwrap();
+        let betta = world.add_creature(betta, 80, 20).unwrap();
+        assert_eq!(labels(&world, betta), [] as [&str; 0]);
     }
 
     #[test]
     fn new_creatures_start_with_comfortable_needs_and_room_for_a_bite() {
         let (mut world, ids) = tank(&[(40, 160)]);
-        for (name, x) in [("honey_gourami", 75), ("guppy", 110)] {
+        for (name, x) in [("honey_gourami", 75), ("betta", 110)] {
             let species = world.species().id(name).unwrap();
             world.add_creature(species, x, 160).unwrap();
         }

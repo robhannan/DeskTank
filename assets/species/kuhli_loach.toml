@@ -22,6 +22,12 @@ swim_every = 50.0
 burrow_every = 45.0
 diet = ["sinking_pellet", "bloodworm", "brine_shrimp"]
 
+# Forages when hungry. Between meals it joins company, or heads for plant
+# cover after spending enough time in the open.
+[needs]
+hunger = 175
+social = 85
+shelter = 145
 
 [breeding]
 mode = "eggs"
