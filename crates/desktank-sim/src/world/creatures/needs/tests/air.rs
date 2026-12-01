@@ -728,3 +728,81 @@ fn an_axolotl_that_sets_out_for_a_gulp_does_not_turn_back() {
         );
     }
 }
+
+/// Share of ticks (percent) a half-fed axolotl spends in Surface, and its
+/// longest unbroken run in ticks, over `minutes` in a tank where the only
+/// open water is walled off from it: a rock lid over the left side and a
+/// rock wall from the lid to the bed at x 96..128, across every depth band.
+/// It starts on the left, out of reach of the open water.
+fn axolotl_surface_runs(seed: u64, minutes: u64) -> (u64, u64) {
+    let mut world = World::new(
+        WorldConfig {
+            width: 160,
+            height: 200,
+            seed,
+            water_level: 0.95,
+        },
+        MaterialTable::builtin().unwrap(),
+    )
+    .unwrap();
+    let sand = world.materials().id("sand").unwrap();
+    let rock = world.materials().id("rock").unwrap();
+    let rect = |x0, y0, x1, y1| Rect { x0, y0, x1, y1 };
+    world
+        .fill_rect(rect(0, 194, 160, 200), sand, Brush::Replace)
+        .unwrap();
+    let s = world.surface_row();
+    let axolotl = world.species().id("axolotl").unwrap();
+    let id = world.add_creature(axolotl, 40, 180).unwrap();
+    // A rigid body spans the depth bands its short side covers (a cell
+    // thickness per quarter of a band), so 32 cells thick is every band.
+    world
+        .fill_rect(rect(0, s, 96, s + 32), rock, Brush::Replace)
+        .unwrap();
+    world
+        .fill_rect(rect(96, s, 128, 194), rock, Brush::Replace)
+        .unwrap();
+    let barrier = world.body_at(96, s + 10).unwrap();
+    assert!(world.set_anchored(barrier, true));
+    let lid = world.body_at(0, s).unwrap();
+    assert!(world.set_anchored(lid, true));
+    world.tick();
+    assert_eq!(world.rigid_bands(s * 160 + 40), Some((0, 7)));
+    assert_eq!(world.rigid_bands(100 * 160 + 110), Some((0, 7)));
+    let (mut total, mut run, mut longest) = (0, 0, 0);
+    let ticks = minutes * 60 * 20;
+    for tick in 0..ticks {
+        if tick % 20 == 0 {
+            keep_half_fed(&mut world, &[id]);
+        }
+        world.tick();
+        if world.creature(id).unwrap().needs.action == Action::Surface {
+            total += 1;
+            run += 1;
+            longest = longest.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    (total * 100 / ticks, longest)
+}
+
+#[test]
+fn an_axolotl_gives_up_on_a_surface_it_cannot_reach() {
+    // The open water is walled off from it, so the surface can't be
+    // reached however long it rises. A gulper that has set out carries on
+    // past its search window, but only for a bound: it backs off, wanders
+    // and feeds, and tries again later. Before the bound it stayed in
+    // Surface for a single run of some seventeen minutes (88% of the time),
+    // pressed against the wall; now no run outlasts the window and the
+    // bound (100 s), and it spends some 57% of the time rising.
+    for seed in 1..=4 {
+        let (share, longest) = axolotl_surface_runs(seed, 20);
+        let seconds = longest / 20;
+        assert!(
+            seconds <= 110,
+            "seed {seed}: a run of {seconds} s in Surface"
+        );
+        assert!(share <= 65, "seed {seed}: {share}% of the time in Surface");
+    }
+}

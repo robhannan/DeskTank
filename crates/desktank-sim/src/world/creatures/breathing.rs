@@ -39,7 +39,9 @@
 //!   observation only makes the trip more urgent: it never harms the
 //!   gulper, which can't suffocate. A trip is a new choice only once it
 //!   scores more than wandering does with its jitter (see `needs`), and
-//!   one it has set out on carries on to the gulp past its search window.
+//!   one it has set out on carries on to the gulp past its search window,
+//!   for up to [`CARRY`]. A gulper's windows come every [`GULP_RETRY`], so a
+//!   surface it can't reach costs a bounded trip and a break, as a frog's.
 //!
 //! An obligate breather adds no state: the phases and the Air bar follow
 //! from the saved `next_breath`.
@@ -58,6 +60,14 @@ const SKIM: u64 = 3 * TICKS_PER_SECOND as u64;
 const SEEK: u64 = 60 * TICKS_PER_SECOND as u64;
 /// Ticks between the starts of searches while a breath is overdue.
 const RETRY: u64 = 90 * TICKS_PER_SECOND as u64;
+/// Ticks past the end of its [`SEEK`] window that a gulper which has set
+/// out keeps rising: long enough to finish the rise through a tall tank
+/// from the last moment of the window, but a bound, so a surface it can't
+/// reach (walled off, or lidded where it is) costs it a trip and no more.
+const CARRY: u64 = 40 * TICKS_PER_SECOND as u64;
+/// Ticks between the starts of a gulper's search windows: its [`SEEK`] and
+/// [`CARRY`] and a break in which it wanders and feeds.
+const GULP_RETRY: u64 = 150 * TICKS_PER_SECOND as u64;
 /// Ticks a breath may be overdue before it suffocates: long enough to
 /// rise through the tallest water column.
 const GRACE: u64 = 45 * TICKS_PER_SECOND as u64;
@@ -120,16 +130,17 @@ impl World {
     }
 
     /// Whether `c` is searching for air this tick (see [`SEEK`]). A gulper
-    /// that wants a gulp starts searching in the same windows, at a phase of
-    /// its own, so a surface it can't reach costs no more than a frog's. A
-    /// search it has started carries on past the window's end to the gulp:
-    /// the window is when it sets out, not when it must turn back, and its
-    /// phase doesn't depend on when the rise began.
+    /// that wants a gulp sets out in the same sort of window, at a phase of
+    /// its own, every [`GULP_RETRY`]. A rise it has set out on carries on
+    /// past the window's end to the gulp, for up to [`CARRY`]: the window is
+    /// when it sets out, not when it must turn back, but a surface it can't
+    /// reach costs it one bounded trip and a break, as a frog's does. The
+    /// phase doesn't depend on when the rise began, so it needs no state.
     pub(super) fn seeking_air(&self, k: &Kind, c: &Creature) -> bool {
         if k.gulps_air {
+            let phase = (self.tick + u64::from(c.id.0)) % GULP_RETRY;
             return self.gulp_wanted(c) > 0
-                && (c.needs.action == Action::Surface
-                    || (self.tick + u64::from(c.id.0)) % RETRY < SEEK);
+                && (phase < SEEK || (phase < SEEK + CARRY && c.needs.action == Action::Surface));
         }
         k.breathes_air
             && self

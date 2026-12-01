@@ -193,8 +193,11 @@
       is only chosen once it scores more than wandering does with its
       jitter, so a gulper just past its tolerance doesn't flip between
       rising and wandering, and a trip it has set out on carries on to the
-      gulp past the end of its search window (the window is when it sets
-      out, not when it turns back). It swims up at top speed and doesn't
+      gulp past the end of its 60 s search window, for up to 40 s more (the
+      window is when it sets out, not when it turns back). Its windows
+      come every 150 s, so a surface it can't reach (walled off, or
+      lidded where it is) costs one bounded trip of at most 100 s and then
+      a break in which it wanders and feeds. It swims up at top speed and doesn't
       sink back while rising, gulps where the water meets the air, then
       sinks back to the bed and walks as before. An empty bar only makes the trip more urgent: it never
       costs health, and the axolotl never drowns. With the surface covered
