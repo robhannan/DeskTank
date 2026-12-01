@@ -459,7 +459,9 @@
       reach. Territory keeps its pressure (#437). Air keeps a facultative
       gulper's staleness; an obligate air-breather's Air bar is read from
       the saved breath timer, so its Air slot stays zero. Home keeps the
-      pressure built up away from a claimed home. A saved action or
+      pressure built up away from a claimed home; the top bit of its byte
+      (which only reaches 100) marks a crab that gave up a blocked walk
+      home and is leaving it alone until its next try. A saved action or
       observation for a need the species lacks is refused, and so is Home
       pressure or a walk home for a creature that hasn't claimed a home;
     - the ecosystem state.

@@ -561,6 +561,7 @@ fn a_crab_blocked_on_its_way_home_keeps_its_depth() {
     let front = c.tz;
     c.needs.action = Action::ReturnHome;
     c.needs.home = 100;
+    c.retarget = HOME_PATIENCE;
     for n in 0..200 {
         let mut rng = chunk_stream(world.seed, world.tick, 7 + n);
         world.blocked_steering(&k, &mut c, &mut rng);
@@ -577,4 +578,129 @@ fn a_crab_blocked_on_its_way_home_keeps_its_depth() {
         world.tick += 1;
     }
     assert!(bands.len() > 1, "{bands:?}");
+}
+
+/// A crab at `x` with its home at the claimed column, a wall of rock between
+/// them if there is a `wall` (32 cells wide, so in every band, from the
+/// water's top to the bed), and its action and column every tick for
+/// `seconds` (fed, so only Home asks anything of it).
+fn walk_home_actions(wall: Option<usize>, x: i64, seconds: u64) -> Vec<(Action, i64)> {
+    let (mut world, id) = homed_tank(41, x);
+    if let Some(wall) = wall {
+        // One band for every four cells of its width: 32 cells fill all eight.
+        let rock = world.materials().id("rock").unwrap();
+        world.set_build_band(Some(0));
+        world
+            .fill_rect(
+                Rect {
+                    x0: wall,
+                    y0: 0,
+                    x1: wall + 32,
+                    y1: BED,
+                },
+                rock,
+                Brush::Replace,
+            )
+            .unwrap();
+        world.set_build_band(None);
+    }
+    (0..seconds * u64::from(TICKS_PER_SECOND))
+        .map(|_| {
+            world.creature_mut(id).unwrap().satiety = FULL;
+            world.tick();
+            (world.creature(id).unwrap().needs.action, column(&world, id))
+        })
+        .collect()
+}
+
+/// The ticks of each run of `action` in `actions`.
+fn runs(actions: &[(Action, i64)], action: Action) -> Vec<usize> {
+    actions
+        .chunk_by(|a, b| (a.0 == action) == (b.0 == action))
+        .filter(|run| run[0].0 == action)
+        .map(<[_]>::len)
+        .collect()
+}
+
+#[test]
+fn a_crab_that_cannot_get_home_gives_the_walk_up_and_tries_again_later() {
+    // A wall from the surface to the bed, between a crab and its home: no
+    // band gets past it. It used to press against it, walking home, for as
+    // long as it was away (the seed-1 mixed bed's crab, 27,000 ticks).
+    let actions = walk_home_actions(Some(118), 160, 300);
+    let second = usize::try_from(TICKS_PER_SECOND).unwrap();
+    let walks = runs(&actions, Action::ReturnHome);
+    let longest = walks.iter().max().copied().unwrap_or(0);
+    // The longest walk is the patience for being blocked plus the walk to
+    // the wall (the crab is 10 cells from it) and a look or two of slack.
+    let patience = usize::try_from(HOME_PATIENCE).unwrap();
+    assert!(
+        longest <= patience + 10 * second,
+        "walked home for {longest} ticks at a stretch: {walks:?}"
+    );
+    // It sets out again, a few times in five minutes, and in between wanders
+    // and feeds (here, wanders: the bed is bare and it is fed) rather than
+    // pressing on.
+    assert!(walks.len() >= 3, "{walks:?}");
+    let walking: usize = walks.iter().sum();
+    assert!(
+        walking * 2 < actions.len(),
+        "walking home {walking} of {} ticks: {walks:?}",
+        actions.len()
+    );
+    let elsewhere = actions
+        .iter()
+        .filter(|(a, _)| matches!(a, Action::Wander | Action::Idle | Action::Forage))
+        .count();
+    assert!(
+        elsewhere * 2 > actions.len(),
+        "wandering or foraging {elsewhere} of {} ticks",
+        actions.len()
+    );
+}
+
+#[test]
+fn a_crab_a_long_way_from_a_reachable_home_walks_all_the_way_without_giving_up() {
+    // The patience is for being blocked, not for the length of the walk:
+    // a crab 80 cells away takes far longer than its patience and goes the
+    // whole way in one walk.
+    let actions = walk_home_actions(None, 190, 180);
+    let walks = runs(&actions, Action::ReturnHome);
+    let home = i64::from(HOME);
+    let arrived = actions
+        .iter()
+        .position(|&(_, col)| (col - home).abs() <= HOME_RANGE)
+        .expect("walked into the span");
+    assert!(
+        arrived > 3 * usize::try_from(HOME_PATIENCE).unwrap(),
+        "arrived at tick {arrived}: not a long walk"
+    );
+    assert!(
+        walks[0] >= arrived,
+        "one walk to the span ({arrived} ticks), not {walks:?}"
+    );
+}
+
+#[test]
+fn giving_up_the_walk_home_is_saved_and_cleared_at_home() {
+    let (world, id) = homed_tank(42, 150);
+    let mut c = world.creature(id).unwrap().clone();
+    c.needs.home = 60;
+    c.needs.action = Action::ReturnHome;
+    c.needs.remaining = 5;
+    c.needs.give_up_home();
+    assert!(c.needs.gave_up_home && c.needs.action == Action::Idle);
+    let saved = c.needs.encode();
+    assert_eq!(saved.observations[5], 0x3C | GAVE_UP_HOME_BIT);
+    assert_eq!(State::decode(saved), Some(c.needs));
+    // Only a crab with a home to give up on can have given up.
+    let weights = world.kind(c.species).unwrap().needs;
+    assert!(allowed(weights, true, false, true, c.needs));
+    assert!(!allowed(weights, true, false, false, c.needs));
+    // Inside its span it takes the walk up again at its next try (a decision).
+    let k = world.grown_kind(&c).unwrap();
+    c.x = centre_of(i64::from(HOME));
+    let mut rng = chunk_stream(world.seed, world.tick, 5);
+    world.choose_need_action(&k, &mut c, None, None, None, &mut rng);
+    assert!(!c.needs.gave_up_home);
 }

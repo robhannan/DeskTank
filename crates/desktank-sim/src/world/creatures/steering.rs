@@ -594,7 +594,9 @@ impl World {
         );
         if !holding && (c.retarget == 0 || dist(c.tx - c.x, c.ty - c.y) <= REACHED) {
             self.pick_target(k, c, rng);
-        } else {
+        } else if c.needs.action != super::needs::Action::ReturnHome {
+            // A walk home keeps its patience in the countdown, which only
+            // being blocked wears down (see `World::blocked_steering`).
             c.retarget = c.retarget.saturating_sub(1);
         }
 

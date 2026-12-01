@@ -34,7 +34,8 @@ pub(crate) struct NeedState {
     /// with a home) and Space (reserved). Unused slots are zero. The
     /// top bit of the exposure byte (which only reaches 100) marks a walker
     /// or crawler whose last walk in search of cover found none it could
-    /// reach.
+    /// reach; the top bit of the Home byte (which only reaches 100) marks
+    /// a crab that gave up a blocked walk home until its next try.
     pub observations: [u8; 7],
     /// Reserved for Space: min x, max x, min y, max y in coarse cells.
     /// All four are zero until used.

@@ -11,6 +11,7 @@ use super::{
     BITE, Creature, FULL, Kind, ONE, Pane, REACHED, RestSpot, SaveError, World, Zone, centre_of,
     dist, extent, home_span, salt, z_of,
 };
+use crate::TICKS_PER_SECOND;
 use crate::hash::Fnv64;
 use crate::save::v24::NeedState;
 use crate::species::NeedWeights;
@@ -133,6 +134,9 @@ impl NeedLevel {
 pub(super) const PERCENT: u8 = 100;
 /// The top bit of a saved exposure: see [`State::blocked`].
 const BLOCKED_BIT: u8 = 0x80;
+/// The top bit of a saved Home pressure (which only reaches [`PERCENT`]):
+/// see [`State::gave_up_home`].
+const GAVE_UP_HOME_BIT: u8 = 0x80;
 /// Where [`State::seen`] rides in the saved action byte (whose value is at
 /// most 4: its low three bits) and the saved remaining ticks (at most
 /// [`MAX_COMMITMENT`]: its low five): five bits above the action, three
@@ -201,6 +205,16 @@ const HOME_STEP: u8 = 8;
 /// Away pressure a crab puts up with before it heads back: a couple of
 /// seconds out for a meal costs nothing.
 const HOME_TOLERANCE: u8 = 15;
+/// Ticks a crab on its way home is blocked (stepping against something in
+/// the way) before it gives the walk up: 12 s, a trip's worth of patience
+/// whatever the distance. It rides in the crab's retarget countdown, which
+/// a walk home otherwise doesn't use.
+pub(super) const HOME_PATIENCE: u32 = 12 * TICKS_PER_SECOND;
+/// A crab that gave up the walk home tries again at a phase of its own
+/// every 45 s, in a window of two looks, as a gulper's rise does (see
+/// `breathing::GULP_RETRY`): the phase needs no state.
+const HOME_RETRY: u64 = 45 * TICKS_PER_SECOND as u64;
+const HOME_RETRY_WINDOW: u64 = 2 * super::pursuit::SENSE_EVERY;
 
 // Searches for cover begun on this thread: walks along a bed or surface,
 // and scans of open water (tests bound their cost).
@@ -258,6 +272,11 @@ pub(super) struct State {
     pub air: u8,
     /// Pressure built up while away from a claimed home: 0 at home, up to 100.
     home: u8,
+    /// A crab that was blocked on its way home for [`HOME_PATIENCE`] and
+    /// gave the walk up: it wanders and feeds until its next try (see
+    /// [`HOME_RETRY`]) or until it is back inside its span. It rides in the
+    /// top bit of the saved Home byte, which only reaches [`PERCENT`].
+    gave_up_home: bool,
 }
 
 impl State {
@@ -282,6 +301,13 @@ impl State {
             || (self.action == Action::Forage && !food)
     }
 
+    /// Gives up the walk home: drops the decision and keeps off the walk
+    /// until the next try (see [`HOME_RETRY`]).
+    pub(super) fn give_up_home(&mut self) {
+        self.interrupt();
+        self.gave_up_home = true;
+    }
+
     /// Drop the old decision while keeping the observations.
     pub(super) fn interrupt(&mut self) {
         self.remaining = 0;
@@ -298,7 +324,12 @@ impl State {
                 self.territory_pressure,
                 self.air,
                 0,
-                self.home,
+                self.home
+                    | if self.gave_up_home {
+                        GAVE_UP_HOME_BIT
+                    } else {
+                        0
+                    },
                 0,
             ],
             space_bounds: [0; 4],
@@ -326,10 +357,11 @@ impl State {
                 exposure & !BLOCKED_BIT,
                 territory_pressure,
                 air,
-                home,
+                home & !GAVE_UP_HOME_BIT,
             ],
             exposure & BLOCKED_BIT != 0,
             seen,
+            home & GAVE_UP_HOME_BIT != 0,
         )
     }
 
@@ -339,6 +371,7 @@ impl State {
         [social, exposure, territory_pressure, air, home]: [u8; 5],
         blocked: bool,
         seen: u8,
+        gave_up_home: bool,
     ) -> Option<Self> {
         let action = match action {
             0 => Action::Idle,
@@ -369,6 +402,7 @@ impl State {
                 territory_pressure,
                 air,
                 home,
+                gave_up_home,
             })
     }
 
@@ -390,7 +424,14 @@ impl State {
             Some(w) if w.shelter > 0 => (0, observed),
             _ => (0, 0),
         };
-        Self::build(action, remaining, [social, exposure, 0, 0, 0], false, 0)
+        Self::build(
+            action,
+            remaining,
+            [social, exposure, 0, 0, 0],
+            false,
+            0,
+            false,
+        )
     }
 
     #[cfg(test)]
@@ -426,6 +467,9 @@ impl State {
         }
         if weights.is_some_and(|w| w.home > 0) {
             h.write(&[self.home]);
+            if self.gave_up_home {
+                h.write(b"g");
+            }
         }
     }
 }
@@ -454,6 +498,7 @@ fn allowed(
         && (gulper || state.air == 0)
         && (w.home > 0 || (state.action != Action::ReturnHome && state.home == 0))
         && (homed || (state.action != Action::ReturnHome && state.home == 0))
+        && (!state.gave_up_home || (w.home > 0 && homed))
 }
 
 /// Points `c` at the cover it chose, or drops the aim of one it has left.
@@ -490,6 +535,14 @@ fn commit_forage(k: &Kind, c: &mut Creature, action: Action) {
         && c.pane == Pane::Off
     {
         (c.tx, c.ty, c.retarget) = (c.x, c.y, 0);
+    }
+}
+
+/// Gives a crab setting out for home its patience (see
+/// `World::blocked_steering`); one already on its way keeps what it has left.
+fn commit_home(c: &mut Creature, action: Action) {
+    if action == Action::ReturnHome && c.needs.action != Action::ReturnHome {
+        c.retarget = HOME_PATIENCE;
     }
 }
 
@@ -639,6 +692,17 @@ impl World {
         };
     }
 
+    /// A crab that gave up the walk home leaves it alone until its next
+    /// try, or until it is back inside its span.
+    fn retry_home(&self, k: &Kind, c: &mut Creature) {
+        if c.needs.gave_up_home
+            && (!away_from_home(k, c)
+                || (self.tick + u64::from(c.id.0)) % HOME_RETRY < HOME_RETRY_WINDOW)
+        {
+            c.needs.gave_up_home = false;
+        }
+    }
+
     /// What getting home is worth to a crab that is away: its pressure, by
     /// its species' weight and its own (85–115%). Like surfacing for air,
     /// it is a trip made whatever its length, so there is no distance
@@ -738,6 +802,7 @@ impl World {
             c.needs.remaining = 1;
             return Action::Patrol;
         }
+        self.retry_home(k, c);
         let food = food.filter(|_| weights.hunger > 0);
         let drive = intruder.filter(|_| c.quarry.is_some() || c.pursuit == 0);
         let patrol = weights.territory > 0 && Self::browses_claim(c);
@@ -748,7 +813,7 @@ impl World {
         };
         let air = self.surface_option(k, c, weights.air);
         let surface = air.is_some();
-        let homeward = home_available(k, c) || home_underway(k, c);
+        let homeward = !c.needs.gave_up_home && (home_available(k, c) || home_underway(k, c));
         let feasible = match c.needs.action {
             // An idle fish that has had enough of open water looks for cover
             // on its shelter-sample cadence rather than carrying on.
@@ -820,6 +885,7 @@ impl World {
         let remaining = MAX_COMMITMENT - u8::try_from(rng.next_u32() % 8).unwrap_or(0);
         commit_cover(k, c, action, cover, remaining);
         commit_forage(k, c, action);
+        commit_home(c, action);
         if action == Action::Patrol {
             if c.quarry.is_some() || drive.is_some() {
                 c.pursuit = 0;

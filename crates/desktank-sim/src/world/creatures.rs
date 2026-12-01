@@ -2051,6 +2051,17 @@ impl World {
         // and keeps its depth. Drawing a target (and, every other draw, a
         // band) on each blocked tick sent a crab against a hard edge up the
         // step of the band behind and back down it, over and over.
+        //
+        // A walk home that is blocked for too long (its patience, in the
+        // retarget countdown, runs out) is given up: the crab wanders and
+        // feeds until its next try, as one that can't find a way to a
+        // surface does (see `breathing::CARRY`).
+        if c.needs.action == needs::Action::ReturnHome {
+            c.retarget = c.retarget.saturating_sub(1);
+            if c.retarget == 0 {
+                c.needs.give_up_home();
+            }
+        }
         if c.needs.action != needs::Action::ReturnHome {
             self.pick_target(k, c, rng);
         }

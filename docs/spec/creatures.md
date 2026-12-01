@@ -230,6 +230,19 @@
       home. With Home empty, food 24 cells away is worth the same as home,
       and individuals differ either side of it. Wandering, foraging
       within 24 cells of home, fleeing and bottom walking are unchanged.
+    - A walk home that can't make progress is bounded. A crab that is
+      blocked (stepping against something in the way, such as an edge
+      that spans every depth band) for 12 s in all during one walk gives
+      it up: it wanders and feeds as usual and its Home bar stays low
+      meanwhile. It tries again at a phase of its own every 45 s (as a
+      gulper's rise does), or as soon as it is back inside its span. The
+      patience is for being blocked, not for the walk's length, so a crab
+      far from a reachable home still walks the whole way in one go. It
+      is kept in the walk's retarget countdown, which a walk home doesn't
+      otherwise use, and a give-up in the top bit of the saved Home byte
+      (see *Saves*): no new saved state. In a mixed Dutch bed the crab
+      that had pressed against an edge for most of half an hour now walks
+      home for about a fifth of it, in walks of 12 s or so.
   - shoaling for shoalers: each wanders on its own and often picks a
     target near a mate of its own stage (young with young, adults with
     adults). A straggler aims near its closest such mate. Surface
