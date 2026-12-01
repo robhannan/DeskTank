@@ -441,7 +441,7 @@ impl Creature {
     pub(super) fn wake(&mut self) {
         if self.asleep {
             self.asleep = false;
-            self.retarget = 0;
+            self.drop_wander_target();
         }
     }
 }

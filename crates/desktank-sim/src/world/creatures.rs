@@ -343,6 +343,14 @@ pub struct Traits {
 }
 
 impl Creature {
+    /// Drops its wander target so it picks a new one at once. A walk home
+    /// keeps the counter, which holds that walk's patience instead.
+    pub(super) fn drop_wander_target(&mut self) {
+        if self.needs.action != needs::Action::ReturnHome {
+            self.retarget = 0;
+        }
+    }
+
     /// Its handle.
     #[must_use]
     pub fn id(&self) -> CreatureId {
@@ -2179,7 +2187,7 @@ impl World {
         } else if let Some((x, y)) = self.nearest_fit(k, c.turn, c.x, c.y, c.band(), UNSTUCK_RADIUS)
         {
             (c.x, c.y, c.vx, c.vy) = (x, y, 0, 0);
-            c.retarget = 0;
+            c.drop_wander_target();
         }
         true
     }

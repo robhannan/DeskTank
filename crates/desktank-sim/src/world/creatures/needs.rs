@@ -138,7 +138,7 @@ const BLOCKED_BIT: u8 = 0x80;
 /// see [`State::gave_up_home`].
 const GAVE_UP_HOME_BIT: u8 = 0x80;
 /// Where [`State::seen`] rides in the saved action byte (whose value is at
-/// most 4: its low three bits) and the saved remaining ticks (at most
+/// most 7, `ReturnHome`: its low three bits) and the saved remaining ticks (at most
 /// [`MAX_COMMITMENT`]: its low five): five bits above the action, three
 /// above the remaining ticks.
 const ACTION_BITS: u8 = 3;
