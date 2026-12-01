@@ -12,7 +12,7 @@ use desktank_render::{
     FieldOverlay, Gpu, GpuOptions, InspectPage, Inspected, Tank, TankConfig, wgpu,
 };
 use desktank_sim::script::InspectPageName;
-use desktank_sim::{MaterialTable, Script, World};
+use desktank_sim::{CreatureId, MaterialTable, Script, World};
 
 use desktank_sim::scene;
 
@@ -87,7 +87,6 @@ pub fn run(opts: &Options) -> anyhow::Result<()> {
     fs::create_dir_all(&opts.out).with_context(|| format!("creating {}", opts.out.display()))?;
 
     let mut player = script.player();
-    let mut opened = false;
     let last = script.ticks.saturating_add(
         script
             .frame_every
@@ -99,16 +98,42 @@ pub fn run(opts: &Options) -> anyhow::Result<()> {
             i.tick
         );
     }
+    // The tick whose script changes are already applied (so none run twice).
+    let mut applied = None;
+    let mut inspected = None;
+    let mut warned = false;
     let mut until = script.ticks;
     for frame in 0..opts.frames {
         while tank.world().tick_count() < until {
             let t = tank.world().tick_count();
-            player.apply(tank.world_mut(), t)?;
-            open_inspect(&script, &mut tank, t, &mut opened)?;
+            if applied != Some(t) {
+                player.apply(tank.world_mut(), t)?;
+                applied = Some(t);
+            }
+            open_inspect(&script, &mut tank, t, &mut inspected)?;
             tank.step();
         }
-        // Opened here if its tick is the one the frame is of (no tick ran).
-        open_inspect(&script, &mut tank, until, &mut opened)?;
+        // Opened here if its tick is the one the frame is of (no tick ran):
+        // that tick's own changes go first, so it can pick a creature added then.
+        if script
+            .inspect
+            .as_ref()
+            .is_some_and(|i| inspected.is_none() && i.tick == until)
+        {
+            if applied != Some(until) {
+                player.apply(tank.world_mut(), until)?;
+                applied = Some(until);
+            }
+            open_inspect(&script, &mut tank, until, &mut inspected)?;
+        }
+        if let Some(id) = inspected.filter(|_| !warned)
+            && tank.world().creature(id).is_none()
+        {
+            eprintln!(
+                "warning: the inspected creature is gone (died or eaten); the card is not drawn"
+            );
+            warned = true;
+        }
         let pixels = tank.capture(&gpu, opts.size)?;
         let name = if opts.frames == 1 {
             "frame.png".to_owned()
@@ -129,9 +154,13 @@ fn open_inspect(
     script: &Script,
     tank: &mut Tank,
     at: u64,
-    opened: &mut bool,
+    inspected: &mut Option<CreatureId>,
 ) -> anyhow::Result<()> {
-    let Some(spec) = script.inspect.as_ref().filter(|i| !*opened && i.tick == at) else {
+    let Some(spec) = script
+        .inspect
+        .as_ref()
+        .filter(|i| inspected.is_none() && i.tick == at)
+    else {
         return Ok(());
     };
     let id = spec.pick(tank.world())?;
@@ -140,7 +169,7 @@ fn open_inspect(
         InspectPageName::Live => InspectPage::Live,
         InspectPageName::Species => InspectPage::Species,
     });
-    *opened = true;
+    *inspected = Some(id);
     Ok(())
 }
 

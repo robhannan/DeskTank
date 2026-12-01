@@ -245,7 +245,7 @@ pub struct InspectSpec {
     pub species: Option<String>,
     /// ... the `index`th of them, in add order (births come after).
     #[serde(default)]
-    pub index: usize,
+    pub index: Option<usize>,
     /// Or pick the creature nearest this column (with `y`).
     #[serde(default)]
     pub x: Option<i64>,
@@ -285,7 +285,7 @@ impl InspectSpec {
                 .creatures()
                 .iter()
                 .filter(|c| c.species() == species)
-                .nth(self.index)
+                .nth(self.index.unwrap_or_default())
                 .map(Creature::id)
                 .ok_or_else(none);
         }
@@ -515,7 +515,8 @@ impl Script {
         }
         if let Some(i) = &script.inspect {
             let by_species = i.species.is_some() && i.x.is_none() && i.y.is_none();
-            let by_cell = i.species.is_none() && i.x.is_some() && i.y.is_some() && i.index == 0;
+            let by_cell =
+                i.species.is_none() && i.x.is_some() && i.y.is_some() && i.index.is_none();
             if !(by_species || by_cell) {
                 return Err(ScriptError::InspectTarget);
             }
@@ -811,14 +812,14 @@ mod tests {
         #[allow(clippy::cast_possible_truncation)]
         let near = InspectSpec {
             species: None,
-            index: 0,
+            index: None,
             x: Some(x as i64),
             y: Some(y as i64),
             ..spec.clone()
         };
         assert_eq!(near.pick(&w).unwrap(), ids[1]);
         let past = InspectSpec {
-            index: 3,
+            index: Some(3),
             ..spec.clone()
         };
         assert!(matches!(
@@ -842,6 +843,7 @@ mod tests {
             "[inspect]\nx = 4",
             "[inspect]\nspecies = \"neon_tetra\"\nx = 4\ny = 4",
             "[inspect]\nx = 4\ny = 4\nindex = 1",
+            "[inspect]\nx = 4\ny = 4\nindex = 0",
         ] {
             assert!(
                 matches!(Script::parse(bad), Err(ScriptError::InspectTarget)),

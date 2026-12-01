@@ -99,3 +99,29 @@ fn an_inspect_table_that_finds_no_creature_fails() {
         "{stderr}"
     );
 }
+
+/// Captures `source` with and without its card; true if the card is drawn.
+fn card_drawn(name: &str, source: &str) -> Option<bool> {
+    let script = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("inspect_{name}.toml"));
+    std::fs::write(&script, source).unwrap();
+    let (_, pixels) = capture(&script, name)?;
+    Some(count(&pixels, TRACK) > 100)
+}
+
+#[test]
+fn an_inspect_on_the_tick_its_creature_is_added_draws_the_card() {
+    // All defaults: tick 0, no `ticks`.
+    let all_defaults = "[world]\nwidth = 80\nheight = 45\nwater_level = 1.0\n\
+        [[creature]]\nspecies = \"neon_tetra\"\nx = 40\ny = 22\n\
+        [inspect]\nspecies = \"neon_tetra\"\n";
+    if let Some(drawn) = card_drawn("same_tick_zero", all_defaults) {
+        assert!(drawn, "the card is drawn on tick 0");
+    }
+    // The creature and the card both on the frame's tick 10.
+    let ten = "ticks = 10\n[world]\nwidth = 80\nheight = 45\nwater_level = 1.0\n\
+        [[creature]]\ntick = 10\nspecies = \"neon_tetra\"\nx = 40\ny = 22\n\
+        [inspect]\ntick = 10\nspecies = \"neon_tetra\"\n";
+    if let Some(drawn) = card_drawn("same_tick_ten", ten) {
+        assert!(drawn, "the card is drawn on tick 10");
+    }
+}
