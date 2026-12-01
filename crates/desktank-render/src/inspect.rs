@@ -1445,9 +1445,9 @@ mod tests {
         let territorial = w.add_creature(betta, 60, 40).unwrap();
         let territorial = live(&w, Inspected::Creature(territorial)).unwrap();
         let labels: Vec<_> = territorial.needs.iter().map(|b| b.label).collect();
-        assert_eq!(labels, ["Hunger", "Territory"]);
-        let frog = w.species().id("african_dwarf_frog").unwrap();
-        let fish = w.add_creature(frog, 80, 40).unwrap();
+        assert_eq!(labels, ["Hunger", "Territory", "Air"]);
+        let blinker = w.species().id("blinker").unwrap();
+        let fish = w.add_creature(blinker, 80, 40).unwrap();
         assert_eq!(live(&w, Inspected::Creature(fish)).unwrap().needs, []);
         assert_eq!(
             live(&w, Inspected::Cell { x: 10, y: 60 }).unwrap().needs,
@@ -1455,8 +1455,8 @@ mod tests {
         );
         // The Needs heading is the section's only mark when it is empty:
         // no bars, no heading.
-        let (frog_page, _) = build_live(&live(&w, Inspected::Creature(fish)).unwrap(), true);
-        assert!(frog_page.size.1 < with.size.1);
+        let (plain_page, _) = build_live(&live(&w, Inspected::Creature(fish)).unwrap(), true);
+        assert!(plain_page.size.1 < with.size.1);
     }
 
     #[test]
@@ -1551,13 +1551,22 @@ mod tests {
         let (mut w, id) = gourami(false);
         let card = live(&w, Inspected::Creature(id)).unwrap();
         let labels: Vec<_> = card.needs.iter().map(|b| b.label).collect();
-        assert_eq!(labels, ["Hunger", "Shelter"]);
+        assert_eq!(labels, ["Hunger", "Shelter", "Air"]);
         let readings = w.creature_needs(w.creature(id).unwrap());
         for (bar, reading) in card.needs.iter().zip(&readings) {
             assert_eq!(*bar, NeedBar::of(*reading));
         }
-        // Hunger starts comfortable and Shelter starts full.
-        assert_eq!(bars_of(&card), [38, needs::LEVELS]);
+        // Hunger starts comfortable and Shelter starts full. A new
+        // gourami's first breath falls due within a second, so Air starts
+        // half-way.
+        let [hunger, shelter, air] = bars_of(&card)[..] else {
+            panic!("three bars");
+        };
+        assert_eq!((hunger, shelter), (38, needs::LEVELS));
+        assert!(
+            (needs::LEVELS / 2 - 1..=needs::LEVELS / 2 + 1).contains(&air),
+            "{air}"
+        );
 
         // With no cover in the tank the shelter bar only falls, and shows
         // the decline.
