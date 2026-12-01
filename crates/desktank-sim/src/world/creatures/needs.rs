@@ -180,6 +180,12 @@ impl State {
         }
     }
 
+    /// Whether the next choice reads company: a decision is due, or the
+    /// creature is idle or keeping up with its mates.
+    pub(super) fn wants_company(self) -> bool {
+        self.remaining <= 1 || matches!(self.action, Action::Idle | Action::School)
+    }
+
     /// Drop the old decision while keeping the observations.
     pub(super) fn interrupt(&mut self) {
         self.remaining = 0;
@@ -229,11 +235,13 @@ impl State {
         [action, remaining, observed]: [u8; 3],
         weights: Option<NeedWeights>,
     ) -> Option<Self> {
+        // Before v24 one byte held the company of a schooler or the exposure
+        // of a sheltering fish. A species that now weights neither, or that
+        // took up social since, keeps what it can and starts the rest anew.
         let (social, exposure) = match weights {
-            Some(w) if w.social > 0 && w.shelter == 0 => (observed, 0),
-            Some(w) if w.shelter > 0 && w.social == 0 => (0, observed),
-            _ if observed == 0 => (0, 0),
-            _ => return None,
+            Some(w) if w.social > 0 => (observed, 0),
+            Some(w) if w.shelter > 0 => (0, observed),
+            _ => (0, 0),
         };
         Self::decode(NeedState {
             action,
@@ -1010,13 +1018,16 @@ mod tests {
         let load = |source: &str| crate::SpeciesTable::from_toml_sources(&[source], &materials);
         assert!(load(gourami).is_ok());
         assert!(load(&gourami.replace("shelter = 120", "social = 50")).is_err());
-        assert!(load(&gourami.replace("hunger = 150\n", "")).is_ok());
+        // Leaving out hunger would leave its food unsteered.
+        assert!(load(&gourami.replace("hunger = 150\n", "")).is_err());
+        let worm = include_str!("../../../../../assets/species/live_bloodworm.toml");
+        assert!(load(&format!("{worm}\n[needs]\nshelter = 100\n")).is_ok());
         assert!(load(&gourami.replace("hunger = 150\nshelter = 120", "")).is_err());
         let tetra = include_str!("../../../../../assets/species/neon_tetra.toml");
         assert!(load(&tetra.replace("social = 100", "social = 0")).is_err());
         let both = tetra.replace("social = 100", "social = 100\nshelter = 50");
         assert!(load(&both).is_ok());
-        assert!(load(&both.replace("hunger = 180", "hunger = 0")).is_ok());
+        assert!(load(&both.replace("hunger = 180", "hunger = 0")).is_err());
         assert!(load(&both.replace("\"schooling\"", "\"shoaling\"")).is_ok());
     }
 

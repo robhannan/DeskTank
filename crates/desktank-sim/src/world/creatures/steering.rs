@@ -485,7 +485,10 @@ impl World {
         let food = c.food.map(|i| self.food_steering_target(k, c, i));
         if let Some(weights) = k.needs {
             let food = food.or_else(|| self.chase_target(k, c));
-            let shoal = (k.shoaling && weights.social > 0).then(|| self.shoal_company(k, c));
+            // Only a decision, or keeping up with mates, needs the company: a
+            // shoaler busy with something else skips the scan of its mates.
+            let shoal = (k.shoaling && weights.social > 0 && c.needs.wants_company())
+                .then(|| self.shoal_company(k, c));
             let action = self.choose_need_action(k, c, food, shoal.as_ref(), rng);
             let straying = c.stray > 0;
             c.stray = c.stray.saturating_sub(1);

@@ -1057,6 +1057,17 @@ fn validate(
         if w.hunger == 0 && w.social == 0 && w.shelter == 0 {
             return Err(invalid("needs must weight at least one need"));
         }
+        // Food and chases reach steering through the hunger need, so a
+        // creature without one must have nothing to eat, hunt or drive off.
+        if w.hunger == 0
+            && (!d.diet.is_empty()
+                || d.prey_cm.is_some()
+                || d.temperament == Temperament::Territorial)
+        {
+            return Err(invalid(
+                "only a creature that eats, hunts and defends nothing may leave out hunger",
+            ));
+        }
         if (w.social > 0
             && !matches!(
                 d.temperament,
