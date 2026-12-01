@@ -630,7 +630,7 @@ mod tests {
     use super::super::{BITE, SEARCH_EVERY, to_i64};
     use super::NeedLevel::{Comfortable, Critical, Low, Middling};
     use super::*;
-    use crate::{CreatureId, MaterialTable, WorldConfig, save};
+    use crate::{CreatureId, MaterialTable, Rect, WorldConfig, save};
 
     fn tank(fish: &[(i64, i64)]) -> (World, Vec<CreatureId>) {
         let mut world =
@@ -680,7 +680,7 @@ mod tests {
         (world, fish)
     }
 
-    fn oto_obstacle_tank(seed: u64) -> World {
+    fn oto_obstacle_tank(seed: u64, rocks: &[Rect]) -> World {
         let mut world = World::new(
             WorldConfig {
                 width: 160,
@@ -692,26 +692,25 @@ mod tests {
         )
         .unwrap();
         let rock = world.materials().id("rock").unwrap();
-        world
-            .fill_rect(
-                crate::Rect {
-                    x0: 60,
-                    y0: 66,
-                    x1: 72,
-                    y1: 80,
-                },
-                rock,
-                crate::Brush::Replace,
-            )
-            .unwrap();
-        assert!(world.set_anchored(world.body_at(60, 66).unwrap(), true));
+        for &rect in rocks {
+            world.fill_rect(rect, rock, crate::Brush::Replace).unwrap();
+            let body = world.body_at(rect.x0, rect.y0).unwrap();
+            assert!(world.set_anchored(body, true));
+        }
         world
     }
+
+    const FLOOR_ROCK: Rect = Rect {
+        x0: 60,
+        y0: 66,
+        x1: 72,
+        y1: 80,
+    };
 
     #[test]
     fn a_hungry_otocinclus_crawls_over_rock_to_eat() {
         for seed in [1, 2, 3, 7] {
-            let mut world = oto_obstacle_tank(seed);
+            let mut world = oto_obstacle_tank(seed, &[FLOOR_ROCK]);
             let species = world.species().id("otocinclus").unwrap();
             let fish = world.add_creature(species, 40, 77).unwrap();
             let wafer = world.materials().id("algae_wafer").unwrap();
@@ -729,7 +728,7 @@ mod tests {
     #[test]
     fn a_fed_otocinclus_crawls_over_rock_to_rejoin_company() {
         for seed in [1, 2, 3, 7] {
-            let mut world = oto_obstacle_tank(seed);
+            let mut world = oto_obstacle_tank(seed, &[FLOOR_ROCK]);
             let species = world.species().id("otocinclus").unwrap();
             let fish = world.add_creature(species, 96, 77).unwrap();
             let mate = world.add_creature(species, 30, 77).unwrap();
@@ -746,6 +745,55 @@ mod tests {
                 }),
                 "seed {seed}: fish failed to rejoin its mate"
             );
+        }
+    }
+
+    #[test]
+    fn a_hungry_otocinclus_leaves_an_overhang_to_eat() {
+        let slab = Rect {
+            x0: 70,
+            y0: 50,
+            x1: 110,
+            y1: 56,
+        };
+        let low_slab = Rect {
+            y0: 64,
+            y1: 70,
+            ..slab
+        };
+        let pillar = Rect {
+            x0: 60,
+            x1: 72,
+            y1: 80,
+            ..slab
+        };
+        let shelf = Rect { x0: 72, ..slab };
+        let cases: [(_, &[_], _, _); 4] = [
+            ("slab", &[slab], (90, 47), 90),
+            ("slab with food to the left", &[slab], (90, 47), 40),
+            ("low slab", &[low_slab], (90, 61), 90),
+            (
+                "cave approached from the left",
+                &[pillar, shelf],
+                (40, 77),
+                90,
+            ),
+        ];
+        for (name, rocks, (x, y), food_x) in cases {
+            for seed in [1, 2, 3, 7, 11, 13] {
+                let mut world = oto_obstacle_tank(seed, rocks);
+                let species = world.species().id("otocinclus").unwrap();
+                let fish = world.add_creature(species, x, y).unwrap();
+                let wafer = world.materials().id("algae_wafer").unwrap();
+                world.set_cell(food_x, 79, wafer).unwrap();
+                assert!(
+                    (0..1500).any(|_| {
+                        world.tick();
+                        world.creature(fish).unwrap().eaten() > 0
+                    }),
+                    "{name}, seed {seed}: wafer still uneaten"
+                );
+            }
         }
     }
 

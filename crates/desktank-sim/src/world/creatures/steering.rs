@@ -55,6 +55,20 @@ impl World {
         let (turn, band) = (c.turn, c.band());
         let free = |dx, dy| self.fits(k, turn, c.x + dx * ONE, c.y + dy * ONE, band);
         let face = self.support_face(k, turn, c.x, c.y, band);
+        // A swimmer can drop from an overhang towards a target below it.
+        // The first step clears the ceiling so the crawler can sink on
+        // subsequent steps, even where it still has diagonal support.
+        if k.swim_every > 0
+            && face == Some((0, -1))
+            && target.is_some_and(|(_, y)| {
+                let reach = i32::try_from(k.reach).unwrap_or(0) * ONE;
+                y - c.y > extent(k, turn).1 * ONE / 2 + reach
+            })
+            && self.fits(k, 0, c.x, c.y + ONE, band)
+        {
+            (c.y, c.turn, c.vx, c.vy) = (c.y + ONE, 0, 0, 0);
+            return;
+        }
         let heading = if (c.vx, c.vy) != (0, 0)
             && (face.is_some() || self.at_corner(k, turn, c.x, c.y, band))
         {
