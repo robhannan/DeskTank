@@ -1,3 +1,4 @@
+use super::super::super::centre_of;
 use super::super::super::pursuit::SENSE_EVERY;
 use super::*;
 use crate::rng::chunk_stream;
@@ -57,6 +58,9 @@ fn a_clear_claim_leaves_room_for_idle_forage_and_patrol() {
             Action::Forage,
             "{name}"
         );
+        // A fish with an appetite goes for food, not for a look round its
+        // claim, so the patrol part is for a fed one.
+        c.satiety = FULL;
 
         // A diagonal wander aim inside the old bounding rectangle is
         // outside the radius. Patrolling steers to a point in the claim.
@@ -298,5 +302,243 @@ fn a_distant_hunt_is_not_lost_to_idle_wandering() {
     c.quarry = Some(CreatureId(900));
     for seed in 1..64 {
         assert_eq!(choose(&c, seed), Action::Forage, "seed {seed}");
+    }
+}
+
+/// How many of 64 individuals with the given satiety take food a cell
+/// away at full pressure, with the claim empty or a rival lingering in it
+/// while the fish rests from a drive.
+fn forage_counts(name: &str, satiety: u16) -> [usize; 2] {
+    let (mut world, fish) = territory_tank(name);
+    add_rival(&mut world, fish);
+    snapshot(&mut world);
+    let original = world.creature(fish).unwrap();
+    let k = world.grown_kind(original).unwrap();
+    let rival = world.find_intruder(&k, original).unwrap();
+    [false, true].map(|lingering| {
+        (16..80)
+            .filter(|&id| {
+                let mut c = original.clone();
+                c.id = CreatureId(id);
+                c.satiety = satiety;
+                c.needs.territory_pressure = 100;
+                c.needs.interrupt();
+                if lingering {
+                    // Resting after a drive, so it cannot start another yet.
+                    c.pursuit = 60;
+                }
+                let food = Some((c.x + ONE, c.y, k.top));
+                let seen = lingering.then_some(Intruder {
+                    id: rival.id,
+                    distance: rival.distance,
+                });
+                let mut rng = chunk_stream(world.seed, world.tick, 99);
+                world.choose_need_action(&k, &mut c, food, None, seen, &mut rng) == Action::Forage
+            })
+            .count()
+    })
+}
+
+#[test]
+fn a_starving_fish_takes_food_beside_it_however_crowded_its_claim() {
+    // Before the fix a flowerhorn and a betta never did, and an angelfish
+    // and a pea puffer did only in 4 and 16 of the 64.
+    for name in TERRITORIAL {
+        assert_eq!(forage_counts(name, 0), [64, 64], "{name}");
+    }
+}
+
+#[test]
+fn a_lingering_rival_adds_no_pressure_while_the_fish_rests() {
+    for name in TERRITORIAL {
+        let (mut world, fish) = territory_tank(name);
+        add_rival(&mut world, fish);
+        snapshot(&mut world);
+        let k = world.grown_kind(world.creature(fish).unwrap()).unwrap();
+        let sample = |pursuit| {
+            let mut c = world.creature(fish).unwrap().clone();
+            (c.needs.action, c.needs.territory_pressure) = (Action::Patrol, 40);
+            c.pursuit = pursuit;
+            world.observe_territory(&k, &mut c).unwrap();
+            c.needs.territory_pressure
+        };
+        assert_eq!(sample(60), 40, "{name} resting");
+        assert_eq!(sample(0), 48, "{name} ready to drive again");
+    }
+}
+
+#[test]
+fn a_starving_fish_eats_within_half_a_minute_with_a_rival_in_its_claim() {
+    for name in TERRITORIAL {
+        let (mut world, fish) = territory_tank(name);
+        let rival = add_rival(&mut world, fish);
+        let (rx, ry) = {
+            let r = world.creature(rival).unwrap();
+            (r.x, r.y)
+        };
+        let food = world
+            .materials()
+            .id(match name {
+                "flowerhorn" => "sinking_pellet",
+                "pea_puffer" => "bloodworm",
+                _ => "flake_food",
+            })
+            .unwrap();
+        let c = world.creature_mut(fish).unwrap();
+        (c.satiety, c.needs.territory_pressure) = (0, 100);
+        let (fx, fy) = (i64::from(c.x / ONE) + 4, i64::from(c.y / ONE));
+        let mut ate_at = None;
+        for tick in 0..30 * 20 {
+            // The rival stays put, so it lingers in the claim all the time.
+            let r = world.creature_mut(rival).unwrap();
+            (r.x, r.y) = (rx, ry);
+            if tick % 10 == 0 {
+                world
+                    .set_cell(
+                        usize::try_from(fx).unwrap(),
+                        usize::try_from(fy).unwrap(),
+                        food,
+                    )
+                    .unwrap();
+            }
+            world.tick();
+            if world.creature(fish).unwrap().eaten() > 0 {
+                ate_at = Some(tick);
+                break;
+            }
+        }
+        assert!(ate_at.is_some(), "{name} never ate");
+    }
+}
+
+/// Per-mille of a run a territorial fish spends with an empty stomach and
+/// patrolling, when it shares a tank with goldfish that wander through its
+/// claim and pellets are sprinkled every 100 seconds.
+fn crowded_run(name: &str, width: usize, goldfish: usize, seed: u64) -> (u64, u64) {
+    let mut world = World::new(
+        WorldConfig {
+            width,
+            height: 96,
+            seed,
+            water_level: 0.95,
+        },
+        MaterialTable::builtin().unwrap(),
+    )
+    .unwrap();
+    let species = world.species().id(name).unwrap();
+    let row = if name == "betta" { 18 } else { 42 };
+    let middle = to_i64(width) / 2;
+    let fish = world.add_creature(species, middle, row).unwrap();
+    let common = world.species().id("common_goldfish").unwrap();
+    for i in 0..goldfish {
+        let x = middle + 6 + 5 * i64::try_from(i).unwrap();
+        world.add_creature(common, x, row).unwrap();
+    }
+    world.creature_mut(fish).unwrap().next_breath = u64::MAX / 2;
+    let pellet = world.materials().id("sinking_pellet").unwrap();
+    let ticks = 30 * 60 * 20;
+    let (mut hungry, mut patrol) = (0, 0);
+    for tick in 0..ticks {
+        if tick % (100 * 20) == 0 {
+            crate::cheats::feed_with(&mut world, pellet);
+        }
+        world.tick();
+        let c = world.creature(fish).unwrap();
+        hungry += u64::from(c.satiety == 0);
+        patrol += u64::from(c.needs.action == Action::Patrol);
+    }
+    (hungry * 1000 / ticks, patrol * 1000 / ticks)
+}
+
+#[test]
+fn a_crowded_tank_does_not_leave_a_territorial_fish_hungry() {
+    // Averages over four seeds. Without a territory need (the base layer) the
+    // fish was at zero satiety for 13 per mille of the run (flowerhorn) and
+    // 80 (betta). With the rest-time pressure and unbounded patrol of the
+    // first version of this layer it was 251 and 78, and the flowerhorn
+    // patrolled for 72 to 96 per cent of the run.
+    for (name, width, goldfish, hungry, patrolling) in
+        [("flowerhorn", 120, 3, 100, 600), ("betta", 70, 5, 125, 600)]
+    {
+        let runs = (1..=4).map(|seed| crowded_run(name, width, goldfish, seed));
+        let (h, p) = runs.fold((0, 0), |(h, p), (a, b)| (h + a, p + b));
+        assert!(h / 4 <= hungry, "{name}: {} per mille hungry", h / 4);
+        assert!(
+            p / 4 <= patrolling,
+            "{name}: {} per mille patrolling",
+            p / 4
+        );
+    }
+}
+
+#[test]
+fn a_fed_fish_still_drives_off_a_fresh_rival() {
+    for name in TERRITORIAL {
+        let (mut world, fish) = territory_tank(name);
+        let rival = add_rival(&mut world, fish);
+        snapshot(&mut world);
+        let original = world.creature(fish).unwrap();
+        let k = world.grown_kind(original).unwrap();
+        let seen = world.find_intruder(&k, original).unwrap();
+        assert_eq!(seen.id, rival, "{name}");
+        for id in 16..48 {
+            let mut c = original.clone();
+            c.id = CreatureId(id);
+            (c.satiety, c.needs.territory_pressure) = (FULL, 0);
+            c.needs.interrupt();
+            // Food sits right beside it. Being fed, it still turns on the rival.
+            let food = Some((c.x + ONE, c.y, k.top));
+            let seen = Some(Intruder {
+                id: seen.id,
+                distance: seen.distance,
+            });
+            let mut rng = chunk_stream(world.seed, world.tick, 99);
+            let action = world.choose_need_action(&k, &mut c, food, None, seen, &mut rng);
+            assert_eq!(action, Action::Patrol, "{name} {id}");
+            assert_eq!(c.quarry, Some(rival), "{name} {id}");
+        }
+    }
+}
+
+#[test]
+fn a_curious_fish_on_a_rival_free_patrol_goes_to_the_cursor() {
+    for name in ["betta", "pea_puffer"] {
+        let (mut world, fish) = territory_tank(name);
+        let c = world.creature(fish).unwrap().clone();
+        let k = world.grown_kind(&c).unwrap();
+        let (fx, fy) = (i64::from(c.x / ONE), i64::from(c.y / ONE));
+        // Three body lengths off: past where it hovers, within its sense.
+        let cursor = (fx + 3 * i64::from(k.w), fy);
+        world.set_creature_cursor(Some(cursor));
+        // The fish takes an interest in the cursor for part of each cycle.
+        let tick = (0..2000)
+            .find(|&t| super::super::super::steering::interested(world.seed, fish, t))
+            .unwrap();
+        world.tick = tick - tick % SENSE_EVERY + SENSE_EVERY - u64::from(fish.0);
+        assert!(super::super::super::steering::interested(
+            world.seed, fish, world.tick
+        ));
+        snapshot(&mut world);
+
+        let mut c = c;
+        c.satiety = FULL;
+        c.needs.territory_pressure = 90;
+        // Aim the wander target away from the cursor.
+        (c.tx, c.ty, c.retarget) = (c.x - 3 * ONE, c.y, 9);
+        let mut rng = chunk_stream(world.seed, world.tick, 99);
+        let (x, y, speed) = world.steering_target(&k, &mut c, None, &mut rng);
+        assert_eq!(c.needs.action, Action::Patrol, "{name}");
+        assert_eq!(c.quarry, None, "{name}");
+        let (px, py) = (c.x, c.y);
+        assert_eq!(speed, k.cruise, "{name}");
+        assert!(x > px, "{name} heads for the cursor, not the wander target");
+        assert!(dist(x - px, y - py) > 0, "{name}");
+        // It still stays in the claim.
+        let (hx, hy) = c.home.unwrap();
+        let radius = i64::from(k.territory * ONE);
+        assert!(
+            dist(x - centre_of(i64::from(hx)), y - centre_of(i64::from(hy))) <= radius,
+            "{name}"
+        );
     }
 }

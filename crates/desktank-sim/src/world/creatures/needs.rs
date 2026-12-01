@@ -493,6 +493,11 @@ impl World {
         c.needs.territory_pressure = if intruder.is_some() {
             if patrolling && self.driving_intruder(k, c) {
                 pressure.saturating_sub(PATROL_RECOVERY)
+            } else if c.quarry.is_none() && c.pursuit > 0 {
+                // Resting after a chase: the fish can't drive the rival again
+                // yet, so a rival that lingers adds no pressure. Otherwise a
+                // crowded claim would stay at full pressure.
+                pressure
             } else {
                 (pressure + INTRUSION_STEP).min(PERCENT)
             }
@@ -681,7 +686,10 @@ impl World {
             let urgency = u64::from(pressure.max(INTRUDER_URGENCY));
             benefit(urgency * weight / 100, rival.distance)
         } else {
-            u64::from(pressure) * weight / 100
+            // A hungry fish with food in reach doesn't browse a clear claim.
+            // The more it wants to eat, the less the claim pulls: a fresh
+            // rival can still cost a meal, but a crowded tank can't starve it.
+            u64::from(pressure) * weight / 100 * (u64::from(PERCENT) - appetite(c)) / 100
         })
     }
 

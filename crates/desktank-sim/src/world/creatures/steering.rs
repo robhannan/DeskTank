@@ -714,6 +714,13 @@ impl World {
                 if let Some(target) = self.chase_target(k, c) {
                     self.steer_to_quarry_band(k, c);
                     Some(target)
+                } else if k.curious
+                    && let Some((x, y, speed)) = self.curious_cursor_target(k, c)
+                {
+                    // A rival-free patrol keeps a curious fish's interest in
+                    // the cursor, though it does not follow it out of the claim.
+                    let (x, y) = self.within_claim(k, c, x, y);
+                    Some((x, y, speed))
                 } else {
                     Some(self.patrol_target(k, c))
                 }
@@ -725,21 +732,31 @@ impl World {
     /// Use the usual wander target, keeping the aim inside the radius of
     /// the claim when a draw in its bounding rectangle lands outside it.
     fn patrol_target(&self, k: &Kind, c: &mut Creature) -> (i32, i32, i32) {
-        if let Some((hx, hy)) = c.home {
-            let (hx, hy) = (centre_of(i64::from(hx)), centre_of(i64::from(hy)));
-            let (dx, dy) = (i64::from(c.tx - hx), i64::from(c.ty - hy));
-            let distance = dist(c.tx - hx, c.ty - hy);
-            let radius = i64::from(k.territory * ONE);
-            if distance > radius {
-                let x = hx + i32::try_from(dx * radius / distance).unwrap_or_default();
-                let y = hy + i32::try_from(dy * radius / distance).unwrap_or_default();
-                (c.tx, c.ty) = self.clamp_to_swim_zone(k, c, x, y);
-                if dist(c.tx - hx, c.ty - hy) > radius {
-                    (c.tx, c.ty) = self.clamp_to_swim_zone(k, c, hx, hy);
-                }
-            }
-        }
+        (c.tx, c.ty) = self.within_claim(k, c, c.tx, c.ty);
         self.wander_target(k, c)
+    }
+
+    /// The point nearest `(x, y)` inside the radius of `c`'s claim, or
+    /// `(x, y)` itself when it is inside already or there is no claim.
+    fn within_claim(&self, k: &Kind, c: &Creature, x: i32, y: i32) -> (i32, i32) {
+        let Some((hx, hy)) = c.home else {
+            return (x, y);
+        };
+        let (hx, hy) = (centre_of(i64::from(hx)), centre_of(i64::from(hy)));
+        let (dx, dy) = (i64::from(x - hx), i64::from(y - hy));
+        let distance = dist(x - hx, y - hy);
+        let radius = i64::from(k.territory * ONE);
+        if distance <= radius {
+            return (x, y);
+        }
+        let x = hx + i32::try_from(dx * radius / distance).unwrap_or_default();
+        let y = hy + i32::try_from(dy * radius / distance).unwrap_or_default();
+        let (x, y) = self.clamp_to_swim_zone(k, c, x, y);
+        if dist(x - hx, y - hy) > radius {
+            self.clamp_to_swim_zone(k, c, hx, hy)
+        } else {
+            (x, y)
+        }
     }
 
     /// Heading for the wander target: a live-food swimmer at its own pace,

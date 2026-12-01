@@ -140,11 +140,16 @@
     Live bloodworms and live brine shrimp have Shelter alone.
   - Angelfish, bettas, flowerhorns and pea puffers weigh Hunger against
     Territory (#437). Adults sample for intruders every half second.
-    An unchallenged rival adds eight points of territory pressure.
-    A clear claim removes four, or eight while the fish is patrolling.
-    Driving off a rival also removes eight points per sample. Inspect
-    shows 100% minus the pressure. At 50% satisfaction or below, a fish
-    can patrol inside its claim even when it sees no rival.
+    An unchallenged rival adds eight points of territory pressure,
+    except while the fish rests after a chase and can't drive it off yet
+    (the pressure holds). A clear claim removes four, or eight while the
+    fish is patrolling. Driving off a rival also removes eight points per
+    sample. Inspect shows 100% minus the pressure. At 50% satisfaction or
+    below, a fish can patrol inside its claim even when it sees no rival;
+    the more it wants to eat, the less that patrol pulls, so a starving
+    fish with food in reach eats rather than browses its claim, and a
+    crowded tank can't stop it feeding. A curious fish on such a patrol
+    still goes to a nearby cursor, but not out of its claim.
   - shoaling for shoalers: each wanders on its own and often picks a
     target near a mate of its own stage (young with young, adults with
     adults). A straggler aims near its closest such mate. Surface
