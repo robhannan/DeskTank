@@ -503,11 +503,13 @@ fn crowded_run(name: &str, width: usize, crowd: &Crowd, seed: u64) -> Run {
 fn a_crowded_tank_does_not_leave_a_territorial_fish_hungry() {
     // Averages over seeds. Without a territory need (the base layer) the
     // flowerhorn was at zero satiety for 13 per mille of the run and the
-    // betta for 48. With the rest-time pressure and unbounded patrol of the
-    // first version of this layer it was 251 and 78, and the flowerhorn
-    // patrolled for 72 to 96 per cent of the run. The betta breathes air
-    // here: a fish that skims the surface on every tick never decides
-    // between food and its claim at all.
+    // betta, breathing as here, for about 29 over these eight seeds. This
+    // layer leaves the betta near 47, so its bound of 72 is about 2.5 times
+    // the base. The first version of this layer, with pressure held through
+    // rests and unbounded patrol, left the flowerhorn at 251, patrolling for
+    // 72 to 96 per cent of the run. The betta breathes air here: a fish that
+    // skims the surface on every tick never decides between food and its
+    // claim at all.
     for (name, width, goldfish, seeds, hungry, patrolling) in [
         ("flowerhorn", 120, 3, 4, 100, 600),
         ("betta", 70, 5, 8, 72, 600),

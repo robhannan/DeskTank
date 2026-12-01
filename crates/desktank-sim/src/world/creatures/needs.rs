@@ -675,7 +675,7 @@ impl World {
     }
 
     /// Whether a fish may browse its claim: its home is under enough
-    /// pressure, and it isn't resting from a drive with the rival still about,
+    /// pressure, and it isn't resting from a chase (a drive or a hunt),
     /// which would keep it from food as long as a rival keeps returning.
     fn browses_claim(c: &Creature) -> bool {
         let resting = c.quarry.is_none() && c.pursuit > 0;
