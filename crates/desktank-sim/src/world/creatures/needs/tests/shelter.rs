@@ -416,3 +416,102 @@ fn hunters_lose_sight_of_hidden_live_food_and_can_still_swallow_it_on_contact() 
         assert_eq!(touching[0].eaten(), 1, "{name}");
     }
 }
+
+/// A cherry shrimp on a bed with a stem 25 cells to its right, behind a wall
+/// too tall to climb: cover it senses and can never reach.
+fn walled_off_cover() -> (World, CreatureId) {
+    let (mut world, id) = tank("cherry_shrimp", STEM - 70);
+    let band = world.creature(id).unwrap().band();
+    world.set_build_band(Some(band));
+    fill(&mut world, "rock", STEM - 55..STEM - 51, 16..BED);
+    world.set_build_band(Some(band.checked_sub(2).unwrap_or(band + 2)));
+    fill(&mut world, "stem", STEM - 45..STEM - 44, 24..BED);
+    world.set_build_band(None);
+    let creature = world.creature_mut(id).unwrap();
+    creature.satiety = FULL;
+    creature.needs.exposure = PERCENT;
+    (world, id)
+}
+
+/// The searches for cover a walker makes in `ticks` ticks while held at
+/// `exposure` beside cover it can never reach.
+fn searches_beside_unreachable_cover(exposure: u8, ticks: usize) -> u64 {
+    let (mut world, id) = walled_off_cover();
+    let creature = world.creature(id).unwrap().clone();
+    let kind = world.grown_kind(&creature).unwrap();
+    assert_eq!(
+        world.find_cover_within(&kind, &creature, SHELTER_SENSE),
+        None,
+        "the wall keeps it from the stem"
+    );
+    COVER_SEARCHES.with(|n| n.set(0));
+    for _ in 0..ticks {
+        world.tick();
+        let creature = world.creature_mut(id).unwrap();
+        // Hold its exposure and place: it has found no cover in all that time.
+        creature.needs.exposure = exposure;
+        creature.satiety = FULL;
+    }
+    assert!(!in_cover(&world, id), "it never reached the stem");
+    COVER_SEARCHES.with(std::cell::Cell::get)
+}
+
+#[test]
+fn a_walker_that_wants_unreachable_cover_searches_in_one_window_in_three() {
+    let ticks = 3000;
+    let searches = searches_beside_unreachable_cover(PERCENT / 2 + 20, ticks);
+    // At most three looks (every half second) in each 24-tick window, and
+    // one window in three: well under the three hundred a look at every
+    // decision would make.
+    let windows = ticks / (24 * 3) + 1;
+    assert!(searches > 0, "it does still look");
+    assert!(
+        u64::try_from(3 * windows).unwrap() >= searches,
+        "{searches} searches in {ticks} ticks"
+    );
+}
+
+#[test]
+fn a_wholly_exposed_walker_with_unreachable_cover_searches_in_one_window_in_twenty_four() {
+    let ticks = 3000;
+    let searches = searches_beside_unreachable_cover(PERCENT, ticks);
+    let windows = ticks / (24 * 24) + 1;
+    assert!(searches > 0, "it does still look");
+    assert!(
+        u64::try_from(3 * windows).unwrap() >= searches,
+        "{searches} searches in {ticks} ticks"
+    );
+}
+
+#[test]
+fn a_search_with_no_plant_in_reach_does_no_walking() {
+    // Plants further off than a walker can walk are told apart from cover
+    // it could reach before it takes a step.
+    let (mut world, id) = tank("cherry_shrimp", 10);
+    let band = world.creature(id).unwrap().band();
+    world.set_build_band(Some(band.checked_sub(2).unwrap_or(band + 2)));
+    fill(&mut world, "stem", STEM + 50..STEM + 51, 24..BED);
+    world.set_build_band(None);
+    let creature = world.creature(id).unwrap().clone();
+    let kind = world.grown_kind(&creature).unwrap();
+    let fits = || FITS_CALLS.with(std::cell::Cell::get);
+    let before = fits();
+    assert_eq!(
+        world.find_cover_within(&kind, &creature, SHELTER_SENSE),
+        None
+    );
+    assert_eq!(fits(), before, "no walk when no plant is within reach");
+
+    // The same stem within reach is walked to.
+    let (mut world, id) = tank("cherry_shrimp", STEM - 20);
+    shelter_by_the_bed(&mut world, id);
+    let creature = world.creature(id).unwrap().clone();
+    let kind = world.grown_kind(&creature).unwrap();
+    let before = fits();
+    assert!(
+        world
+            .find_cover_within(&kind, &creature, SHELTER_SENSE)
+            .is_some()
+    );
+    assert!(fits() > before);
+}

@@ -2802,6 +2802,8 @@ impl World {
     /// A surface crawler holds floaters' hanging roots as it does any
     /// plant; everything else passes through them (see the module docs).
     fn fits(&self, k: &Kind, turn: u8, x: i32, y: i32, band: u8) -> bool {
+        #[cfg(test)]
+        FITS_CALLS.with(|n| n.set(n.get() + 1));
         let (wide, tall) = extent(k, turn);
         let soft = k.zone != Zone::Surfaces;
         self.fits_box(wide, tall, x, y, Some(band), soft)
@@ -3091,6 +3093,12 @@ fn zone(k: &Kind, surface_row: usize, height: usize) -> (usize, usize) {
     let at = |f: f32| (f64::from(f) * water as f64).round() as usize;
     let (top, bottom) = (surface_row + at(k.depth[0]), surface_row + at(k.depth[1]));
     (top, bottom.max(top + 1).min(height))
+}
+
+// Calls to `World::fits` on this thread (tests bound the work of searches).
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FITS_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The band a depth (1/256 band) rounds to.

@@ -609,6 +609,7 @@ impl World {
         sense: i32,
     ) -> Option<(i32, i32, u8)> {
         match k.zone {
+            Zone::Surfaces | Zone::Bottom if !self.cover_in_reach(k, c, sense) => return None,
             Zone::Surfaces => return self.find_crawl_cover(k, c, sense),
             Zone::Bottom => return self.find_bed_cover(k, c, sense),
             Zone::Mid | Zone::Surface => {}
@@ -673,6 +674,45 @@ impl World {
         })
     }
 
+    /// A cheap look before a walker or crawler walks its contour in
+    /// search of cover: whether [`COVER_CELLS`] plant cells within
+    /// [`COVER_BANDS`] of its band lie anywhere near enough that a body
+    /// within `sense` cells of it could be in cover. When none do, no
+    /// walk can find cover, so it needn't be made. It is generous at the
+    /// edges (the box takes the body's longer side whichever way it
+    /// turns), so it never rejects a search that would have succeeded.
+    fn cover_in_reach(&self, k: &Kind, c: &Creature, sense: i32) -> bool {
+        let band = c.band();
+        let reach = i64::from(sense) + i64::from(k.w.max(k.h)) / 2 + 3 + to_i64(COVER_REACH);
+        let (cx, cy) = (i64::from(c.x >> 8), i64::from(c.y >> 8));
+        let clip = |v: i64, end: usize| usize::try_from(v.clamp(0, to_i64(end))).unwrap_or(0);
+        let (x0, x1) = (
+            clip(cx - reach, self.width),
+            clip(cx + reach + 1, self.width),
+        );
+        let (y0, y1) = (
+            clip(cy - reach, self.height),
+            clip(cy + reach + 1, self.height),
+        );
+        let mut memo = None;
+        let mut cells = 0;
+        for y in y0..y1 {
+            for i in y * self.width + x0..y * self.width + x1 {
+                if self.plants.part(self.cells[i].material).is_some()
+                    && self
+                        .plant_band_with(i, &mut memo)
+                        .is_some_and(|p| p.abs_diff(band) <= COVER_BANDS)
+                {
+                    cells += 1;
+                    if cells >= COVER_CELLS {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// Follow the bed in either direction, with the same one-row step up
     /// as the walker uses. A walker sinks over drops and cannot climb a
     /// sheer wall. Look for plant cover at each reachable foothold.
@@ -681,11 +721,17 @@ impl World {
         let (width, height) = extent(k, c.turn);
         let fits = |x, y| self.fits(k, c.turn, x, y, band);
         let limit = i64::from(sense * ONE);
+        // Falls to the nearest support below, if it is within sense.
         let ground = |x, mut y| {
-            while y - c.y < sense * ONE && fits(x, y + ONE) {
+            loop {
+                if !fits(x, y + ONE) {
+                    return (dist(x - c.x, y - c.y) <= limit).then_some(y);
+                }
+                if y - c.y >= sense * ONE {
+                    return None;
+                }
                 y += ONE;
             }
-            (dist(x - c.x, y - c.y) <= limit && !fits(x, y + ONE)).then_some(y)
         };
         let first = ground(c.x, c.y)?;
         let mut best: Option<(i64, i32, i32, u8)> = None;

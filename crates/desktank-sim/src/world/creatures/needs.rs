@@ -132,6 +132,16 @@ const SHOAL_REACH_LENGTHS: i64 = 4;
 const SHELTER_SAMPLE: u64 = super::pursuit::SENSE_EVERY;
 /// How far a fish that wants cover looks for it, in cells (20 cm).
 const SHELTER_SENSE: i32 = super::pursuit::HUNT_SENSE;
+/// A walker or crawler that wants cover and is not on its way to any has
+/// just looked for it and found none it can reach, and its search is a long
+/// walk along the bed or a surface. It looks again only in one window of
+/// [`SEARCH_WINDOW`] ticks (the longest commitment, so every window holds a
+/// decision) in every [`SEARCH_BACKOFF`] of them, and in every
+/// [`SEARCH_BACKOFF_EXPOSED`] once it is wholly exposed: it has looked for
+/// fifty seconds and found none.
+const SEARCH_WINDOW: u64 = MAX_COMMITMENT as u64 + 1;
+const SEARCH_BACKOFF: u64 = 3;
+const SEARCH_BACKOFF_EXPOSED: u64 = 24;
 /// Exposure points a look in open water adds (a 2% rise a second, so fifty
 /// seconds from sheltered to wholly exposed) and a look in cover takes off
 /// (five times as fast, so a hidden fish settles in at most ten seconds).
@@ -141,6 +151,12 @@ const SETTLE_STEP: u8 = 5;
 /// before its own boldness scales it. A fish already hiding stays until it
 /// has settled.
 const EXPOSURE_TOLERANCE: u64 = 30;
+
+// Searches for cover begun on this thread (tests bound their cost).
+#[cfg(test)]
+thread_local! {
+    pub(super) static COVER_SEARCHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Action {
@@ -538,11 +554,27 @@ impl World {
         }
         // Looking round is a sense like the others: the idle fish that
         // reconsiders every tick looks every half second, not every tick.
-        let due = c.needs.action != Action::Idle
-            || (self.tick + u64::from(c.id.0)).is_multiple_of(SHELTER_SAMPLE);
-        if !due {
+        // A walker or crawler that wants cover and is not already on its way
+        // to it has found none it can reach, and that search costs far more
+        // than a look at food: it looks in one window in a few (see
+        // [`SEARCH_WINDOW`]). A swimmer's look is a scan of the water around
+        // it and is made at every decision. The window follows the tick and
+        // the fish's id, so it needs no saved state.
+        let own_tick = self.tick + u64::from(c.id.0);
+        let backoff = if c.needs.exposure < PERCENT {
+            SEARCH_BACKOFF
+        } else {
+            SEARCH_BACKOFF_EXPOSED
+        };
+        let rested = !matches!(k.zone, Zone::Bottom | Zone::Surfaces)
+            || c.needs.action == Action::Cover
+            || (own_tick / SEARCH_WINDOW).is_multiple_of(backoff);
+        let due = c.needs.action != Action::Idle || own_tick.is_multiple_of(SHELTER_SAMPLE);
+        if !(due && rested) {
             return None;
         }
+        #[cfg(test)]
+        COVER_SEARCHES.with(|n| n.set(n.get() + 1));
         let (x, y, band) = self.find_cover_within(k, c, SHELTER_SENSE)?;
         Some((
             benefit(wanted * weight / 100, dist(c.x - x, c.y - y)),
@@ -657,7 +689,7 @@ impl World {
 mod tests {
     mod shelter;
 
-    use super::super::{BITE, FORAGE_GIVE_UP, SEARCH_EVERY, to_i64};
+    use super::super::{BITE, FITS_CALLS, FORAGE_GIVE_UP, SEARCH_EVERY, to_i64};
     use super::NeedLevel::{Comfortable, Critical, Low, Middling};
     use super::*;
     use crate::{CreatureId, MaterialTable, Rect, WorldConfig, save};

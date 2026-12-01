@@ -111,7 +111,12 @@
     daylight. Bottom walkers look for plant cover along the bed in their
     current band, including slopes they can step over. Surface crawlers
     look along connected runs of support in their current band and stay
-    attached while seeking cover.
+    attached while seeking cover. A walk along a bed or surface costs far
+    more than a scan of open water, so a walker or crawler skips it when
+    fewer than four plant cells lie within reach of where it could walk,
+    and one that is not on its way to cover and has found none looks again
+    only in a 24-tick window every 72 ticks (every 576 once it is wholly
+    exposed).
     Mystery, nerite and ramshorn snails and fancy goldfish have Hunger.
     Live bloodworms and live brine shrimp have Shelter alone.
   - shoaling for shoalers: each wanders on its own and often picks a
