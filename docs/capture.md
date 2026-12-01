@@ -70,9 +70,17 @@ x = 40             # body centre, in cells from the top left (the nearest free s
 y = 30
 count = 6          # how many (default 1)
 dx = 3             # move the centre this many cells per creature (default 0)
+
+[inspect]          # open the inspect card on one creature (at most one)
+tick = 0           # world tick to open it on, before that tick runs (default 0)
+species = "neon_tetra" # pick by species and index: ...
+index = 2          # ... the third of that species' creatures, in add order (default 0)
+# x = 40           # or pick the creature nearest this cell instead (x and y together,
+# y = 30           # without species or index)
+page = "live"      # "live" (needs and readings) or "species" (default "live")
 ```
 
-Water changes, placements, pours and creatures due on tick `t` are applied, in that order, just before that tick runs. Each `[[pour]]` entry is one stroke: the rigid cells (rock) of all its repeats form one body, held still until its last repeat and then free to sink. Scripts are parsed by `desktank_sim::Script`, which simulation tests can replay too.
+Water changes, placements, pours and creatures due on tick `t` are applied, in that order, just before that tick runs. Each `[[pour]]` entry is one stroke: the rigid cells (rock) of all its repeats form one body, held still until its last repeat and then free to sink. `[inspect]` pins the card as the app's inspect tool does (SPEC §2.5): drawn beside the creature, following it and showing its need bars live from the tick it opens. Pick it with `species` (and `index`) or with `x` and `y`, never both; it is an error if no creature matches on that tick, or if the tick is after the last frame. It opens after that tick's own pours and creatures, so it can pick one added on the same tick (even the frame's own tick). The species is checked when the card opens, like a `[[creature]]`'s. If the inspected creature dies or is eaten later, the card disappears and `capture` prints a warning to stderr. `crates/desktank/tests/scenes/inspect.toml` is an example, for screenshots of the need bars: `desktank capture --seed 7 --size 960x540 --script crates/desktank/tests/scenes/inspect.toml --out shots`. Scripts are parsed by `desktank_sim::Script`, which simulation tests can replay too.
 
 ## Render tests
 

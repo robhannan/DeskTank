@@ -57,6 +57,14 @@
 //!                    # with this many days of her gestation left, at most
 //!                    # her species' gestation (default: not carrying); an
 //!                    # error for anything else
+//!
+//! [inspect]          # open the inspect card on one creature (`desktank capture` only)
+//! tick = 0           # world tick to open it on, before that tick runs (default 0)
+//! species = "neon_tetra" # pick the creature by species and `index` ...
+//! index = 0          # ... which of that species' creatures, in add order (default 0)
+//! # x = 40           # ... or the creature nearest this cell instead (both x and y)
+//! # y = 30
+//! page = "live"      # "live" (needs and readings) or "species" (default "live")
 //! ```
 //!
 //! Water changes, then placements, then pours, then creatures due on tick `t` are applied just
@@ -68,8 +76,8 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use crate::{
-    BodyId, Brush, MaterialTable, Placeable, PlantSpeciesTable, Propagule, World, WorldConfig,
-    WorldError,
+    BodyId, Brush, Creature, CreatureId, MaterialTable, Placeable, PlantSpeciesTable, Propagule,
+    World, WorldConfig, WorldError,
 };
 
 /// Most creatures one `[[creature]]` entry may add.
@@ -134,6 +142,17 @@ pub enum ScriptError {
     /// A `[[creature]]` entry asks for more creatures than a tank holds.
     #[error("count {0} is more than a tank holds")]
     TooMany(u32),
+    /// The `[inspect]` table names neither a species nor an `x` and `y`, or both, or an
+    /// `index` with `x` and `y`, or only one of `x` and `y`.
+    #[error("[inspect] needs either species (and index) or both x and y")]
+    InspectTarget,
+    /// The `[inspect]` table names no creature: none of that species at that index, or the
+    /// tank has no creature at all.
+    #[error("[inspect] finds no creature on tick {tick}")]
+    NoCreatureToInspect {
+        /// The tick it was to open on.
+        tick: u64,
+    },
     /// The world rejected an edit or its configuration.
     #[error(transparent)]
     World(#[from] WorldError),
@@ -167,6 +186,9 @@ pub struct Script {
     /// Timed algae films, for scenes: in play algae only grows by itself.
     #[serde(default, rename = "film")]
     pub films: Vec<Film>,
+    /// The creature whose inspect card to show, for `desktank capture`.
+    #[serde(default)]
+    pub inspect: Option<InspectSpec>,
 }
 
 impl Default for Script {
@@ -180,6 +202,7 @@ impl Default for Script {
             water_changes: Vec::new(),
             creatures: Vec::new(),
             films: Vec::new(),
+            inspect: None,
         }
     }
 }
@@ -206,6 +229,81 @@ impl Default for WorldSpec {
             water_level: WorldConfig::default().water_level,
             starter: false,
         }
+    }
+}
+
+/// The `[inspect]` table: which creature's inspect card to show, and when.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct InspectSpec {
+    /// World tick to open the card on (before that tick runs, after the
+    /// script's own changes for it).
+    #[serde(default)]
+    pub tick: u64,
+    /// Pick the creature of this species name ...
+    #[serde(default)]
+    pub species: Option<String>,
+    /// ... the `index`th of them, in add order (births come after).
+    #[serde(default)]
+    pub index: Option<usize>,
+    /// Or pick the creature nearest this column (with `y`).
+    #[serde(default)]
+    pub x: Option<i64>,
+    /// Row for the nearest creature (with `x`).
+    #[serde(default)]
+    pub y: Option<i64>,
+    /// The page the card shows.
+    #[serde(default)]
+    pub page: InspectPageName,
+}
+
+/// An inspect card page as written in a script.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum InspectPageName {
+    /// What inspect finds now: the needs and readings.
+    #[default]
+    Live,
+    /// The species card.
+    Species,
+}
+
+impl InspectSpec {
+    /// The creature this picks in `world`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the species is unknown, or no creature matches.
+    pub fn pick(&self, world: &World) -> Result<CreatureId, ScriptError> {
+        let none = || ScriptError::NoCreatureToInspect { tick: self.tick };
+        if let Some(name) = &self.species {
+            let species = world
+                .species()
+                .id(name)
+                .ok_or_else(|| ScriptError::UnknownSpecies(name.clone()))?;
+            return world
+                .creatures()
+                .iter()
+                .filter(|c| c.species() == species)
+                .nth(self.index.unwrap_or_default())
+                .map(Creature::id)
+                .ok_or_else(none);
+        }
+        #[allow(clippy::cast_precision_loss)] // a cell coordinate
+        let (x, y) = (
+            self.x.unwrap_or_default() as f32,
+            self.y.unwrap_or_default() as f32,
+        );
+        let dist = |c: &Creature| {
+            let (cx, cy) = c.centre();
+            (cx - x).hypot(cy - y)
+        };
+        world
+            .creatures()
+            .iter()
+            .min_by(|a, b| dist(a).total_cmp(&dist(b)))
+            .map(Creature::id)
+            .ok_or_else(none)
     }
 }
 
@@ -414,6 +512,14 @@ impl Script {
         }
         if let Some(f) = script.films.iter().find(|f| !(1..=15).contains(&f.density)) {
             return Err(ScriptError::FilmDensity(f.density));
+        }
+        if let Some(i) = &script.inspect {
+            let by_species = i.species.is_some() && i.x.is_none() && i.y.is_none();
+            let by_cell =
+                i.species.is_none() && i.x.is_some() && i.y.is_some() && i.index.is_none();
+            if !(by_species || by_cell) {
+                return Err(ScriptError::InspectTarget);
+            }
         }
         Ok(script)
     }
@@ -674,6 +780,88 @@ mod tests {
 
     fn world(script: &Script, seed: u64) -> World {
         World::new(script.world_config(seed), MaterialTable::builtin().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn inspect_picks_a_creature_by_species_index_or_nearest_cell() {
+        let script = Script::parse(
+            r#"
+            [world]
+            width = 80
+            height = 45
+            water_level = 1.0
+            [[creature]]
+            species = "neon_tetra"
+            x = 20
+            y = 20
+            count = 3
+            dx = 10
+            [inspect]
+            species = "neon_tetra"
+            index = 2
+            "#,
+        )
+        .unwrap();
+        let mut w = world(&script, 7);
+        script.run(&mut w, 1).unwrap();
+        let ids: Vec<_> = w.creatures().iter().map(Creature::id).collect();
+        let spec = script.inspect.as_ref().unwrap();
+        assert_eq!(spec.page, InspectPageName::Live);
+        assert_eq!(spec.pick(&w).unwrap(), ids[2]);
+        let (x, y) = w.creature(ids[1]).unwrap().centre();
+        #[allow(clippy::cast_possible_truncation)]
+        let near = InspectSpec {
+            species: None,
+            index: None,
+            x: Some(x as i64),
+            y: Some(y as i64),
+            ..spec.clone()
+        };
+        assert_eq!(near.pick(&w).unwrap(), ids[1]);
+        let past = InspectSpec {
+            index: Some(3),
+            ..spec.clone()
+        };
+        assert!(matches!(
+            past.pick(&w),
+            Err(ScriptError::NoCreatureToInspect { tick: 0 })
+        ));
+        let unknown = InspectSpec {
+            species: Some("unicorn".into()),
+            ..spec.clone()
+        };
+        assert!(matches!(
+            unknown.pick(&w),
+            Err(ScriptError::UnknownSpecies(_))
+        ));
+    }
+
+    #[test]
+    fn inspect_needs_one_way_to_pick_and_no_unknown_keys() {
+        for bad in [
+            "[inspect]",
+            "[inspect]\nx = 4",
+            "[inspect]\nspecies = \"neon_tetra\"\nx = 4\ny = 4",
+            "[inspect]\nx = 4\ny = 4\nindex = 1",
+            "[inspect]\nx = 4\ny = 4\nindex = 0",
+        ] {
+            assert!(
+                matches!(Script::parse(bad), Err(ScriptError::InspectTarget)),
+                "{bad}"
+            );
+        }
+        for bad in [
+            "[inspect]\nspecies = \"neon_tetra\"\nwho = 1",
+            "[inspect]\nspecies = \"neon_tetra\"\npage = \"third\"",
+        ] {
+            assert!(
+                matches!(Script::parse(bad), Err(ScriptError::Parse(_))),
+                "{bad}"
+            );
+        }
+        let ok = Script::parse("[inspect]\nx = 4\ny = 9\ntick = 5\npage = \"species\"").unwrap();
+        let spec = ok.inspect.unwrap();
+        assert_eq!((spec.tick, spec.page), (5, InspectPageName::Species));
     }
 
     #[test]
