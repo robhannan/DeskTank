@@ -16,8 +16,10 @@
 //!   swallows one it touches whole: no strike odds, worth
 //!   [`LIVE_FOOD_BITES`] bites of food. Predators' `prey_cm` doesn't
 //!   apply to live food, and live food is never prey to it.
-//! - **Fleeing.** Live food squirms straight away from a creature chasing
-//!   it, at its own (slow) top speed; it doesn't seek cover.
+//! - **Shelter.** If chased, live food flees at its top speed towards
+//!   reachable plant cover or away from the chaser. It also seeks cover
+//!   after spending time in the open. Eaters lose sight of it there, but
+//!   can still swallow one they touch.
 //! - **Death.** Live food dies as any creature does (old age, foul water)
 //!   but leaves no corpse: it becomes one cell of its material in the
 //!   water it lay in (a bloodworm becomes frozen bloodworm), which rots

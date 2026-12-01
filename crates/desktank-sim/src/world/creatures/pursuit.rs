@@ -47,7 +47,9 @@
 //!   ignores threats for 2 s.
 //! - **Cover.** A creature is in cover when [`COVER_CELLS`] plant cells
 //!   within [`COVER_BANDS`] of its band lie within [`COVER_REACH`] cells of
-//!   its body. A predator neither sees nor strikes prey in cover.
+//!   its body. A predator neither sees nor strikes ordinary prey in cover.
+//!   Live food in cover is hidden from pursuit but can still be eaten on
+//!   contact.
 //! - **Territory.** A territorial species with `territory_cm` claims a
 //!   home where an adult first senses (its body centre's column, at the
 //!   nearest row of its zone, so a palette fish's home is about where it
@@ -70,7 +72,7 @@
 use super::live::{LIVE_LOSE, LIVE_SENSE};
 use super::quirks::salt;
 use super::{
-    Creature, CreatureId, Kind, ONE, RETARGET_TICKS, TICKS_PER_SECOND, World, Zone, body_box,
+    Creature, CreatureId, Kind, ONE, Pane, RETARGET_TICKS, TICKS_PER_SECOND, World, Zone, body_box,
     centre_of, dist, extent, lifecycle::grown_percent, to_i64, z_of, zone,
 };
 
@@ -311,7 +313,7 @@ impl World {
                 && c.food.is_none()
                 && c.pursuit <= self.quirks(c).ticks(salt::PERSIST, 60, 100, HUNT_TICKS)
                 && dist(n.x - c.x, n.y - c.y) <= i64::from(lose * ONE)
-                && !(sensing && !n.live && self.near_in_cover(n));
+                && !(sensing && self.near_in_cover(n));
         }
         c.pursuit <= self.quirks(c).ticks(salt::PERSIST, 60, 100, DRIVE_TICKS)
             && in_territory(k, c, n.x, n.y, k.territory + TERRITORY_MARGIN)
@@ -364,8 +366,8 @@ impl World {
     }
 
     /// The nearest prey `c` can see, if it hunts now: live food it eats
-    /// within [`LIVE_SENSE`] (in cover or not), or prey within
-    /// [`HUNT_SENSE`] that isn't in cover.
+    /// within [`LIVE_SENSE`], or other prey within [`HUNT_SENSE`].
+    /// Plant cover conceals both.
     fn find_prey(&self, k: &Kind, c: &Creature) -> Option<CreatureId> {
         let (hunt, live) = (self.can_hunt(k, c, false), self.can_hunt(k, c, true));
         if !(hunt || live) || c.food.is_some() {
@@ -379,8 +381,7 @@ impl World {
             }
             let sense = i64::from(if n.live { LIVE_SENSE } else { HUNT_SENSE } * ONE);
             let d = dist(n.x - c.x, n.y - c.y);
-            if d <= sense && best.is_none_or(|(bd, _)| d < bd) && (n.live || !self.near_in_cover(n))
-            {
+            if d <= sense && best.is_none_or(|(bd, _)| d < bd) && !self.near_in_cover(n) {
                 best = Some((d, n.id));
             }
         }
@@ -447,7 +448,7 @@ impl World {
             if n.id == c.id || n.held {
                 continue;
             }
-            // Live food squirms away from a chaser only, seeking no cover.
+            // Live food reacts to a chaser, even in easy mode.
             let hunter = !k.live && n.hunts_mm >= length && n.hunts_mm > 0;
             let chaser = n.chasing == Some(c.id);
             let shy_threat = shy && u64::from(n.length_mm) * 2 >= u64::from(length) * 3;
@@ -469,7 +470,8 @@ impl World {
             let startles = can_startle && approaching;
             let under_threat = (hunter || chaser) && d <= if chaser { full } else { bold_sense };
             if (startles || under_threat) && threat.is_none_or(|(td, ..)| d < td) {
-                threat = Some((d, n.x, n.y, startles || hunter));
+                let live_seeks_cover = k.live && k.needs.is_some_and(|w| w.shelter > 0);
+                threat = Some((d, n.x, n.y, startles || hunter || live_seeks_cover));
             }
         }
         if let Some((_, x)) = flip {
@@ -505,10 +507,13 @@ impl World {
     pub(super) fn frighten(&self, k: &Kind, c: &mut Creature, fx: i32, fy: i32, seek_cover: bool) {
         // A bold one gets over it sooner.
         c.fear = self.quirks(c).ticks(salt::BOLD, 60, 100, FEAR_TICKS);
-        if seek_cover {
+        if seek_cover && self.plant_count() > 0 {
             let (w, h) = extent(k, c.turn);
-            if self.in_cover(w, h, c.x, c.y, c.band()) {
+            if self.in_cover(w, h, c.x, c.y, c.band()) && (!k.live || self.can_hold_cover(k, c)) {
                 (c.tx, c.ty) = (c.x, c.y);
+                if k.live {
+                    c.tz = c.z;
+                }
                 return;
             }
             if let Some((x, y, band)) = self.find_cover(k, c) {
@@ -589,10 +594,7 @@ impl World {
         );
     }
 
-    /// The nearest plant cell within [`COVER_SENSE`] of `c` in the middle
-    /// of a run of five down a stem or blade in one band (so cover by
-    /// itself; scanned in rows, the first of equals), as a target centre
-    /// and the band to hide in beside it.
+    /// The nearest cover within [`COVER_SENSE`], as a target centre and band.
     pub(super) fn find_cover(&self, k: &Kind, c: &Creature) -> Option<(i32, i32, u8)> {
         self.find_cover_within(k, c, COVER_SENSE)
     }
@@ -606,6 +608,11 @@ impl World {
         c: &Creature,
         sense: i32,
     ) -> Option<(i32, i32, u8)> {
+        match k.zone {
+            Zone::Surfaces => return self.find_crawl_cover(k, c, sense),
+            Zone::Bottom => return self.find_bed_cover(k, c, sense),
+            Zone::Mid | Zone::Surface => {}
+        }
         let (cx, cy) = (i64::from(c.x >> 8), i64::from(c.y >> 8));
         let r = i64::from(sense);
         let x0 = usize::try_from((cx - r).max(0)).unwrap_or(0);
@@ -644,7 +651,15 @@ impl World {
                 let allowed = k.bands.0..=k.bands.1;
                 let behind = p.checked_add(COVER_BANDS).filter(|b| allowed.contains(b));
                 let front = p.checked_sub(COVER_BANDS).filter(|b| allowed.contains(b));
-                if let Some(band) = behind.or(front) {
+                let band = behind.into_iter().chain(front).find(|&band| {
+                    if !k.live {
+                        return true;
+                    }
+                    let (x, y) = (centre_of(to_i64(x)), centre_of(to_i64(y)));
+                    (x, y) == self.clamp_to_swim_zone(k, c, x, y)
+                        && self.fits(k, c.turn, x, y, band)
+                });
+                if let Some(band) = band {
                     best = Some((d, i, band));
                 }
             }
@@ -656,6 +671,72 @@ impl World {
                 band,
             )
         })
+    }
+
+    /// Search straight runs the crawler can follow in its current band.
+    /// Stop at any gap in support, even if another face beyond it has cover.
+    fn find_crawl_cover(&self, k: &Kind, c: &Creature, sense: i32) -> Option<(i32, i32, u8)> {
+        let band = c.band();
+        if c.pane != Pane::Off || !self.on_surface(k, c.turn, c.x, c.y, band) {
+            return None;
+        }
+        let (w, h) = extent(k, c.turn);
+        let mut best = None;
+        let mut limit = sense;
+        for (dx, dy) in [(1, 0), (-1, 0), (0, -1), (0, 1)] {
+            for step in 1..=limit {
+                let (x, y) = (c.x + dx * step * ONE, c.y + dy * step * ONE);
+                if !self.fits(k, c.turn, x, y, band) || !self.on_surface(k, c.turn, x, y, band) {
+                    break;
+                }
+                if self.in_cover(w, h, x, y, band) {
+                    best = Some((x, y, band));
+                    limit = step - 1;
+                    break;
+                }
+            }
+        }
+        best
+    }
+
+    /// Follow the bed in either direction, with the same one-row step up
+    /// as the walker uses. A walker sinks over drops and cannot climb a
+    /// sheer wall. Look for plant cover at each reachable foothold.
+    fn find_bed_cover(&self, k: &Kind, c: &Creature, sense: i32) -> Option<(i32, i32, u8)> {
+        let band = c.band();
+        let (w, h) = extent(k, c.turn);
+        let fits = |x, y| self.fits(k, c.turn, x, y, band);
+        let limit = i64::from(sense * ONE);
+        let ground = |x, mut y| {
+            while y - c.y < sense * ONE && fits(x, y + ONE) {
+                y += ONE;
+            }
+            (dist(x - c.x, y - c.y) <= limit && !fits(x, y + ONE)).then_some(y)
+        };
+        let first = ground(c.x, c.y)?;
+        let mut best: Option<(i64, i32, i32, u8)> = None;
+        for dx in [ONE, -ONE] {
+            let (mut x, mut y) = (c.x, first);
+            for _ in 0..=sense {
+                let distance = dist(x - c.x, y - c.y);
+                if best.is_none_or(|(d, ..)| distance < d) && self.in_cover(w, h, x, y, band) {
+                    best = Some((distance, x, y, band));
+                    break;
+                }
+                let nx = x + dx;
+                if !fits(nx, y) {
+                    if !fits(x, y - ONE) || !fits(nx, y - ONE) {
+                        break;
+                    }
+                    y -= ONE;
+                }
+                let Some(ny) = ground(nx, y) else {
+                    break;
+                };
+                (x, y) = (nx, ny);
+            }
+        }
+        best.map(|(_, x, y, band)| (x, y, band))
     }
 
     /// Whether `c` is in cover, at its grown size.
@@ -738,6 +819,9 @@ pub(super) fn flee_target(k: &Kind, c: &Creature) -> Option<(i32, i32, i32)> {
     }
     if flipping(k, c) {
         return Some((c.tx, c.ty, 2 * k.top));
+    }
+    if k.live && (c.x, c.y) == (c.tx, c.ty) {
+        return Some((c.x, c.y, 0));
     }
     let percent = i32::try_from(grown_percent(c.growth, k.maturity)).unwrap_or(100);
     let burst = (k.top * percent / 100).max(k.cruise);

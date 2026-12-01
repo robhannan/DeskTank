@@ -1903,16 +1903,20 @@ impl World {
         if stalled == Some(FORAGE_GIVE_UP) {
             target = None;
         }
+        let covering = c.needs.action == needs::Action::Cover;
         if c.pane != Pane::Off {
             self.pane_step(k, c, rng);
-        } else if self.seek_pane(k, c) {
+        } else if !covering && self.seek_pane(k, c) {
             c.pitch = 0;
             return;
+        } else if covering && self.cover_target(k, c).2 == 0 {
+            c.pitch = 0;
+            (c.vx, c.vy) = (0, 0);
         } else {
             // A forager keeps crawling, but one that has stopped getting
             // closer may take its swim: the food may be on a ledge it can't
             // crawl to.
-            if (c.needs.action != needs::Action::Forage
+            if (!matches!(c.needs.action, needs::Action::Forage | needs::Action::Cover)
                 || stalled.is_some_and(|ticks| ticks >= FORAGE_SWIM_AFTER))
                 && c.fear == 0
                 && let Some(mut swim) = self.swim(k, c)
@@ -1995,6 +1999,9 @@ impl World {
         if stray {
             c.stray = 1; // Draw a wander target without a pull from the shoal.
         }
+        if k.zone == Zone::Bottom && c.needs.action == needs::Action::Cover {
+            c.needs.interrupt();
+        }
         self.pick_target(k, c, rng);
         // Draw a short, downward escape from the underside before returning
         // to the normal swim target. Keep the target inside the tank.
@@ -2056,11 +2063,11 @@ impl World {
         let mut moved = self.try_move_with_slide(k, c, foraging);
         if moved == Move::Blocked
             && bottom_walking
-            && c.needs.action == needs::Action::Forage
+            && matches!(c.needs.action, needs::Action::Forage | needs::Action::Cover)
             && c.vx == 0
             && (tx - c.x).abs() >= ONE
         {
-            // Settled on the bed, possibly reversing towards food. The
+            // Settled on the bed, possibly reversing towards food or cover. The
             // downward bias alone hitting ground is not a blocked route.
             c.vy = 0;
             moved = Move::Moved;
@@ -2228,6 +2235,11 @@ impl World {
                     c.vy = 0;
                 }
                 return Move::Moved;
+            }
+            // A walker's shelter route follows the bed in this band.
+            // Try sliding along its support without dodging in depth.
+            if k.zone == Zone::Bottom && c.needs.action == needs::Action::Cover {
+                continue;
             }
             // Blocked in this band: if the move is clear in a band it can
             // reach, shift there rather than slide, keeping to a shift

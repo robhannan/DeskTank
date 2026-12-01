@@ -98,7 +98,7 @@ impl World {
 
     /// Whether it is night for `c`: past its own bedtime and before its
     /// own wake time (either may fall past midnight).
-    fn night_for(&self, c: &Creature) -> bool {
+    pub(super) fn night_for(&self, c: &Creature) -> bool {
         let q = self.quirks(c);
         // Below STAGGER_MINUTES.
         let own = |salt| u16::try_from(q.percent(salt, 0, u64::from(STAGGER_MINUTES) - 1));

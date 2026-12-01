@@ -127,7 +127,7 @@ impl World {
         c.face_along(c.vx, c.vy);
     }
 
-    /// A crawler scores food and company before moving. The result biases
+    /// A crawler scores food, company and cover before moving. The result biases
     /// steps along a face or the direction of a scheduled swim.
     pub(super) fn surface_need_target(
         &self,
@@ -137,6 +137,7 @@ impl World {
         rng: &mut Pcg32,
     ) -> Option<(i32, i32)> {
         let weights = k.needs?;
+        self.observe_shelter(k, c);
         if c.fear > 0 {
             c.needs.interrupt();
             return None;
@@ -148,6 +149,7 @@ impl World {
         match self.choose_need_action(k, c, food, shoal.as_ref(), rng) {
             super::needs::Action::Forage => food.map(|(x, y, _)| (x, y)),
             super::needs::Action::School => shoal?.approach.map(|(_, x, y)| (x, y)),
+            super::needs::Action::Cover => Some((c.tx, c.ty)),
             _ => None,
         }
     }
@@ -571,7 +573,7 @@ impl World {
                     }),
                     None => self.school_target(k, c),
                 },
-                super::needs::Action::Cover => Some(World::cover_target(k, c)),
+                super::needs::Action::Cover => Some(self.cover_target(k, c)),
                 _ => None,
             };
             if let Some(target) = target {

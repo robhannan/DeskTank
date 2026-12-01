@@ -105,6 +105,15 @@
     wanders as before. Fright, cursor avoidance and breathing air still
     interrupt a cover commitment at once, and a fish returns to its cover
     after a breath.
+  - Cherry and amano shrimp, bristlenose plecos, Thai micro crabs and
+    axolotls weigh Hunger against Shelter (#437). Cherry shrimp put more
+    weight on hiding than amano shrimp. A pleco seeks shelter sooner in
+    daylight. Bottom walkers look for plant cover along the bed in their
+    current band, including slopes they can step over. Surface crawlers
+    look along connected runs of support in their current band and stay
+    attached while seeking cover.
+    Mystery, nerite and ramshorn snails and fancy goldfish have Hunger.
+    Live bloodworms and live brine shrimp have Shelter alone.
   - shoaling for shoalers: each wanders on its own and often picks a
     target near a mate of its own stage (young with young, adults with
     adults). A straggler aims near its closest such mate. Surface
@@ -468,12 +477,15 @@
     frozen bloodworms take live ones, with no diet change. A hungry eater
     (any age, in easy mode too, not in the net, not heading for a food
     cell) hunts the nearest one within 80 cells (40 cm, lost past 96) as
-    a predator hunts prey, cover or not, and once a second swallows one
-    its reach touches, whole, worth two bites of food (`LIVE_FOOD_BITES`).
+    a predator hunts prey, losing sight of live food that reaches plant
+    cover. Once a second it can swallow one its reach touches, whole,
+    worth two bites of food (`LIVE_FOOD_BITES`).
     `prey_cm` doesn't apply to live food, and predation never takes it.
-  - **Behaviour.** A live food takes fright only at a creature chasing
-    it, and squirms straight away at its own slow top speed, seeking no
-    cover.
+  - **Behaviour.** Exposure in open water sends live food towards
+    reachable plant cover. A live food flees at its own top speed if
+    chased, towards cover when it can reach it and away from the chaser
+    otherwise. Bloodworms hide among plants they reach by wriggling along
+    the bed. Brine shrimp reach cover with kicks and drifts.
   - **Death.** It ages and dies like any creature (old age, foul water
     outside easy mode) but leaves no corpse: it becomes one cell of its
     material in the lowest water cell its body covered, which rots like

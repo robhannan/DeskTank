@@ -30,6 +30,12 @@ grazing = { diatoms = 90, green_film = 80, green_spot = 0, green_dust = 0 }
 
 # Doesn't breed here: its larvae need brackish water.
 
+# A bolder shrimp puts more weight on grazing and less on hiding
+# than a cherry shrimp does.
+[needs]
+hunger = 175
+shelter = 90
+
 [sprite]
 # Facing right; two texels per cell side. The body is 16 texels (8 cells,
 # 4 cm at two cells per cm) from tail fan to rostrum; the long antennae

@@ -18,6 +18,10 @@ max_speed = 6.0
 diet = ["flake_food", "algae_wafer", "sinking_pellet"]
 waste_every = 50
 
+# An empty stomach quickly sends it after food in midwater.
+[needs]
+hunger = 180
+
 [breeding]
 mode = "eggs"
 days = 3

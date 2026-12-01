@@ -24,6 +24,10 @@ grazing = { diatoms = 100, green_film = 100, green_spot = 35, green_dust = 15 }
 # Doesn't breed here: its eggs (white specks on hardscape) need
 # brackish water to hatch.
 
+# Hunger favours nearby edible algae film along surfaces.
+[needs]
+hunger = 175
+
 [sprite]
 colours = { g = "#d9a548", l = "#f2cc78", h = "#fbe4a6", b = "#623e27", n = "#3e2618", o = "#b8862f", f = "#6e7488", c = "#8a90a4", d = "#585e72", s = "#454a5c", k = "#312626", w = "#e8e0cc", p = "#d2cabb", q = "#6f675e", Q = "#a89f92", u = "#b8948c", r = "#9a5a34", i = "#2e1c14" }
 frames = [

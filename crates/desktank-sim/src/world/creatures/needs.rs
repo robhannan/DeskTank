@@ -7,7 +7,8 @@ use rand_core::Rng as _;
 use rand_pcg::Pcg32;
 
 use super::{
-    BITE, Creature, FULL, Kind, ONE, REACHED, SaveError, World, Zone, dist, extent, salt, z_of,
+    BITE, Creature, FULL, Kind, ONE, Pane, REACHED, RestSpot, SaveError, World, Zone, dist, extent,
+    salt, z_of,
 };
 use crate::hash::Fnv64;
 use crate::save::v24::NeedState;
@@ -337,10 +338,8 @@ impl World {
     }
 
     /// A look for cover, every [`SHELTER_SAMPLE`] ticks at a tick of the
-    /// fish's own: exposure builds while it is out in the open and settles
-    /// while it is in cover, so it is a state of the fish, not of one moment.
-    /// It runs from `steering_target`, so a fish that is asleep, held or
-    /// climbing takes no look, and a tank that is away keeps what it had.
+    /// creature's own: exposure builds in the open and settles in cover.
+    /// Awake creatures sample while they steer or crawl.
     pub(super) fn observe_shelter(&self, k: &Kind, c: &mut Creature) {
         if k.needs.is_none_or(|w| w.shelter == 0)
             || !(self.tick + u64::from(c.id.0)).is_multiple_of(SHELTER_SAMPLE)
@@ -348,22 +347,37 @@ impl World {
             return;
         }
         let (w, h) = extent(k, c.turn);
-        c.needs.exposure = if self.in_cover(w, h, c.x, c.y, c.band()) {
+        c.needs.exposure = if self.plant_count() > 0 && self.in_cover(w, h, c.x, c.y, c.band()) {
             c.needs.exposure.saturating_sub(SETTLE_STEP)
         } else {
             (c.needs.exposure + EXPOSE_STEP).min(PERCENT)
         };
     }
 
-    /// The target of a fish committed to cover: where it is heading, or
-    /// holding still once it is there.
-    pub(super) fn cover_target(k: &Kind, c: &Creature) -> (i32, i32, i32) {
-        let speed = if dist(c.tx - c.x, c.ty - c.y) <= REACHED {
+    /// The target of a creature committed to cover. Crawlers, walkers and
+    /// small live food check that their body has actually reached cover.
+    pub(super) fn cover_target(&self, k: &Kind, c: &Creature) -> (i32, i32, i32) {
+        let near = dist(c.tx - c.x, c.ty - c.y) <= REACHED;
+        let arrived = near
+            && (!(matches!(k.zone, Zone::Bottom | Zone::Surfaces) || k.live)
+                || (self.can_hold_cover(k, c) && self.creature_in_cover(c)));
+        let speed = if arrived {
             0
+        } else if k.live && k.zone == Zone::Mid {
+            super::live::swim_pace(k, c.id, self.tick)
         } else {
             k.cruise
         };
-        (c.tx, c.ty, speed)
+        (c.tx, if k.zone == Zone::Bottom { c.y } else { c.ty }, speed)
+    }
+
+    /// Walkers and crawlers can only settle where their body has support.
+    pub(super) fn can_hold_cover(&self, k: &Kind, c: &Creature) -> bool {
+        match k.zone {
+            Zone::Bottom => !self.fits(k, c.turn, c.x, c.y + ONE, c.band()),
+            Zone::Surfaces => c.pane == Pane::Off && self.on_surface(k, c.turn, c.x, c.y, c.band()),
+            Zone::Mid | Zone::Surface => true,
+        }
     }
 
     pub(super) fn choose_need_action(
@@ -454,6 +468,9 @@ impl World {
             // Cover keeps its own target: the wander target is not redrawn
             // while it holds (see `steering_target`).
             (c.tx, c.ty) = (x, y);
+            if matches!(k.zone, Zone::Bottom | Zone::Surfaces) {
+                c.dodging = 0;
+            }
             if c.dodging == 0 {
                 c.tz = z_of(band);
             }
@@ -472,9 +489,16 @@ impl World {
 
     /// How much exposure a fish puts up with in the open before it wants
     /// cover: a bold fish's is larger.
-    fn exposure_tolerance(&self, c: &Creature) -> u64 {
-        self.quirks(c)
-            .scale(salt::BOLD, 70, 130, EXPOSURE_TOLERANCE)
+    fn exposure_tolerance(&self, k: &Kind, c: &Creature) -> u64 {
+        let tolerance = self
+            .quirks(c)
+            .scale(salt::BOLD, 70, 130, EXPOSURE_TOLERANCE);
+        // Nocturnal crawlers such as plecos seek shelter earlier in daylight.
+        if k.zone == Zone::Surfaces && k.rests == RestSpot::Never && !self.night_for(c) {
+            tolerance / 2
+        } else {
+            tolerance
+        }
     }
 
     /// Whether a fish that wants cover (see [`World::cover_option`]) is
@@ -482,7 +506,7 @@ impl World {
     fn tired_of_open_water(&self, k: &Kind, c: &Creature) -> bool {
         self.plant_count() > 0
             && k.needs.is_some_and(|w| w.shelter > 0)
-            && u64::from(c.needs.exposure) > self.exposure_tolerance(c)
+            && u64::from(c.needs.exposure) > self.exposure_tolerance(k, c)
     }
 
     /// What taking cover is worth to a fish that wants it: the score, and
@@ -505,10 +529,10 @@ impl World {
         let q = self.quirks(c);
         let weight = q.scale(salt::SHELTER_WEIGHT, 85, 115, u64::from(weights.shelter));
         let (w, h) = extent(k, c.turn);
-        if self.in_cover(w, h, c.x, c.y, c.band()) {
+        if self.in_cover(w, h, c.x, c.y, c.band()) && self.can_hold_cover(k, c) {
             return Some((exposure * weight / 100, c.x, c.y, c.band()));
         }
-        let wanted = exposure.saturating_sub(self.exposure_tolerance(c));
+        let wanted = exposure.saturating_sub(self.exposure_tolerance(k, c));
         if wanted == 0 {
             return None;
         }
@@ -631,6 +655,8 @@ impl World {
 
 #[cfg(test)]
 mod tests {
+    mod shelter;
+
     use super::super::{BITE, FORAGE_GIVE_UP, SEARCH_EVERY, to_i64};
     use super::NeedLevel::{Comfortable, Critical, Low, Middling};
     use super::*;
@@ -1147,6 +1173,8 @@ mod tests {
         let species = world.creature(fish).unwrap().species;
         world.add_creature(species, 195, 76).unwrap();
         let stem = world.materials().id("stem").unwrap();
+        let band = world.creature(fish).unwrap().band();
+        world.set_build_band(Some(band.checked_sub(2).unwrap_or(band + 2)));
         world
             .fill_rect(
                 crate::Rect {
@@ -1159,6 +1187,7 @@ mod tests {
                 crate::Brush::Replace,
             )
             .unwrap();
+        world.set_build_band(None);
         let c = world.creature_mut(fish).unwrap();
         c.satiety = FULL;
         // The loach has spent a while in the open and is due for a choice.
@@ -1549,7 +1578,7 @@ mod tests {
         // Leaving out hunger would leave its food unsteered.
         assert!(load(&gourami.replace("hunger = 150", "")).is_err());
         let worm = include_str!("../../../../../assets/species/live_bloodworm.toml");
-        assert!(load(&format!("{worm}\n[needs]\nshelter = 100\n")).is_ok());
+        assert!(load(worm).is_ok());
         assert!(
             load(
                 &gourami
