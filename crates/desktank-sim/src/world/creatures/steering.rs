@@ -6,7 +6,7 @@ use rand_pcg::Pcg32;
 use super::quirks::Quirks;
 
 use super::{
-    Creature, DEPTH_BANDS, FEET, Kind, ONE, REACHED, TICKS_PER_SECOND, World, Zone, body,
+    Creature, DEPTH_BANDS, FEET, Kind, ONE, Pane, REACHED, TICKS_PER_SECOND, World, Zone, body,
     centre_of, clamp_target, dist, extent, school, to_i64, z_of, zone,
 };
 use crate::rng::splitmix64;
@@ -50,6 +50,10 @@ impl World {
         if !(self.tick + u64::from(c.id.0)).is_multiple_of(interval) {
             return;
         }
+        self.crawl_step(k, c, target);
+    }
+
+    fn crawl_step(&self, k: &Kind, c: &mut Creature, target: Option<(i32, i32)>) {
         // Landed from a swim: back onto whole cells, heading along a face.
         self.settle(k, c);
         let (turn, band) = (c.turn, c.band());
@@ -125,6 +129,72 @@ impl World {
             self.attach(k, c, face);
         }
         c.face_along(c.vx, c.vy);
+    }
+
+    /// Look for cover along the connected contour in either direction.
+    /// A second look follows the steering target itself, which can take a
+    /// different route at a junction. Offer only a target it can reach.
+    pub(super) fn find_crawl_cover(
+        &self,
+        k: &Kind,
+        c: &Creature,
+        sense: i32,
+    ) -> Option<(i32, i32, u8)> {
+        let band = c.band();
+        if c.pane != Pane::Off || !self.on_surface(k, c.turn, c.x, c.y, band) {
+            return None;
+        }
+        let (fx, fy) = self
+            .support_face(k, c.turn, c.x, c.y, band)
+            .unwrap_or(FEET[usize::from(c.turn)]);
+        [(fy, -fx), (-fy, fx)]
+            .into_iter()
+            .filter_map(|(dx, dy)| {
+                let mut probe = c.clone();
+                (probe.vx, probe.vy) = (dx * k.cruise, dy * k.cruise);
+                for _ in 0..sense {
+                    let before = (probe.x, probe.y, probe.turn);
+                    self.crawl_step(k, &mut probe, None);
+                    if (probe.x, probe.y, probe.turn) == before
+                        || !self.on_surface(k, probe.turn, probe.x, probe.y, band)
+                    {
+                        break;
+                    }
+                    let (w, h) = extent(k, probe.turn);
+                    if self.in_cover(w, h, probe.x, probe.y, band) {
+                        let target = (probe.x, probe.y);
+                        let steps = self.crawl_cover_steps(k, c, target, sense)?;
+                        return Some((steps, target));
+                    }
+                }
+                None
+            })
+            .min_by_key(|&(steps, _)| steps)
+            .map(|(_, (x, y))| (x, y, band))
+    }
+
+    fn crawl_cover_steps(
+        &self,
+        k: &Kind,
+        c: &Creature,
+        target: (i32, i32),
+        sense: i32,
+    ) -> Option<i32> {
+        let mut probe = c.clone();
+        (probe.tx, probe.ty) = target;
+        for step in 1..=sense {
+            let before = (probe.x, probe.y, probe.turn);
+            self.crawl_step(k, &mut probe, Some(target));
+            if self.cover_target(k, &probe).2 == 0 {
+                return Some(step);
+            }
+            if (probe.x, probe.y, probe.turn) == before
+                || !self.on_surface(k, probe.turn, probe.x, probe.y, probe.band())
+            {
+                break;
+            }
+        }
+        None
     }
 
     /// A crawler scores food, company and cover before moving. The result biases

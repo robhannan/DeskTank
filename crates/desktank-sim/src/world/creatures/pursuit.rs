@@ -72,7 +72,7 @@
 use super::live::{LIVE_LOSE, LIVE_SENSE};
 use super::quirks::salt;
 use super::{
-    Creature, CreatureId, Kind, ONE, Pane, RETARGET_TICKS, TICKS_PER_SECOND, World, Zone, body_box,
+    Creature, CreatureId, Kind, ONE, RETARGET_TICKS, TICKS_PER_SECOND, World, Zone, body_box,
     centre_of, dist, extent, lifecycle::grown_percent, to_i64, z_of, zone,
 };
 
@@ -673,38 +673,12 @@ impl World {
         })
     }
 
-    /// Search straight runs the crawler can follow in its current band.
-    /// Stop at any gap in support, even if another face beyond it has cover.
-    fn find_crawl_cover(&self, k: &Kind, c: &Creature, sense: i32) -> Option<(i32, i32, u8)> {
-        let band = c.band();
-        if c.pane != Pane::Off || !self.on_surface(k, c.turn, c.x, c.y, band) {
-            return None;
-        }
-        let (w, h) = extent(k, c.turn);
-        let mut best = None;
-        let mut limit = sense;
-        for (dx, dy) in [(1, 0), (-1, 0), (0, -1), (0, 1)] {
-            for step in 1..=limit {
-                let (x, y) = (c.x + dx * step * ONE, c.y + dy * step * ONE);
-                if !self.fits(k, c.turn, x, y, band) || !self.on_surface(k, c.turn, x, y, band) {
-                    break;
-                }
-                if self.in_cover(w, h, x, y, band) {
-                    best = Some((x, y, band));
-                    limit = step - 1;
-                    break;
-                }
-            }
-        }
-        best
-    }
-
     /// Follow the bed in either direction, with the same one-row step up
     /// as the walker uses. A walker sinks over drops and cannot climb a
     /// sheer wall. Look for plant cover at each reachable foothold.
     fn find_bed_cover(&self, k: &Kind, c: &Creature, sense: i32) -> Option<(i32, i32, u8)> {
         let band = c.band();
-        let (w, h) = extent(k, c.turn);
+        let (width, height) = extent(k, c.turn);
         let fits = |x, y| self.fits(k, c.turn, x, y, band);
         let limit = i64::from(sense * ONE);
         let ground = |x, mut y| {
@@ -719,7 +693,9 @@ impl World {
             let (mut x, mut y) = (c.x, first);
             for _ in 0..=sense {
                 let distance = dist(x - c.x, y - c.y);
-                if best.is_none_or(|(d, ..)| distance < d) && self.in_cover(w, h, x, y, band) {
+                if best.is_none_or(|(d, ..)| distance < d)
+                    && self.in_cover(width, height, x, y, band)
+                {
                     best = Some((distance, x, y, band));
                     break;
                 }
@@ -748,7 +724,7 @@ impl World {
     }
 
     fn near_in_cover(&self, n: &Near) -> bool {
-        self.in_cover(n.w, n.h, n.x, n.y, n.band)
+        self.plant_count() > 0 && self.in_cover(n.w, n.h, n.x, n.y, n.band)
     }
 
     /// Whether a `w × h` body at `(x, y)` in `band` is in cover (see the

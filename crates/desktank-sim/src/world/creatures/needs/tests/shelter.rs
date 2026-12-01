@@ -29,7 +29,7 @@ fn cover_tank(name: &str) -> (World, CreatureId) {
 }
 
 fn tank(name: &str, column: usize) -> (World, CreatureId) {
-    let mut w = World::new(
+    let mut world = World::new(
         WorldConfig {
             width: 192,
             height: 80,
@@ -39,58 +39,60 @@ fn tank(name: &str, column: usize) -> (World, CreatureId) {
         MaterialTable::builtin().unwrap(),
     )
     .unwrap();
-    w.set_easy_mode(true);
-    let species = w.species().id(name).unwrap();
-    let id = w.add_creature(species, to_i64(column), 39).unwrap();
-    let mut c = w.creature(id).unwrap().clone();
-    let k = w.grown_kind(&c).unwrap();
-    w.set_build_band(Some(c.band()));
-    fill(&mut w, "rock", 0..192, BED..80);
-    w.set_build_band(None);
-    if matches!(k.zone, Zone::Bottom | Zone::Surfaces) {
-        let (x, y) = stand_on_bed(&w, &k, &c, column);
-        (c.x, c.y) = (x, y);
+    world.set_easy_mode(true);
+    let species = world.species().id(name).unwrap();
+    let id = world.add_creature(species, to_i64(column), 39).unwrap();
+    let mut creature = world.creature(id).unwrap().clone();
+    let kind = world.grown_kind(&creature).unwrap();
+    world.set_build_band(Some(creature.band()));
+    fill(&mut world, "rock", 0..192, BED..80);
+    world.set_build_band(None);
+    if matches!(kind.zone, Zone::Bottom | Zone::Surfaces) {
+        let (x, y) = stand_on_bed(&world, &kind, &creature, column);
+        (creature.x, creature.y) = (x, y);
     }
-    *w.creature_mut(id).unwrap() = c;
-    (w, id)
+    *world.creature_mut(id).unwrap() = creature;
+    (world, id)
 }
 
-fn fill(w: &mut World, material: &str, x: std::ops::Range<usize>, y: std::ops::Range<usize>) {
-    let material = w.materials().id(material).unwrap();
-    w.fill_rect(
-        crate::Rect {
-            x0: x.start,
-            x1: x.end,
-            y0: y.start,
-            y1: y.end,
-        },
-        material,
-        crate::Brush::Replace,
-    )
-    .unwrap();
+fn fill(world: &mut World, material: &str, x: std::ops::Range<usize>, y: std::ops::Range<usize>) {
+    let material = world.materials().id(material).unwrap();
+    world
+        .fill_rect(
+            crate::Rect {
+                x0: x.start,
+                x1: x.end,
+                y0: y.start,
+                y1: y.end,
+            },
+            material,
+            crate::Brush::Replace,
+        )
+        .unwrap();
 }
 
-fn stand_on_bed(w: &World, k: &Kind, c: &Creature, column: usize) -> (i32, i32) {
+fn stand_on_bed(world: &World, kind: &Kind, creature: &Creature, column: usize) -> (i32, i32) {
     use super::super::super::centre_of;
 
     let x = centre_of(to_i64(column));
     let y = (BED - 25..BED)
         .rev()
         .map(|row| centre_of(to_i64(row)))
-        .find(|&y| w.fits(k, c.turn, x, y, c.band()))
+        .find(|&y| world.fits(kind, creature.turn, x, y, creature.band()))
         .expect("body fits above the rock bed");
     (x, y)
 }
 
-fn choose(w: &World, c: &Creature, food: Option<(i32, i32, i32)>, seed: u64) -> Action {
-    let k = w.grown_kind(c).unwrap();
-    let mut c = c.clone();
-    let mut rng = crate::rng::chunk_stream(seed, w.tick, 99);
-    w.choose_need_action(&k, &mut c, food, None, &mut rng)
+fn choose(world: &World, creature: &Creature, food: Option<(i32, i32, i32)>, seed: u64) -> Action {
+    let kind = world.grown_kind(creature).unwrap();
+    let mut creature = creature.clone();
+    let mut rng = crate::rng::chunk_stream(seed, world.tick, 99);
+    world.choose_need_action(&kind, &mut creature, food, None, &mut rng)
 }
 
-fn labels(w: &World, id: CreatureId) -> Vec<&'static str> {
-    w.creature_card(id)
+fn labels(world: &World, id: CreatureId) -> Vec<&'static str> {
+    world
+        .creature_card(id)
         .unwrap()
         .needs
         .iter()
@@ -98,11 +100,11 @@ fn labels(w: &World, id: CreatureId) -> Vec<&'static str> {
         .collect()
 }
 
-fn shelter_by_the_bed(w: &mut World, id: CreatureId) {
-    let band = w.creature(id).unwrap().band();
-    w.set_build_band(Some(band.checked_sub(2).unwrap_or(band + 2)));
-    fill(w, "stem", STEM..STEM + 1, 24..BED);
-    w.set_build_band(None);
+fn shelter_by_the_bed(world: &mut World, id: CreatureId) {
+    let band = world.creature(id).unwrap().band();
+    world.set_build_band(Some(band.checked_sub(2).unwrap_or(band + 2)));
+    fill(world, "stem", STEM..STEM + 1, 24..BED);
+    world.set_build_band(None);
 }
 
 #[test]
@@ -111,72 +113,76 @@ fn all_new_hunger_species_find_food_and_their_readings_rise_when_they_feed() {
         .iter()
         .chain(&["thai_micro_crab", "axolotl", "fancy_goldfish"])
     {
-        let (mut w, id) = tank(name, 48);
-        let c = w.creature_mut(id).unwrap();
-        c.satiety = 0;
-        let c = c.clone();
-        let k = w.grown_kind(&c).unwrap();
-        assert_eq!(choose(&w, &c, None, 1), Action::Idle, "{name}");
+        let (mut world, id) = tank(name, 48);
+        let creature = world.creature_mut(id).unwrap();
+        creature.satiety = 0;
+        let creature = creature.clone();
+        let kind = world.grown_kind(&creature).unwrap();
+        assert_eq!(choose(&world, &creature, None, 1), Action::Idle, "{name}");
         let expected = if FED_AND_SHY.contains(&name) {
             &["Hunger", "Shelter"][..]
         } else {
             &["Hunger"][..]
         };
-        assert_eq!(labels(&w, id), expected, "{name}");
-        assert_eq!(readings(&w, id)[0], 0, "{name}");
-        let body = w.creature_body(&c);
-        let x = body.x1 + k.reach + 3;
-        let y = if k.zone == Zone::Mid {
+        assert_eq!(labels(&world, id), expected, "{name}");
+        assert_eq!(readings(&world, id)[0], 0, "{name}");
+        let body = world.creature_body(&creature);
+        let x = body.x1 + kind.reach + 3;
+        let y = if kind.zone == Zone::Mid {
             body.y0
         } else {
             BED - 1
         };
         let grazer = GRAZERS.contains(&name);
         if grazer {
-            let algae = w.algae_variety("diatoms").unwrap();
-            assert!(w.set_algae_variety(x, BED, algae, 12), "{name}");
+            let algae = world.algae_variety("diatoms").unwrap();
+            assert!(world.set_algae_variety(x, BED, algae, 12), "{name}");
         } else {
             let material = match name {
                 "thai_micro_crab" => "detritus",
                 "axolotl" => "sinking_pellet",
                 _ => "flake_food",
             };
-            let food = w.materials().id(material).unwrap();
-            w.set_cell(x, y, food).unwrap();
+            let food = world.materials().id(material).unwrap();
+            world.set_cell(x, y, food).unwrap();
             // Moving food enters the index on the next tick.
-            w.creature_mut(id).unwrap().held_until = w.tick + 1;
-            w.tick();
+            world.creature_mut(id).unwrap().held_until = world.tick + 1;
+            world.tick();
         }
-        let food = w
-            .nearest_food(&k, &c)
+        let food = world
+            .nearest_food(&kind, &creature)
             .unwrap_or_else(|| panic!("{name}: real food is within sensing range"));
-        let food = w.food_steering_target(&k, &c, food);
-        assert_eq!(choose(&w, &c, Some(food), 1), Action::Forage, "{name}");
+        let food = world.food_steering_target(&kind, &creature, food);
+        assert_eq!(
+            choose(&world, &creature, Some(food), 1),
+            Action::Forage,
+            "{name}"
+        );
 
         let mut chose_food = false;
         let ate = (0..300).any(|_| {
-            w.tick();
-            let c = w.creature(id).unwrap();
-            chose_food |= c.needs.action == Action::Forage;
-            c.eaten() > 0
+            world.tick();
+            let creature = world.creature(id).unwrap();
+            chose_food |= creature.needs.action == Action::Forage;
+            creature.eaten() > 0
         });
         assert!(chose_food && ate, "{name} goes after the meal and eats it");
-        assert!(readings(&w, id)[0] > 0, "{name}");
+        assert!(readings(&world, id)[0] > 0, "{name}");
     }
 }
 
 #[test]
 fn shelter_species_reach_cover_and_settle_when_cover_is_available() {
     for &name in FED_AND_SHY.iter().chain(LIVE) {
-        let (mut w, id) = cover_tank(name);
-        let c = w.creature_mut(id).unwrap();
-        c.satiety = FULL;
-        c.needs.exposure = 95;
-        c.needs.action = Action::Wander;
-        let c = c.clone();
-        assert_eq!(choose(&w, &c, None, 1), Action::Idle, "{name}");
+        let (mut world, id) = cover_tank(name);
+        let creature = world.creature_mut(id).unwrap();
+        creature.satiety = FULL;
+        creature.needs.exposure = 95;
+        creature.needs.action = Action::Wander;
+        let creature = creature.clone();
+        assert_eq!(choose(&world, &creature, None, 1), Action::Idle, "{name}");
         assert_eq!(
-            labels(&w, id),
+            labels(&world, id),
             if LIVE.contains(&name) {
                 &["Shelter"][..]
             } else {
@@ -184,24 +190,24 @@ fn shelter_species_reach_cover_and_settle_when_cover_is_available() {
             },
             "{name}"
         );
-        shelter_by_the_bed(&mut w, id);
-        let c = w.creature(id).unwrap();
-        assert!(!in_cover(&w, id), "{name} starts exposed");
-        assert_eq!(choose(&w, c, None, 1), Action::Cover, "{name}");
-        let k = w.grown_kind(c).unwrap();
-        let band = c.band();
-        let before = *readings(&w, id).last().unwrap();
+        shelter_by_the_bed(&mut world, id);
+        let creature = world.creature(id).unwrap();
+        assert!(!in_cover(&world, id), "{name} starts exposed");
+        assert_eq!(choose(&world, creature, None, 1), Action::Cover, "{name}");
+        let kind = world.grown_kind(creature).unwrap();
+        let band = creature.band();
+        let before = *readings(&world, id).last().unwrap();
         let settled = (0..480).any(|_| {
-            w.tick();
-            let c = w.creature(id).unwrap();
-            if k.zone == Zone::Surfaces {
-                assert!(w.in_zone(c), "{name} stays on a surface");
-                assert_eq!(c.band(), band, "{name} stays in its band");
+            world.tick();
+            let creature = world.creature(id).unwrap();
+            if kind.zone == Zone::Surfaces {
+                assert!(world.in_zone(creature), "{name} stays on a surface");
+                assert_eq!(creature.band(), band, "{name} stays in its band");
             }
-            if k.zone == Zone::Bottom {
-                assert!(w.in_zone(c), "{name} stays in its bottom zone");
+            if kind.zone == Zone::Bottom {
+                assert!(world.in_zone(creature), "{name} stays in its bottom zone");
             }
-            in_cover(&w, id) && *readings(&w, id).last().unwrap() >= before + 10
+            in_cover(&world, id) && *readings(&world, id).last().unwrap() >= before + 10
         });
         assert!(settled, "{name} reaches cover and restores Shelter");
     }
@@ -210,49 +216,113 @@ fn shelter_species_reach_cover_and_settle_when_cover_is_available() {
 #[test]
 fn surface_cover_across_open_water_or_behind_a_wall_is_not_an_option() {
     for name in ["bristlenose_pleco", "thai_micro_crab"] {
-        let (mut w, id) = tank(name, STEM - 30);
-        shelter_by_the_bed(&mut w, id);
-        let c = w.creature_mut(id).unwrap();
-        c.needs.exposure = 95;
-        c.needs.action = Action::Wander;
-        let c = c.clone();
-        assert_eq!(choose(&w, &c, None, 1), Action::Cover, "{name}");
+        let (mut world, id) = tank(name, STEM - 30);
+        shelter_by_the_bed(&mut world, id);
+        let creature = world.creature_mut(id).unwrap();
+        creature.needs.exposure = 95;
+        creature.needs.action = Action::Wander;
+        let creature = creature.clone();
+        assert_eq!(choose(&world, &creature, None, 1), Action::Cover, "{name}");
 
-        let mut away_from_support = c.clone();
+        let mut away_from_support = creature.clone();
         away_from_support.y -= 20 * ONE;
-        assert!(!w.in_zone(&away_from_support));
+        assert!(!world.in_zone(&away_from_support));
         assert_eq!(
-            choose(&w, &away_from_support, None, 1),
+            choose(&world, &away_from_support, None, 1),
             Action::Idle,
             "{name}"
         );
 
-        w.set_build_band(Some(c.band()));
-        fill(&mut w, "rock", STEM - 9..STEM - 8, 5..BED);
-        assert_eq!(choose(&w, &c, None, 1), Action::Idle, "{name}");
+        world.set_build_band(Some(creature.band()));
+        fill(&mut world, "rock", STEM - 9..STEM - 8, 5..BED);
+        assert_eq!(choose(&world, &creature, None, 1), Action::Idle, "{name}");
+    }
+}
+
+fn obstacle(world: &mut World, id: CreatureId) {
+    world.set_build_band(Some(world.creature(id).unwrap().band()));
+    fill(world, "rock", 83..91, 65..BED);
+    world.set_build_band(None);
+    assert!(world.set_anchored(world.body_at(83, 65).unwrap(), true));
+}
+
+#[test]
+fn surface_species_crawl_around_rock_to_reach_food() {
+    for name in [
+        "bristlenose_pleco",
+        "thai_micro_crab",
+        "mystery_snail",
+        "nerite",
+        "ramshorn_snail",
+    ] {
+        let (mut world, id) = tank(name, 70);
+        obstacle(&mut world, id);
+        world.creature_mut(id).unwrap().satiety = 0;
+        if GRAZERS.contains(&name) {
+            let algae = world.algae_variety("diatoms").unwrap();
+            assert!(world.set_algae_variety(105, BED, algae, 12));
+        } else {
+            let detritus = world.materials().id("detritus").unwrap();
+            world.set_cell(105, BED - 1, detritus).unwrap();
+        }
+        let mut went_up = false;
+        let ate = (0..1400).any(|_| {
+            world.tick();
+            let creature = world.creature(id).unwrap();
+            went_up |= world.in_zone(creature) && world.creature_body(creature).y1 <= 65;
+            creature.eaten() > 0
+        });
+        assert!(went_up && ate, "{name} reaches the meal over the obstacle");
+    }
+}
+
+#[test]
+fn surface_shelter_species_follow_the_contour_to_cover() {
+    for name in ["bristlenose_pleco", "thai_micro_crab"] {
+        let (mut world, id) = tank(name, if name == "thai_micro_crab" { 75 } else { 70 });
+        obstacle(&mut world, id);
+        shelter_by_the_bed(&mut world, id);
+        let creature = world.creature_mut(id).unwrap();
+        creature.satiety = FULL;
+        creature.needs.exposure = 95;
+        creature.needs.action = Action::Wander;
+        let creature = world.creature(id).unwrap();
+        assert_eq!(choose(&world, creature, None, 1), Action::Cover, "{name}");
+        let mut went_up = false;
+        let settled = (0..900).any(|_| {
+            world.tick();
+            let creature = world.creature(id).unwrap();
+            assert!(world.in_zone(creature), "{name} holds onto the contour");
+            went_up |= world.creature_body(creature).y1 <= 65;
+            in_cover(&world, id) && *readings(&world, id).last().unwrap() >= 15
+        });
+        assert!(
+            went_up && settled,
+            "{name} reaches cover around the obstacle"
+        );
     }
 }
 
 #[test]
 fn same_near_tie_can_produce_different_choices() {
     for &name in FED_AND_SHY.iter().chain(LIVE) {
-        let (mut w, id) = cover_tank(name);
-        shelter_by_the_bed(&mut w, id);
-        let mut c = w.creature(id).unwrap().clone();
-        c.needs.action = Action::Wander;
-        c.satiety = 3 * BITE;
-        let k = w.grown_kind(&c).unwrap();
-        let food = (!k.live).then_some((c.x - 8 * ONE, c.y, k.top));
-        let other = if k.live {
+        let (mut world, id) = cover_tank(name);
+        shelter_by_the_bed(&mut world, id);
+        let mut creature = world.creature(id).unwrap().clone();
+        creature.needs.action = Action::Wander;
+        creature.satiety = 3 * BITE;
+        let kind = world.grown_kind(&creature).unwrap();
+        let food = (!kind.live).then_some((creature.x - 8 * ONE, creature.y, kind.top));
+        let other = if kind.live {
             Action::Wander
         } else {
             Action::Forage
         };
         assert!(
             (1..95).any(|exposure| {
-                c.needs.exposure = exposure;
+                creature.needs.exposure = exposure;
                 let outcomes = std::array::from_fn::<_, 16, _>(|i| {
-                    choose(&w, &c, food, u64::try_from(i).unwrap() + 1)
+                    choose(&world, &creature, food, u64::try_from(i).unwrap() + 1)
                 });
                 outcomes.contains(&other) && outcomes.contains(&Action::Cover)
             }),
@@ -266,15 +336,15 @@ fn same_near_tie_can_produce_different_choices() {
         "ramshorn_snail",
         "fancy_goldfish",
     ] {
-        let (w, id) = tank(name, 24);
-        let mut c = w.creature(id).unwrap().clone();
-        c.satiety = 3 * BITE;
-        let k = w.grown_kind(&c).unwrap();
+        let (world, id) = tank(name, 24);
+        let mut creature = world.creature(id).unwrap().clone();
+        creature.satiety = 3 * BITE;
+        let kind = world.grown_kind(&creature).unwrap();
         assert!(
             (36..=150).any(|distance| {
-                let food = Some((c.x + distance * ONE, c.y, k.top));
+                let food = Some((creature.x + distance * ONE, creature.y, kind.top));
                 let outcomes = std::array::from_fn::<_, 16, _>(|i| {
-                    choose(&w, &c, food, u64::try_from(i).unwrap() + 1)
+                    choose(&world, &creature, food, u64::try_from(i).unwrap() + 1)
                 });
                 outcomes.contains(&Action::Forage) && outcomes.contains(&Action::Wander)
             }),
@@ -285,58 +355,61 @@ fn same_near_tie_can_produce_different_choices() {
 
 #[test]
 fn a_pleco_tolerates_more_exposure_at_night() {
-    let (mut w, id) = tank("bristlenose_pleco", STEM - 18);
-    shelter_by_the_bed(&mut w, id);
-    let mut c = w.creature(id).unwrap().clone();
-    let k = w.grown_kind(&c).unwrap();
-    c.needs.action = Action::Wander;
-    w.set_time_of_day(0);
-    c.needs.exposure = u8::try_from(w.exposure_tolerance(&k, &c)).unwrap();
-    assert_eq!(choose(&w, &c, None, 1), Action::Idle);
-    w.set_time_of_day(12 * 60);
-    assert_eq!(choose(&w, &c, None, 1), Action::Cover);
+    let (mut world, id) = tank("bristlenose_pleco", STEM - 18);
+    shelter_by_the_bed(&mut world, id);
+    let mut creature = world.creature(id).unwrap().clone();
+    let kind = world.grown_kind(&creature).unwrap();
+    creature.needs.action = Action::Wander;
+    world.set_time_of_day(0);
+    creature.needs.exposure = u8::try_from(world.exposure_tolerance(&kind, &creature)).unwrap();
+    assert_eq!(choose(&world, &creature, None, 1), Action::Idle);
+    world.set_time_of_day(12 * 60);
+    assert_eq!(choose(&world, &creature, None, 1), Action::Cover);
 }
 
 #[test]
 fn hunters_lose_sight_of_hidden_live_food_and_can_still_swallow_it_on_contact() {
     for &name in LIVE {
-        let (mut w, id) = tank(name, STEM - 18);
-        shelter_by_the_bed(&mut w, id);
-        let species = w.species().id("angelfish").unwrap();
-        let hunter = w.add_creature(species, 44, 38).unwrap();
-        let mut hunter = w.creature(hunter).unwrap().clone();
+        let (mut world, id) = tank(name, STEM - 18);
+        shelter_by_the_bed(&mut world, id);
+        let species = world.species().id("angelfish").unwrap();
+        let hunter = world.add_creature(species, 44, 38).unwrap();
+        let mut hunter = world.creature(hunter).unwrap().clone();
         hunter.satiety = 0;
-        let hunter_kind = w.grown_kind(&hunter).unwrap();
-        let open = w.creature(id).unwrap().clone();
-        assert!(!w.creature_in_cover(&open), "{name}");
-        let kind = w.grown_kind(&open).unwrap();
-        let (x, y, band) = w.find_cover_within(&kind, &open, SHELTER_SENSE).unwrap();
+        let hunter_kind = world.grown_kind(&hunter).unwrap();
+        let open = world.creature(id).unwrap().clone();
+        assert!(!world.creature_in_cover(&open), "{name}");
+        let kind = world.grown_kind(&open).unwrap();
+        let (x, y, band) = world
+            .find_cover_within(&kind, &open, SHELTER_SENSE)
+            .unwrap();
         let mut hidden = open.clone();
         (hidden.x, hidden.y, hidden.z) = (x, y, z_of(band));
-        assert!(w.creature_in_cover(&hidden), "{name}");
+        assert!(world.creature_in_cover(&hidden), "{name}");
         let sense = super::super::super::pursuit::SENSE_EVERY;
-        w.tick = 2 * sense - u64::from(hunter.id.0);
-        w.snapshot_near(&[open.clone(), hunter.clone()]);
-        w.pursue(&hunter_kind, &mut hunter);
+        world.tick = 2 * sense - u64::from(hunter.id.0);
+        world.snapshot_near(&[open.clone(), hunter.clone()]);
+        world.pursue(&hunter_kind, &mut hunter);
         assert_eq!(hunter.quarry, Some(id), "{name}");
-        w.snapshot_near(&[hidden.clone(), hunter.clone()]);
-        w.pursue(&hunter_kind, &mut hunter);
+        world.snapshot_near(&[hidden.clone(), hunter.clone()]);
+        world.pursue(&hunter_kind, &mut hunter);
         assert_eq!(hunter.quarry, None, "{name}");
 
         (hunter.x, hunter.y, hunter.z) = (hidden.x, hidden.y, hidden.z);
-        let prey_body = w.creature_body(&hidden);
-        while !w.fits(&hunter_kind, hunter.turn, hunter.x, hunter.y, hunter.band()) {
+        let prey_body = world.creature_body(&hidden);
+        while !world.fits(&hunter_kind, hunter.turn, hunter.x, hunter.y, hunter.band()) {
             hunter.y -= ONE;
             assert!(hunter.y > 0);
         }
         assert!(
-            !w.feeding_reach(&hunter_kind, &hunter)
+            !world
+                .feeding_reach(&hunter_kind, &hunter)
                 .unwrap()
                 .intersect(prey_body)
                 .is_empty()
         );
         let mut touching = vec![hidden, hunter];
-        assert!(w.eat_live_food(&mut touching), "{name}");
+        assert!(world.eat_live_food(&mut touching), "{name}");
         assert_eq!(touching.len(), 1, "{name}");
         assert_eq!(touching[0].eaten(), 1, "{name}");
     }
