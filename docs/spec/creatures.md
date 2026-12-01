@@ -112,16 +112,21 @@
     current band, including slopes they can step over. Surface crawlers
     look along connected runs of support in their current band and stay
     attached while seeking cover. A walk along a bed or surface costs far
-    more than a scan of open water, so a walker or crawler skips it when
-    fewer than four plant cells lie within reach of where it could walk,
-    and one that is not on its way to cover and has found none looks again
+    more than a scan of open water, so a walker or crawler first glances at
+    whether four plant cells lie within reach of where it could walk, at
+    every decision, and walks only if they do; cover that comes into reach
+    is walked to at the next decision, however exposed it is. One whose walk
+    found no cover it could reach (the plants are behind a wall) walks again
     only in a 24-tick window every 72 ticks (every 576 once it is wholly
-    exposed).
-    A stepped bed (D31) drops away towards the front glass and can't be
-    climbed back, so a walker that drifts forward off its terrace ends on
-    the front band's bed, where few plants give cover. A walker eases into a
-    nearer band only where it stands on that band's bed (or is going for
-    food); it may always go back. Level beds are unaffected.
+    exposed), until a glance finds no plants in reach or it settles in cover.
+    A stepped bed (D31) drops away towards the front glass, and each band
+    behind stands a step higher on it. A walker eases into a nearer band
+    only where it stands on that band's bed (or is going for food, which may
+    lie on the near side of a rock), so a meal can take it down a step. It
+    may always go back: where the bed in the band behind rises over grains
+    that start between the bands (and nothing else blocks it), it climbs the
+    step, up to 16 rows, so a fed tank's shrimp stay on their terraces and
+    keep their cover. Level beds are unaffected.
     Mystery, nerite and ramshorn snails and fancy goldfish have Hunger.
     Live bloodworms and live brine shrimp have Shelter alone.
   - shoaling for shoalers: each wanders on its own and often picks a

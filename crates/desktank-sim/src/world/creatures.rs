@@ -133,6 +133,10 @@ const FULL: u16 = 120 * TICKS_PER_SECOND as u16;
 const BITE: u16 = 30 * TICKS_PER_SECOND as u16;
 /// A hungry creature looks for closer food every this many ticks.
 const SEARCH_EVERY: u64 = 10;
+/// The most rows a bottom walker climbs onto the bed of the band behind its
+/// own: the step of a layered bank is a band's rows of grain, 10 to 13 in
+/// the default tank.
+const BAND_CLIMB: i32 = 16;
 /// Slower searches for food behind obstacles after giving up on a meal.
 const FOOD_RETRY_EVERY: u64 = 5 * TICKS_PER_SECOND as u64;
 /// How far a creature notices food, in cells.
@@ -2270,6 +2274,9 @@ impl World {
             || (self.fits(k, c.turn, c.x, c.y, band) && self.walker_may_shift(k, c, band))
         {
             c.z = z;
+        } else if let Some(rise) = self.walker_climb(k, c, band) {
+            c.y -= rise;
+            c.z = z;
         } else {
             c.tz = z_of(c.band());
             c.z = c.tz;
@@ -2277,12 +2284,13 @@ impl World {
     }
 
     /// Whether a bottom walker may ease into `band`. A stepped bed (D31)
-    /// drops away towards the front glass but can't be climbed back, so a
-    /// walker that left its terrace (to follow a wander target, or in the
-    /// air of a hop or a swim) would end on the front band's bed, with the
-    /// front band's few plants, and stay there. It may go back a band
-    /// freely; to come forward it must still stand in the new band, or be
-    /// going for food (which a film on the near side of a rock may need).
+    /// drops away towards the front glass, so a walker that left its
+    /// terrace (to follow a wander target, or in the air of a hop or a
+    /// swim) would land on the front band's bed, with the front band's few
+    /// plants. To come forward it must still stand in the new band, or be
+    /// going for food (which a film on the near side of a rock may need). It
+    /// may go back a band, climbing the step of the bed there if need be
+    /// (see [`World::walker_climb`]), so a meal never strands it in front.
     /// Where the bed is level across the bands, nothing changes.
     fn walker_may_shift(&self, k: &Kind, c: &Creature, band: u8) -> bool {
         k.zone != Zone::Bottom
@@ -2290,6 +2298,46 @@ impl World {
             || c.food.is_some()
             || c.turn != 0
             || !self.fits(k, c.turn, c.x, c.y + ONE, band)
+    }
+
+    /// How far (in 1/256 cell) a standing bottom walker climbs to get into
+    /// the band `band` behind its own, if it must. A stepped bed (D31)
+    /// rises towards the back: the grains that start in the bands between
+    /// the two fill the walker's body in the new band, up to the step.
+    /// If those grains (and nothing else: no plant, rock or other body) are
+    /// all that stops it, and the bed is within [`BAND_CLIMB`] rows above
+    /// it, it is the lowest rise that stands it on the new band's bed;
+    /// otherwise `None`.
+    fn walker_climb(&self, k: &Kind, c: &Creature, band: u8) -> Option<i32> {
+        let here = c.band();
+        if k.zone != Zone::Bottom
+            || band <= here
+            || c.turn != 0
+            || self.fits(k, c.turn, c.x, c.y + ONE, here)
+        {
+            return None;
+        }
+        let (wide, tall) = extent(k, c.turn);
+        let rise = (1..=BAND_CLIMB).map(|rows| rows * ONE).find(|&rise| {
+            self.fits(k, c.turn, c.x, c.y - rise, band)
+                && !self.fits(k, c.turn, c.x, c.y - rise + ONE, band)
+        })?;
+        let (now, then) = (
+            body_box(wide, tall, c.x, c.y, self.width, self.height)?,
+            body_box(wide, tall, c.x, c.y - rise, self.width, self.height)?,
+        );
+        let is_step = |i: usize| {
+            self.substrate_front_band(i)
+                .is_some_and(|front| front > here && front <= band)
+        };
+        (then.y0..now.y1)
+            .all(|row| {
+                (now.x0..now.x1).all(|x| {
+                    let i = row * self.width + x;
+                    !self.blocks(i, Some(band)) || is_step(i)
+                })
+            })
+            .then_some(rise)
     }
 
     /// The nearest band in `c`'s species range, other than its own, where

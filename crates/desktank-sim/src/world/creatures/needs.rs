@@ -119,6 +119,8 @@ impl NeedLevel {
 }
 
 const PERCENT: u8 = 100;
+/// The top bit of a saved exposure: see [`State::blocked`].
+const BLOCKED_BIT: u8 = 0x80;
 const MAX_COMMITMENT: u8 = 23;
 /// How much a fish values staying with a school it is already part of, in
 /// the units of a deficit. It is enough to keep a fish that has just eaten
@@ -132,9 +134,13 @@ const SHOAL_REACH_LENGTHS: i64 = 4;
 const SHELTER_SAMPLE: u64 = super::pursuit::SENSE_EVERY;
 /// How far a fish that wants cover looks for it, in cells (20 cm).
 const SHELTER_SENSE: i32 = super::pursuit::HUNT_SENSE;
-/// A walker or crawler that wants cover and is not on its way to any has
-/// just looked for it and found none it can reach, and its search is a long
-/// walk along the bed or a surface. It looks again only in one window of
+/// A walker or crawler that wants cover looks for it with a cheap glance for
+/// plants within reach of where it could walk, at every decision, so cover
+/// that newly comes into reach is found at once. A glance that finds plants
+/// is followed by a long walk along the bed or a surface to them; when that
+/// walk finds no cover it can reach, the walker is `blocked` and does not
+/// walk again until it sees no plant in reach (so the cover is new) or it
+/// settles in cover. Meanwhile it walks only in one window of
 /// [`SEARCH_WINDOW`] ticks (the longest commitment, so every window holds a
 /// decision) in every [`SEARCH_BACKOFF`] of them, and in every
 /// [`SEARCH_BACKOFF_EXPOSED`] once it is wholly exposed: it has looked for
@@ -152,7 +158,8 @@ const SETTLE_STEP: u8 = 5;
 /// has settled.
 const EXPOSURE_TOLERANCE: u64 = 30;
 
-// Searches for cover begun on this thread (tests bound their cost).
+// Searches for cover begun on this thread: walks along a bed or surface,
+// and scans of open water (tests bound their cost).
 #[cfg(test)]
 thread_local! {
     pub(super) static COVER_SEARCHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -183,6 +190,10 @@ pub(super) struct State {
     social: u8,
     /// Exposure built up in open water.
     exposure: u8,
+    /// A walker or crawler that last walked to look for cover and found
+    /// none it can reach (see [`SEARCH_WINDOW`]). It rides in the top bit of
+    /// the exposure byte, which only reaches [`PERCENT`].
+    blocked: bool,
 }
 
 impl State {
@@ -217,7 +228,15 @@ impl State {
         NeedState {
             action: self.action as u8,
             remaining: self.remaining,
-            observations: [self.social, self.exposure, 0, 0, 0, 0, 0],
+            observations: [
+                self.social,
+                self.exposure | if self.blocked { BLOCKED_BIT } else { 0 },
+                0,
+                0,
+                0,
+                0,
+                0,
+            ],
             space_bounds: [0; 4],
         }
     }
@@ -240,6 +259,7 @@ impl State {
             4 => Action::Cover,
             _ => return None,
         };
+        let (exposure, blocked) = (exposure & !BLOCKED_BIT, exposure & BLOCKED_BIT != 0);
         (social <= PERCENT
             && exposure <= PERCENT
             && remaining <= MAX_COMMITMENT
@@ -249,6 +269,7 @@ impl State {
                 remaining,
                 social,
                 exposure,
+                blocked,
             })
     }
 
@@ -289,6 +310,9 @@ impl State {
         } else {
             h.write(&[self.social.max(self.exposure)]);
         }
+        if self.blocked {
+            h.write(b"b");
+        }
     }
 }
 
@@ -300,7 +324,8 @@ fn allowed(weights: Option<NeedWeights>, state: State) -> bool {
     };
     (w.hunger > 0 || state.action != Action::Forage)
         && (w.social > 0 || (state.action != Action::School && state.social == 0))
-        && (w.shelter > 0 || (state.action != Action::Cover && state.exposure == 0))
+        && (w.shelter > 0
+            || (state.action != Action::Cover && state.exposure == 0 && !state.blocked))
 }
 
 fn satiety_percent(c: &Creature) -> u8 {
@@ -364,6 +389,7 @@ impl World {
         }
         let (w, h) = extent(k, c.turn);
         c.needs.exposure = if self.plant_count() > 0 && self.in_cover(w, h, c.x, c.y, c.band()) {
+            c.needs.blocked = false;
             c.needs.exposure.saturating_sub(SETTLE_STEP)
         } else {
             (c.needs.exposure + EXPOSE_STEP).min(PERCENT)
@@ -536,7 +562,7 @@ impl World {
     /// its exposure counts. A hungry fish with food in reach weighs that
     /// against it (see the weights in `choose_need_action`).
     #[allow(clippy::many_single_char_names)] // cell maths
-    fn cover_option(&self, k: &Kind, c: &Creature) -> Option<(u64, i32, i32, u8)> {
+    fn cover_option(&self, k: &Kind, c: &mut Creature) -> Option<(u64, i32, i32, u8)> {
         let weights = k.needs.filter(|w| w.shelter > 0)?;
         let exposure = u64::from(c.needs.exposure);
         if exposure == 0 || self.plant_count() == 0 {
@@ -554,28 +580,49 @@ impl World {
         }
         // Looking round is a sense like the others: the idle fish that
         // reconsiders every tick looks every half second, not every tick.
-        // A walker or crawler that wants cover and is not already on its way
-        // to it has found none it can reach, and that search costs far more
-        // than a look at food: it looks in one window in a few (see
-        // [`SEARCH_WINDOW`]). A swimmer's look is a scan of the water around
-        // it and is made at every decision. The window follows the tick and
-        // the fish's id, so it needs no saved state.
-        let own_tick = self.tick + u64::from(c.id.0);
-        let backoff = if c.needs.exposure < PERCENT {
-            SEARCH_BACKOFF
-        } else {
-            SEARCH_BACKOFF_EXPOSED
-        };
-        let rested = !matches!(k.zone, Zone::Bottom | Zone::Surfaces)
-            || c.needs.action == Action::Cover
-            || (own_tick / SEARCH_WINDOW).is_multiple_of(backoff);
-        let due = c.needs.action != Action::Idle || own_tick.is_multiple_of(SHELTER_SAMPLE);
-        if !(due && rested) {
+        // A swimmer's look is a scan of the water around it and is made at
+        // every decision. A walker or crawler first glances for plants it
+        // could reach (cheap, and made at every decision, so cover that
+        // newly comes into reach is found at once), then walks to look. That
+        // walk costs far more than a look at food, so one that has just
+        // walked and found no cover it can reach is `blocked`, and walks
+        // again only in one window in a few (see [`SEARCH_WINDOW`]). The
+        // window follows the tick and the fish's id, so it needs no saved
+        // state.
+        let due = c.needs.action != Action::Idle
+            || (self.tick + u64::from(c.id.0)).is_multiple_of(SHELTER_SAMPLE);
+        if !due {
             return None;
         }
-        #[cfg(test)]
-        COVER_SEARCHES.with(|n| n.set(n.get() + 1));
-        let (x, y, band) = self.find_cover_within(k, c, SHELTER_SENSE)?;
+        let walker = matches!(k.zone, Zone::Bottom | Zone::Surfaces);
+        if walker && c.needs.blocked && c.needs.action != Action::Cover {
+            let backoff = if c.needs.exposure < PERCENT {
+                SEARCH_BACKOFF
+            } else {
+                SEARCH_BACKOFF_EXPOSED
+            };
+            let window = (self.tick + u64::from(c.id.0)) / SEARCH_WINDOW;
+            if !window.is_multiple_of(backoff) {
+                return None;
+            }
+        }
+        let found = if walker {
+            if self.cover_in_reach(k, c, SHELTER_SENSE) {
+                #[cfg(test)]
+                COVER_SEARCHES.with(|n| n.set(n.get() + 1));
+                let found = self.find_walk_cover(k, c, SHELTER_SENSE);
+                c.needs.blocked = found.is_none();
+                found
+            } else {
+                c.needs.blocked = false;
+                None
+            }
+        } else {
+            #[cfg(test)]
+            COVER_SEARCHES.with(|n| n.set(n.get() + 1));
+            self.find_cover_within(k, c, SHELTER_SENSE)
+        };
+        let (x, y, band) = found?;
         Some((
             benefit(wanted * weight / 100, dist(c.x - x, c.y - y)),
             x,

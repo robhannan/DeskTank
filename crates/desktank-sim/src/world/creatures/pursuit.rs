@@ -610,8 +610,7 @@ impl World {
     ) -> Option<(i32, i32, u8)> {
         match k.zone {
             Zone::Surfaces | Zone::Bottom if !self.cover_in_reach(k, c, sense) => return None,
-            Zone::Surfaces => return self.find_crawl_cover(k, c, sense),
-            Zone::Bottom => return self.find_bed_cover(k, c, sense),
+            Zone::Surfaces | Zone::Bottom => return self.find_walk_cover(k, c, sense),
             Zone::Mid | Zone::Surface => {}
         }
         let (cx, cy) = (i64::from(c.x >> 8), i64::from(c.y >> 8));
@@ -674,6 +673,21 @@ impl World {
         })
     }
 
+    /// The walk of a walker or crawler along its bed or surface in search
+    /// of cover, without the glance of [`World::cover_in_reach`] first.
+    pub(super) fn find_walk_cover(
+        &self,
+        k: &Kind,
+        c: &Creature,
+        sense: i32,
+    ) -> Option<(i32, i32, u8)> {
+        if k.zone == Zone::Surfaces {
+            self.find_crawl_cover(k, c, sense)
+        } else {
+            self.find_bed_cover(k, c, sense)
+        }
+    }
+
     /// A cheap look before a walker or crawler walks its contour in
     /// search of cover: whether [`COVER_CELLS`] plant cells within
     /// [`COVER_BANDS`] of its band lie anywhere near enough that a body
@@ -681,7 +695,7 @@ impl World {
     /// walk can find cover, so it needn't be made. It is generous at the
     /// edges (the box takes the body's longer side whichever way it
     /// turns), so it never rejects a search that would have succeeded.
-    fn cover_in_reach(&self, k: &Kind, c: &Creature, sense: i32) -> bool {
+    pub(super) fn cover_in_reach(&self, k: &Kind, c: &Creature, sense: i32) -> bool {
         let band = c.band();
         let reach = i64::from(sense) + i64::from(k.w.max(k.h)) / 2 + 3 + to_i64(COVER_REACH);
         let (cx, cy) = (i64::from(c.x >> 8), i64::from(c.y >> 8));

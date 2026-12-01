@@ -515,3 +515,59 @@ fn a_search_with_no_plant_in_reach_does_no_walking() {
     );
     assert!(fits() > before);
 }
+
+/// The ticks a cherry shrimp 20 cells from where a stem will stand takes to
+/// be in cover, once that stem is planted `delay` ticks into its wait in the
+/// open at `exposure`.
+fn ticks_to_new_cover(exposure: u8, delay: usize) -> usize {
+    let (mut world, id) = tank("cherry_shrimp", STEM - 20);
+    for _ in 0..delay {
+        world.tick();
+        let creature = world.creature_mut(id).unwrap();
+        creature.needs.exposure = exposure;
+        creature.satiety = FULL;
+    }
+    shelter_by_the_bed(&mut world, id);
+    for tick in 0..2000 {
+        if in_cover(&world, id) {
+            return tick;
+        }
+        world.tick();
+        let creature = world.creature_mut(id).unwrap();
+        creature.needs.exposure = creature.needs.exposure.max(exposure);
+        creature.satiety = FULL;
+    }
+    panic!("never reached the new stem");
+}
+
+#[test]
+fn an_exposed_walker_reaches_cover_that_comes_into_reach_about_as_fast_as_it_can_walk() {
+    // The walk is about 110 ticks; the next decision comes within 24. A
+    // wholly exposed walker that has found none is no slower to notice than
+    // one that is only a little exposed, because it has not searched and
+    // failed: nothing was in reach to walk to.
+    for exposure in [PERCENT / 2 + 20, PERCENT] {
+        let worst = (0..24)
+            .map(|n| ticks_to_new_cover(exposure, 40 + 29 * n))
+            .max()
+            .unwrap();
+        assert!(
+            worst <= 200,
+            "{worst} ticks to a stem that came into reach at {exposure}% exposure"
+        );
+    }
+}
+
+#[test]
+fn a_walker_that_found_its_cover_unreachable_is_still_blocked_after_a_save() {
+    let (mut world, id) = tank("cherry_shrimp", 10);
+    let creature = world.creature_mut(id).unwrap();
+    creature.needs.exposure = 63;
+    creature.needs.blocked = true;
+    let loaded = save::decode(&save::encode(&world), world.materials().clone()).unwrap();
+    assert_eq!(state(&loaded, id), state(&world, id));
+    assert!(state(&loaded, id).blocked);
+    assert_eq!(loaded.state_hash(), world.state_hash());
+    world.creature_mut(id).unwrap().needs.blocked = false;
+    assert_ne!(loaded.state_hash(), world.state_hash());
+}

@@ -453,7 +453,9 @@
       slots and migrates the old byte to the species' applicable need. It
       reserves readings for Territory, Air, Breeding, Home and Space, with
       four coarse cell bounds for Space. Reserved fields must be zero until
-      used. A saved action or observation for a need the species lacks is
+      used. The top bit of the exposure byte (which only reaches 100) marks
+      a walker or crawler whose last walk for cover found none it could
+      reach. A saved action or observation for a need the species lacks is
       refused;
     - the ecosystem state.
   - **Writes are atomic**: write to a temporary file, fsync, then rename.

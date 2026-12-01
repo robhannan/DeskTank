@@ -22,7 +22,9 @@ pub(crate) struct NeedState {
     pub action: u8,
     pub remaining: u8,
     /// Social satisfaction, shelter exposure, then Territory, Air, Breeding,
-    /// Home and Space. Unused slots are zero.
+    /// Home and Space. Unused slots are zero. The top bit of the exposure
+    /// byte (which only reaches 100) marks a walker or crawler whose last
+    /// walk in search of cover found none it could reach.
     pub observations: [u8; 7],
     /// Reserved for Space: min x, max x, min y, max y in coarse cells.
     /// All four are zero until used.
