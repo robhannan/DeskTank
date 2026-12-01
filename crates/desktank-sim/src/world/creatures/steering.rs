@@ -719,8 +719,11 @@ impl World {
                 {
                     // A rival-free patrol keeps a curious fish's interest in
                     // the cursor, though it does not follow it out of the claim.
-                    let (x, y) = self.within_claim(k, c, x, y);
-                    Some((x, y, speed))
+                    // A fish outside its claim doesn't hover where it is: it
+                    // swims back to the nearest point inside.
+                    let (cx, cy) = self.within_claim(k, c, x, y);
+                    let speed = if (cx, cy) == (x, y) { speed } else { k.cruise };
+                    Some((cx, cy, speed))
                 } else {
                     Some(self.patrol_target(k, c))
                 }

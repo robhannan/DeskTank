@@ -172,6 +172,13 @@ const SETTLE_STEP: u8 = 5;
 const EXPOSURE_TOLERANCE: u64 = 30;
 /// Pressure gained per sense sample with an unchallenged intruder.
 const INTRUSION_STEP: u8 = 8;
+/// Pressure gained per sample while a rival lingers and the fish rests after
+/// a drive. A rival that keeps returning would otherwise ratchet the bar down
+/// to nothing, as a drive takes off more than the rest puts back.
+const RESTING_STEP: u8 = 6;
+/// Pressure a sample takes off while the fish drives a rival (a drive lasts
+/// up to six samples).
+const DRIVE_RELIEF: u8 = 4;
 const TERRITORY_RECOVERY: u8 = 4;
 const PATROL_RECOVERY: u8 = 8;
 /// Investigate a clear claim while its satisfaction is low.
@@ -492,12 +499,11 @@ impl World {
         let pressure = c.needs.territory_pressure;
         c.needs.territory_pressure = if intruder.is_some() {
             if patrolling && self.driving_intruder(k, c) {
-                pressure.saturating_sub(PATROL_RECOVERY)
+                pressure.saturating_sub(DRIVE_RELIEF)
             } else if c.quarry.is_none() && c.pursuit > 0 {
                 // Resting after a chase: the fish can't drive the rival again
-                // yet, so a rival that lingers adds no pressure. Otherwise a
-                // crowded claim would stay at full pressure.
-                pressure
+                // yet, so a rival that lingers adds pressure more slowly.
+                (pressure + RESTING_STEP).min(PERCENT)
             } else {
                 (pressure + INTRUSION_STEP).min(PERCENT)
             }
@@ -557,9 +563,8 @@ impl World {
             return Action::Patrol;
         }
         let food = food.filter(|_| weights.hunger > 0);
-        let pressure = c.needs.territory_pressure;
         let drive = intruder.filter(|_| c.quarry.is_some() || c.pursuit == 0);
-        let patrol = weights.territory > 0 && c.home.is_some() && pressure >= PATROL_PRESSURE;
+        let patrol = weights.territory > 0 && Self::browses_claim(c);
         let school_available = weights.social > 0
             && c.stray == 0
             && if let Some(shoal) = shoal {
@@ -617,7 +622,8 @@ impl World {
             )
         });
         let cover = self.cover_option(k, c);
-        let territory = self.territory_score(c, weights.territory, drive.as_ref(), patrol);
+        let territory =
+            self.territory_score(c, weights.territory, drive.as_ref(), patrol, food.is_some());
         let action = pick_action(
             [
                 (Action::Forage, forage),
@@ -668,12 +674,21 @@ impl World {
         action
     }
 
+    /// Whether a fish may browse its claim: its home is under enough
+    /// pressure, and it isn't resting from a drive with the rival still about,
+    /// which would keep it from food as long as a rival keeps returning.
+    fn browses_claim(c: &Creature) -> bool {
+        let resting = c.quarry.is_none() && c.pursuit > 0;
+        c.home.is_some() && c.needs.territory_pressure >= PATROL_PRESSURE && !resting
+    }
+
     fn territory_score(
         &self,
         c: &Creature,
         weight: u8,
         rival: Option<&Intruder>,
         patrol: bool,
+        food_in_reach: bool,
     ) -> Option<u64> {
         if weight == 0 || (rival.is_none() && !patrol) {
             return None;
@@ -689,7 +704,13 @@ impl World {
             // A hungry fish with food in reach doesn't browse a clear claim.
             // The more it wants to eat, the less the claim pulls: a fresh
             // rival can still cost a meal, but a crowded tank can't starve it.
-            u64::from(pressure) * weight / 100 * (u64::from(PERCENT) - appetite(c)) / 100
+            // With no food about there is nothing to give up, so it patrols.
+            let pull = u64::from(pressure) * weight / 100;
+            if food_in_reach {
+                pull * (u64::from(PERCENT) - appetite(c)) / 100
+            } else {
+                pull
+            }
         })
     }
 

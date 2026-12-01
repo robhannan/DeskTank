@@ -1,6 +1,7 @@
 use super::super::super::centre_of;
 use super::super::super::pursuit::SENSE_EVERY;
 use super::*;
+use crate::Traits;
 use crate::rng::chunk_stream;
 
 const TERRITORIAL: [&str; 4] = ["angelfish", "betta", "flowerhorn", "pea_puffer"];
@@ -58,9 +59,7 @@ fn a_clear_claim_leaves_room_for_idle_forage_and_patrol() {
             Action::Forage,
             "{name}"
         );
-        // A fish with an appetite goes for food, not for a look round its
-        // claim, so the patrol part is for a fed one.
-        c.satiety = FULL;
+        // With no food about, the same starving fish patrols its claim.
 
         // A diagonal wander aim inside the old bounding rectangle is
         // outside the radius. Patrolling steers to a point in the claim.
@@ -110,10 +109,10 @@ fn an_intruder_is_driven_off_at_both_hunger_extremes() {
             );
             assert_eq!(c.needs.territory_pressure, 8, "{name}");
 
-            // On the next sense sample, driving the same rival reverses the loss.
+            // On the next sense sample, driving the same rival eases the loss.
             c.needs.territory_pressure = 30;
             world.observe_territory(&k, &mut c).unwrap();
-            assert_eq!(c.needs.territory_pressure, 22, "{name}");
+            assert_eq!(c.needs.territory_pressure, 26, "{name}");
         }
     }
 }
@@ -349,7 +348,7 @@ fn a_starving_fish_takes_food_beside_it_however_crowded_its_claim() {
 }
 
 #[test]
-fn a_lingering_rival_adds_no_pressure_while_the_fish_rests() {
+fn a_lingering_rival_adds_pressure_more_slowly_while_the_fish_rests() {
     for name in TERRITORIAL {
         let (mut world, fish) = territory_tank(name);
         add_rival(&mut world, fish);
@@ -362,8 +361,29 @@ fn a_lingering_rival_adds_no_pressure_while_the_fish_rests() {
             world.observe_territory(&k, &mut c).unwrap();
             c.needs.territory_pressure
         };
-        assert_eq!(sample(60), 40, "{name} resting");
+        assert_eq!(sample(60), 46, "{name} resting");
         assert_eq!(sample(0), 48, "{name} ready to drive again");
+    }
+}
+
+#[test]
+fn a_fish_resting_from_a_drive_does_not_browse_its_claim() {
+    for name in TERRITORIAL {
+        let (world, fish) = territory_tank(name);
+        let original = world.creature(fish).unwrap();
+        let k = world.grown_kind(original).unwrap();
+        for (pursuit, browses) in [(60, false), (0, true)] {
+            for id in 16..48 {
+                let mut c = original.clone();
+                c.id = CreatureId(id);
+                (c.satiety, c.needs.territory_pressure) = (FULL, 80);
+                c.pursuit = pursuit;
+                c.needs.interrupt();
+                let mut rng = chunk_stream(world.seed, world.tick, 99);
+                let action = world.choose_need_action(&k, &mut c, None, None, None, &mut rng);
+                assert_eq!(action == Action::Patrol, browses, "{name} {pursuit} {id}");
+            }
+        }
     }
 }
 
@@ -411,10 +431,24 @@ fn a_starving_fish_eats_within_half_a_minute_with_a_rival_in_its_claim() {
     }
 }
 
-/// Per-mille of a run a territorial fish spends with an empty stomach and
-/// patrolling, when it shares a tank with goldfish that wander through its
-/// claim and pellets are sprinkled every 100 seconds.
-fn crowded_run(name: &str, width: usize, goldfish: usize, seed: u64) -> (u64, u64) {
+/// A territorial fish's 30 minutes in a tank where pellets are sprinkled
+/// every 100 seconds, with the breathing it would really have.
+struct Crowd {
+    /// Goldfish that wander through its claim.
+    goldfish: usize,
+    /// Rivals of its own species and sex, besides the fish itself.
+    rivals: usize,
+}
+
+/// Per-mille of the run the fish spends with an empty stomach and
+/// patrolling, and its mean Territory reading in per cent.
+struct Run {
+    hungry: u64,
+    patrol: u64,
+    territory: u64,
+}
+
+fn crowded_run(name: &str, width: usize, crowd: &Crowd, seed: u64) -> Run {
     let mut world = World::new(
         WorldConfig {
             width,
@@ -428,16 +462,26 @@ fn crowded_run(name: &str, width: usize, goldfish: usize, seed: u64) -> (u64, u6
     let species = world.species().id(name).unwrap();
     let row = if name == "betta" { 18 } else { 42 };
     let middle = to_i64(width) / 2;
-    let fish = world.add_creature(species, middle, row).unwrap();
-    let common = world.species().id("common_goldfish").unwrap();
-    for i in 0..goldfish {
-        let x = middle + 6 + 5 * i64::try_from(i).unwrap();
-        world.add_creature(common, x, row).unwrap();
+    let male = Traits {
+        female: Some(false),
+        ..Traits::default()
+    };
+    let fish = world
+        .add_creature_with_traits(species, middle, row, male)
+        .unwrap();
+    for i in 1..=to_i64(crowd.rivals) {
+        let at = middle + 12 * i;
+        world
+            .add_creature_with_traits(species, at, row, male)
+            .unwrap();
     }
-    world.creature_mut(fish).unwrap().next_breath = u64::MAX / 2;
+    let common = world.species().id("common_goldfish").unwrap();
+    for i in 0..to_i64(crowd.goldfish) {
+        world.add_creature(common, middle + 6 + 5 * i, row).unwrap();
+    }
     let pellet = world.materials().id("sinking_pellet").unwrap();
     let ticks = 30 * 60 * 20;
-    let (mut hungry, mut patrol) = (0, 0);
+    let (mut hungry, mut patrol, mut pressure) = (0, 0, 0);
     for tick in 0..ticks {
         if tick % (100 * 20) == 0 {
             crate::cheats::feed_with(&mut world, pellet);
@@ -446,28 +490,76 @@ fn crowded_run(name: &str, width: usize, goldfish: usize, seed: u64) -> (u64, u6
         let c = world.creature(fish).unwrap();
         hungry += u64::from(c.satiety == 0);
         patrol += u64::from(c.needs.action == Action::Patrol);
+        pressure += u64::from(c.needs.territory_pressure);
     }
-    (hungry * 1000 / ticks, patrol * 1000 / ticks)
+    Run {
+        hungry: hungry * 1000 / ticks,
+        patrol: patrol * 1000 / ticks,
+        territory: 100 - pressure / ticks,
+    }
 }
 
 #[test]
 fn a_crowded_tank_does_not_leave_a_territorial_fish_hungry() {
-    // Averages over four seeds. Without a territory need (the base layer) the
-    // fish was at zero satiety for 13 per mille of the run (flowerhorn) and
-    // 80 (betta). With the rest-time pressure and unbounded patrol of the
+    // Averages over seeds. Without a territory need (the base layer) the
+    // flowerhorn was at zero satiety for 13 per mille of the run and the
+    // betta for 48. With the rest-time pressure and unbounded patrol of the
     // first version of this layer it was 251 and 78, and the flowerhorn
-    // patrolled for 72 to 96 per cent of the run.
-    for (name, width, goldfish, hungry, patrolling) in
-        [("flowerhorn", 120, 3, 100, 600), ("betta", 70, 5, 125, 600)]
-    {
-        let runs = (1..=4).map(|seed| crowded_run(name, width, goldfish, seed));
-        let (h, p) = runs.fold((0, 0), |(h, p), (a, b)| (h + a, p + b));
-        assert!(h / 4 <= hungry, "{name}: {} per mille hungry", h / 4);
+    // patrolled for 72 to 96 per cent of the run. The betta breathes air
+    // here: a fish that skims the surface on every tick never decides
+    // between food and its claim at all.
+    for (name, width, goldfish, seeds, hungry, patrolling) in [
+        ("flowerhorn", 120, 3, 4, 100, 600),
+        ("betta", 70, 5, 8, 72, 600),
+    ] {
+        let crowd = Crowd {
+            goldfish,
+            rivals: 0,
+        };
+        let runs = (1..=seeds).map(|seed| crowded_run(name, width, &crowd, seed));
+        let (h, p) = runs.fold((0, 0), |(h, p), run| (h + run.hungry, p + run.patrol));
         assert!(
-            p / 4 <= patrolling,
-            "{name}: {} per mille patrolling",
-            p / 4
+            h / seeds <= hungry,
+            "{name}: {} per mille hungry",
+            h / seeds
         );
+        assert!(
+            p / seeds <= patrolling,
+            "{name}: {} per mille patrolling",
+            p / seeds
+        );
+    }
+}
+
+#[test]
+fn a_rival_that_keeps_returning_keeps_the_claim_under_pressure() {
+    // The rival is in the claim for most of the run, so the bar must not read
+    // as secure. Driving it off used to take off more pressure than a rest
+    // put back: the Territory reading averaged 100, 99 and 78 here.
+    for (name, width, crowd) in [
+        (
+            "flowerhorn",
+            120,
+            Crowd {
+                goldfish: 3,
+                rivals: 0,
+            },
+        ),
+        (
+            "angelfish",
+            120,
+            Crowd {
+                goldfish: 0,
+                rivals: 2,
+            },
+        ),
+    ] {
+        let runs: Vec<_> = (1..=4)
+            .map(|seed| crowded_run(name, width, &crowd, seed))
+            .collect();
+        let territory = runs.iter().map(|run| run.territory).sum::<u64>() / 4;
+        assert!(territory < 60, "{name}: Territory averaged {territory}%");
+        assert!(territory > 0, "{name}: Territory averaged {territory}%");
     }
 }
 
@@ -540,5 +632,49 @@ fn a_curious_fish_on_a_rival_free_patrol_goes_to_the_cursor() {
             dist(x - centre_of(i64::from(hx)), y - centre_of(i64::from(hy))) <= radius,
             "{name}"
         );
+    }
+}
+
+#[test]
+fn a_curious_fish_outside_its_claim_does_not_hover_there() {
+    for name in ["betta", "pea_puffer"] {
+        let (mut world, fish) = territory_tank(name);
+        let k = world.grown_kind(world.creature(fish).unwrap()).unwrap();
+        let (hx, hy) = world.creature(fish).unwrap().home.unwrap();
+        let radius = i64::from(k.territory * ONE);
+        let home = (centre_of(i64::from(hx)), centre_of(i64::from(hy)));
+        let hover = |world: &mut World, cells_from_home: i64| {
+            let c = world.creature_mut(fish).unwrap();
+            c.x = home.0 + i32::try_from(cells_from_home * i64::from(ONE)).unwrap();
+            c.y = home.1;
+            let (fx, fy) = (i64::from(c.x / ONE), i64::from(c.y / ONE));
+            // The cursor is a cell away, well inside where it hovers.
+            world.set_creature_cursor(Some((fx + 1, fy)));
+            let tick = (0..2000)
+                .find(|&t| super::super::super::steering::interested(world.seed, fish, t))
+                .unwrap();
+            world.tick = tick - tick % SENSE_EVERY + SENSE_EVERY - u64::from(fish.0);
+            snapshot(world);
+            let mut c = world.creature(fish).unwrap().clone();
+            c.satiety = FULL;
+            c.needs.territory_pressure = 90;
+            (c.tx, c.ty, c.retarget) = (c.x - 3 * ONE, c.y, 9);
+            let mut rng = chunk_stream(world.seed, world.tick, 99);
+            let (x, y, speed) = world.steering_target(&k, &mut c, None, &mut rng);
+            assert_eq!(c.needs.action, Action::Patrol, "{name}");
+            ((c.x, c.y), (x, y), speed)
+        };
+
+        // Inside the claim it hovers by the cursor.
+        let (_, _, speed) = hover(&mut world, radius / i64::from(ONE) / 2);
+        assert_eq!(speed, 0, "{name} inside");
+
+        // Forty cells outside, it swims back to the claim instead.
+        let outside = radius / i64::from(ONE) + 40;
+        let ((px, py), (x, y), speed) = hover(&mut world, outside);
+        assert!(dist(px - home.0, py - home.1) > radius, "{name}");
+        assert_eq!(speed, k.cruise, "{name} outside");
+        assert!(dist(x - home.0, y - home.1) <= radius, "{name}");
+        assert!(dist(x - px, y - py) > 0, "{name}");
     }
 }
