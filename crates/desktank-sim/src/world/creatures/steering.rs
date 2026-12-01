@@ -616,10 +616,12 @@ impl World {
             };
             return (gx, gy, speed);
         }
-        if let Some(x) = self.climb_spot(k, c) {
-            return (x, c.y, k.top);
-        }
-        let food = c.food.map(|i| self.food_steering_target(k, c, i));
+        // The foot of a climb is the route to the food above it. Scoring
+        // it as Forage also lets a shrimp give up a blocked approach.
+        let food = c.food.map(|i| match self.climb_spot(k, c) {
+            Some(x) => (x, c.y, k.top),
+            None => self.food_steering_target(k, c, i),
+        });
         if let Some(weights) = k.needs {
             let food = food.or_else(|| self.chase_target(k, c));
             // Only a decision, or keeping up with mates, needs the company: a
