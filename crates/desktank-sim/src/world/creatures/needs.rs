@@ -305,10 +305,7 @@ impl State {
         Self::build(
             action & ((1 << ACTION_BITS) - 1),
             remaining & ((1 << REMAINING_BITS) - 1),
-            social,
-            exposure & !BLOCKED_BIT,
-            territory_pressure,
-            air,
+            [social, exposure & !BLOCKED_BIT, territory_pressure, air],
             exposure & BLOCKED_BIT != 0,
             seen,
         )
@@ -317,10 +314,7 @@ impl State {
     fn build(
         action: u8,
         remaining: u8,
-        social: u8,
-        exposure: u8,
-        territory_pressure: u8,
-        air: u8,
+        [social, exposure, territory_pressure, air]: [u8; 4],
         blocked: bool,
         seen: u8,
     ) -> Option<Self> {
@@ -371,7 +365,7 @@ impl State {
             Some(w) if w.shelter > 0 => (0, observed),
             _ => (0, 0),
         };
-        Self::build(action, remaining, social, exposure, 0, 0, false, 0)
+        Self::build(action, remaining, [social, exposure, 0, 0], false, 0)
     }
 
     #[cfg(test)]
