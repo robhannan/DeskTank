@@ -1,7 +1,8 @@
 //! Bottom walkers in a layered planted tank (#437): a stepped bed drops
-//! away towards the front glass and can't be climbed back, so walkers that
-//! wandered off their terrace used to end up on the front band's bed, where
-//! few plants give cover. They keep to their terrace and find cover there.
+//! away towards the front glass, so walkers that wandered off their terrace
+//! used to end up on the front band's bed, where few plants give cover. They
+//! keep to their terrace, climb back up the step to it if a meal takes them
+//! down, and find cover there.
 
 use desktank_sim::{
     Need, NeedLevel, NewTankConfig, SpeciesId, TICKS_PER_SECOND, TankPreset, World, WorldConfig,
@@ -139,6 +140,100 @@ fn fed_shrimp_in_a_layered_planted_tank_keep_to_their_terraces_and_stay_sheltere
         assert!(
             front < 0.3,
             "seed {seed}: fed for 30 minutes, minutes 16 to 30 have {front:.2} on the front band"
+        );
+    }
+}
+
+/// A layered Dutch tank with a mixed bed of walkers and crawlers.
+fn mixed(seed: u64) -> World {
+    let (mut world, _) = dutch(true, seed);
+    let mut spot = 0_i64;
+    for (name, count) in [
+        ("corydoras", 6),
+        ("kuhli_loach", 4),
+        ("amano_shrimp", 4),
+        ("axolotl", 1),
+        ("home_owning_crab", 1),
+        ("medical_crab", 2),
+        ("live_bloodworm", 6),
+    ] {
+        let species = world.species().id(name).unwrap();
+        let mut placed = 0;
+        while placed < count {
+            spot += 1;
+            assert!(spot < 4000, "room for every {name}");
+            let (x, y) = (12 + (spot * 41) % 296, 30 + (spot * 59) % 140);
+            if world.add_creature(species, x, y).is_ok() {
+                placed += 1;
+            }
+        }
+    }
+    world
+}
+
+/// For each species, the climbs of a walker onto the band behind its own
+/// (it rose two rows or more in the tick it changed band), and how many of
+/// them were back in a nearer band within `within` ticks.
+fn climbs(mut world: World, minutes: u64, within: u64) -> Vec<(String, u32, u32)> {
+    let second = u64::from(TICKS_PER_SECOND);
+    let mut last: std::collections::BTreeMap<u32, (u8, f32)> = std::collections::BTreeMap::new();
+    let mut pending: std::collections::BTreeMap<u32, (u64, u8)> = std::collections::BTreeMap::new();
+    let mut tally: std::collections::BTreeMap<String, (u32, u32)> =
+        std::collections::BTreeMap::new();
+    for tick in 0..minutes * 60 * second {
+        if tick % (90 * second) == 0 {
+            desktank_sim::cheats::feed(&mut world);
+        }
+        world.tick();
+        for c in world.creatures() {
+            let id = c.id().0;
+            let (band, y) = (c.band(), c.centre().1);
+            let name = world
+                .species()
+                .get(c.species())
+                .map_or_default(|s| s.name.clone());
+            if let Some(&(prev_band, prev_y)) = last.get(&id) {
+                if band > prev_band && prev_y - y >= 2.0 {
+                    tally.entry(name.clone()).or_default().0 += 1;
+                    pending.insert(id, (tick, band));
+                }
+                if let Some(&(at, after)) = pending.get(&id) {
+                    if band < after {
+                        tally.entry(name).or_default().1 += 1;
+                        pending.remove(&id);
+                    } else if tick - at > within {
+                        pending.remove(&id);
+                    }
+                }
+            }
+            last.insert(id, (band, y));
+        }
+    }
+    tally.into_iter().map(|(n, (a, b))| (n, a, b)).collect()
+}
+
+#[test]
+fn fed_walkers_that_climb_back_to_their_terrace_stay_there() {
+    // A walker standing on the bed climbs onto the bed of the band behind
+    // its own, which a step of the stepped bed raises. Hungry, it was let
+    // come forward again to food at once, and its downward bias hitting the
+    // bed it stood on dropped it down the step (about every half a minute
+    // for a corydoras): a climb of five rows, a second's sink, over and
+    // over. Of the climbs a mixed bed makes in half an hour, a few come
+    // back within half a second.
+    let tally = climbs(mixed(1), 30, 10);
+    let (all, back) = tally
+        .iter()
+        .fold((0, 0), |(a, b), (_, climbs, back)| (a + climbs, b + back));
+    assert!(all >= 100, "only {all} climbs: {tally:?}");
+    assert!(
+        10 * back < all,
+        "{back} of {all} climbs came back: {tally:?}"
+    );
+    for (name, climbs, back) in &tally {
+        assert!(
+            *climbs < 10 || 10 * back < *climbs,
+            "{name}: {back} of {climbs} climbs came back"
         );
     }
 }

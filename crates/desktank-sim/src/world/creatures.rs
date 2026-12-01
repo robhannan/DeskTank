@@ -2252,6 +2252,16 @@ impl World {
             {
                 return Move::Dodging;
             }
+            // A bottom walker's downward bias hitting the bed of its own band
+            // is not a reason to leave it. On a stepped bed (D31) the bed of
+            // a nearer band is lower and the body overlaps the grains behind
+            // it, so the bias alone would send it down the step (and hold it
+            // still while it went): to food, the moment it was let come
+            // forward, and then it would climb back up and drop again. A
+            // move along the bed is routed on its own, by its next try.
+            if k.zone == Zone::Bottom && dy > 0 {
+                continue;
+            }
             if let Some(b) = self.depth_route(k, c, c.x + dx, c.y + dy) {
                 c.tz = z_of(b);
                 return Move::Dodging;
@@ -4582,5 +4592,107 @@ mod tests {
         assert!(w.fits(&guppy, 0, centre_of(x), centre_of(y), band));
         assert!(!w.fits(&snail, 0, centre_of(x), centre_of(y), band));
         assert!(w.blocks(i, Some(band)), "a crawler holds it");
+    }
+
+    /// A 96×64 tank with sand to row 56 in the front band and a terrace of
+    /// `step` more rows (to row `56 - step`) that starts in band 1, and a
+    /// cherry shrimp standing on the front band's bed at column 30.
+    fn terrace(step: usize) -> (World, Kind, Creature) {
+        let mut w = World::new(
+            WorldConfig {
+                width: 96,
+                height: 64,
+                seed: 3,
+                water_level: 0.9,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        let sand = w.materials().id("sand").unwrap();
+        for (band, rows) in [(0, 56..64), (1, 56 - step..56)] {
+            w.set_build_band(Some(band));
+            let rect = crate::Rect {
+                x0: 0,
+                x1: 96,
+                y0: rows.start,
+                y1: rows.end,
+            };
+            w.fill_rect(rect, sand, Brush::Replace).unwrap();
+        }
+        w.set_build_band(None);
+        let cherry = w.species().id("cherry_shrimp").unwrap();
+        let id = w.add_creature(cherry, 30, 20).unwrap();
+        let mut c = w.creature(id).unwrap().clone();
+        c.z = z_of(0);
+        c.tz = c.z;
+        let k = w.grown_kind(&c).unwrap();
+        c.x = centre_of(30);
+        c.y = (0..60)
+            .rev()
+            .map(centre_of)
+            .find(|&y| w.fits(&k, 0, c.x, y, 0))
+            .and_then(|top| {
+                (top..)
+                    .step_by(ONE as usize)
+                    .take_while(|&y| w.fits(&k, 0, c.x, y, 0))
+                    .last()
+            })
+            .expect("it fits in the front band");
+        assert!(!w.fits(&k, 0, c.x, c.y + ONE, 0), "it stands on the bed");
+        (w, k, c)
+    }
+
+    #[test]
+    fn a_standing_walker_climbs_the_step_of_the_band_behind() {
+        let (w, k, c) = terrace(5);
+        assert!(
+            !w.fits(&k, 0, c.x, c.y, 1),
+            "the grains of the step fill it"
+        );
+        let rise = w.walker_climb(&k, &c, 1).expect("it climbs five rows");
+        assert_eq!(rise, 5 * ONE);
+        assert!(w.fits(&k, 0, c.x, c.y - rise, 1));
+        assert!(!w.fits(&k, 0, c.x, c.y - rise + ONE, 1), "onto the bed");
+        // Not into its own band, a nearer one, or when it is off the bed.
+        assert_eq!(w.walker_climb(&k, &c, 0), None);
+        let mut hanging = c.clone();
+        hanging.y -= 3 * ONE;
+        assert_eq!(w.walker_climb(&k, &hanging, 1), None);
+        let mut turned = c.clone();
+        turned.turn = 1;
+        assert_eq!(w.walker_climb(&k, &turned, 1), None);
+    }
+
+    #[test]
+    fn a_walker_does_not_climb_a_step_of_more_than_the_limit() {
+        let step = usize::try_from(BAND_CLIMB).unwrap();
+        let (w, k, c) = terrace(step);
+        assert_eq!(w.walker_climb(&k, &c, 1), Some(BAND_CLIMB * ONE));
+        let (w, k, c) = terrace(step + 1);
+        assert_eq!(w.walker_climb(&k, &c, 1), None, "one row too many");
+    }
+
+    #[test]
+    #[allow(clippy::many_single_char_names)] // a world, a kind, a creature and cells
+    fn a_plant_or_a_rock_in_the_way_stops_a_walker_climbing() {
+        for (material, band) in [("stem", 1), ("rock", 1)] {
+            let (mut w, k, c) = terrace(5);
+            assert!(w.walker_climb(&k, &c, 1).is_some(), "{material}: clear");
+            // A column of it right where the walker would climb to, rising
+            // from the terrace well above the climb: the body can only
+            // clear it by climbing past the limit.
+            w.set_build_band(Some(band));
+            let (x, rows) = (usize::try_from(c.x / ONE).unwrap(), 20..51);
+            let cells = crate::Rect {
+                x0: x,
+                x1: x + 1,
+                y0: rows.start,
+                y1: rows.end,
+            };
+            let m = w.materials().id(material).unwrap();
+            w.fill_rect(cells, m, Brush::Replace).unwrap();
+            w.set_build_band(None);
+            assert_eq!(w.walker_climb(&k, &c, 1), None, "{material} in the way");
+        }
     }
 }

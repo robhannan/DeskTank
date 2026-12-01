@@ -75,6 +75,7 @@ use super::{
     Creature, CreatureId, Kind, ONE, RETARGET_TICKS, TICKS_PER_SECOND, World, Zone, body_box,
     centre_of, dist, extent, lifecycle::grown_percent, to_i64, z_of, zone,
 };
+use crate::grid::Rect;
 
 /// A creature senses its surroundings every this many ticks.
 pub const SENSE_EVERY: u64 = 10;
@@ -688,6 +689,29 @@ impl World {
         }
     }
 
+    /// The cells within which plants could give a walker or crawler cover
+    /// that a body within `sense` cells of it could reach.
+    fn cover_box(&self, k: &Kind, c: &Creature, sense: i32) -> Rect {
+        let reach = i64::from(sense) + i64::from(k.w.max(k.h)) / 2 + 3 + to_i64(COVER_REACH);
+        let (cx, cy) = (i64::from(c.x >> 8), i64::from(c.y >> 8));
+        let clip = |v: i64, end: usize| usize::try_from(v.clamp(0, to_i64(end))).unwrap_or(0);
+        Rect {
+            x0: clip(cx - reach, self.width),
+            x1: clip(cx + reach + 1, self.width),
+            y0: clip(cy - reach, self.height),
+            y1: clip(cy + reach + 1, self.height),
+        }
+    }
+
+    /// A byte that tells the plants within reach of `c` (see
+    /// [`World::cover_in_reach`]) from one look to the next: it changes when
+    /// one is planted, grows, is trimmed or goes, and not otherwise (but for
+    /// one chance in 256). A walker whose walk found no cover it could reach
+    /// keeps it, and walks again at once when it changes.
+    pub(super) fn plants_in_reach(&self, k: &Kind, c: &Creature, sense: i32) -> u8 {
+        self.plant_signature(self.cover_box(k, c, sense))
+    }
+
     /// A cheap look before a walker or crawler walks its contour in
     /// search of cover: whether [`COVER_CELLS`] plant cells within
     /// [`COVER_BANDS`] of its band lie anywhere near enough that a body
@@ -697,17 +721,7 @@ impl World {
     /// turns), so it never rejects a search that would have succeeded.
     pub(super) fn cover_in_reach(&self, k: &Kind, c: &Creature, sense: i32) -> bool {
         let band = c.band();
-        let reach = i64::from(sense) + i64::from(k.w.max(k.h)) / 2 + 3 + to_i64(COVER_REACH);
-        let (cx, cy) = (i64::from(c.x >> 8), i64::from(c.y >> 8));
-        let clip = |v: i64, end: usize| usize::try_from(v.clamp(0, to_i64(end))).unwrap_or(0);
-        let (x0, x1) = (
-            clip(cx - reach, self.width),
-            clip(cx + reach + 1, self.width),
-        );
-        let (y0, y1) = (
-            clip(cy - reach, self.height),
-            clip(cy + reach + 1, self.height),
-        );
+        let Rect { x0, x1, y0, y1 } = self.cover_box(k, c, sense);
         let mut memo = None;
         let mut cells = 0;
         for y in y0..y1 {

@@ -121,6 +121,12 @@ impl NeedLevel {
 const PERCENT: u8 = 100;
 /// The top bit of a saved exposure: see [`State::blocked`].
 const BLOCKED_BIT: u8 = 0x80;
+/// Where [`State::seen`] rides in the saved action byte (whose value is at
+/// most 4: its low three bits) and the saved remaining ticks (at most
+/// [`MAX_COMMITMENT`]: its low five): five bits above the action, three
+/// above the remaining ticks.
+const ACTION_BITS: u8 = 3;
+const REMAINING_BITS: u8 = 5;
 const MAX_COMMITMENT: u8 = 23;
 /// How much a fish values staying with a school it is already part of, in
 /// the units of a deficit. It is enough to keep a fish that has just eaten
@@ -139,8 +145,9 @@ const SHELTER_SENSE: i32 = super::pursuit::HUNT_SENSE;
 /// that newly comes into reach is found at once. A glance that finds plants
 /// is followed by a long walk along the bed or a surface to them; when that
 /// walk finds no cover it can reach, the walker is `blocked` and does not
-/// walk again until it sees no plant in reach (so the cover is new) or it
-/// settles in cover. Meanwhile it walks only in one window of
+/// walk again until the plants in reach change (see [`State::seen`]), it
+/// sees none in reach, or it settles in cover. Meanwhile it walks only in
+/// one window of
 /// [`SEARCH_WINDOW`] ticks (the longest commitment, so every window holds a
 /// decision) in every [`SEARCH_BACKOFF`] of them, and in every
 /// [`SEARCH_BACKOFF_EXPOSED`] once it is wholly exposed: it has looked for
@@ -194,6 +201,12 @@ pub(super) struct State {
     /// none it can reach (see [`SEARCH_WINDOW`]). It rides in the top bit of
     /// the exposure byte, which only reaches [`PERCENT`].
     blocked: bool,
+    /// While `blocked`, what the plants in reach looked like then (see
+    /// [`World::plants_in_reach`]): a walker that finds them changed walks
+    /// at once, because cover may have come within its reach. It rides in
+    /// the spare high bits of the saved action and remaining ticks, and is
+    /// zero when not `blocked`.
+    seen: u8,
 }
 
 impl State {
@@ -226,8 +239,8 @@ impl State {
 
     fn encode(self) -> NeedState {
         NeedState {
-            action: self.action as u8,
-            remaining: self.remaining,
+            action: self.action as u8 | (self.seen & 0x1F) << ACTION_BITS,
+            remaining: self.remaining | (self.seen >> 5) << REMAINING_BITS,
             observations: [
                 self.social,
                 self.exposure | if self.blocked { BLOCKED_BIT } else { 0 },
@@ -241,6 +254,8 @@ impl State {
         }
     }
 
+    /// A state saved by v24, which may be `blocked` (and have `seen` the
+    /// plants then) in the spare bits of its bytes.
     fn decode(saved: NeedState) -> Option<Self> {
         let NeedState {
             action,
@@ -251,6 +266,25 @@ impl State {
         else {
             return None;
         };
+        let seen = action >> ACTION_BITS | (remaining >> REMAINING_BITS) << 5;
+        Self::build(
+            action & ((1 << ACTION_BITS) - 1),
+            remaining & ((1 << REMAINING_BITS) - 1),
+            social,
+            exposure & !BLOCKED_BIT,
+            exposure & BLOCKED_BIT != 0,
+            seen,
+        )
+    }
+
+    fn build(
+        action: u8,
+        remaining: u8,
+        social: u8,
+        exposure: u8,
+        blocked: bool,
+        seen: u8,
+    ) -> Option<Self> {
         let action = match action {
             0 => Action::Idle,
             1 => Action::Forage,
@@ -259,38 +293,36 @@ impl State {
             4 => Action::Cover,
             _ => return None,
         };
-        let (exposure, blocked) = (exposure & !BLOCKED_BIT, exposure & BLOCKED_BIT != 0);
         (social <= PERCENT
             && exposure <= PERCENT
             && remaining <= MAX_COMMITMENT
-            && (remaining != 0 || action == Action::Idle))
+            && (remaining != 0 || action == Action::Idle)
+            && (blocked || seen == 0))
             .then_some(Self {
                 action,
                 remaining,
                 social,
                 exposure,
                 blocked,
+                seen,
             })
     }
 
+    /// A state saved before v24: one byte held the company of a schooler or
+    /// the exposure of a sheltering fish, and nothing was `blocked`, so a
+    /// byte with a spare bit set is not one.
     fn decode_legacy(
         [action, remaining, observed]: [u8; 3],
         weights: Option<NeedWeights>,
     ) -> Option<Self> {
-        // Before v24 one byte held the company of a schooler or the exposure
-        // of a sheltering fish. A species that now weights neither, or that
-        // took up social since, keeps what it can and starts the rest anew.
+        // A species that now weights neither, or that took up social since,
+        // keeps what it can and starts the rest anew.
         let (social, exposure) = match weights {
             Some(w) if w.social > 0 => (observed, 0),
             Some(w) if w.shelter > 0 => (0, observed),
             _ => (0, 0),
         };
-        Self::decode(NeedState {
-            action,
-            remaining,
-            observations: [social, exposure, 0, 0, 0, 0, 0],
-            ..NeedState::default()
-        })
+        Self::build(action, remaining, social, exposure, false, 0)
     }
 
     #[cfg(test)]
@@ -311,21 +343,22 @@ impl State {
             h.write(&[self.social.max(self.exposure)]);
         }
         if self.blocked {
-            h.write(b"b");
+            h.write(&[b'b', self.seen]);
         }
     }
 }
 
-/// Whether a species with `weights` could have made `state`: only the
-/// actions and observations of the needs it supports.
-fn allowed(weights: Option<NeedWeights>, state: State) -> bool {
+/// Whether a species with `weights` (which `walks` along a bed or surface,
+/// or not) could have made `state`: only the actions and observations of the
+/// needs it supports.
+fn allowed(weights: Option<NeedWeights>, walks: bool, state: State) -> bool {
     let Some(w) = weights else {
         return state == State::default();
     };
     (w.hunger > 0 || state.action != Action::Forage)
         && (w.social > 0 || (state.action != Action::School && state.social == 0))
-        && (w.shelter > 0
-            || (state.action != Action::Cover && state.exposure == 0 && !state.blocked))
+        && (w.shelter > 0 || (state.action != Action::Cover && state.exposure == 0))
+        && (!state.blocked || (w.shelter > 0 && walks))
 }
 
 fn satiety_percent(c: &Creature) -> u8 {
@@ -389,7 +422,7 @@ impl World {
         }
         let (w, h) = extent(k, c.turn);
         c.needs.exposure = if self.plant_count() > 0 && self.in_cover(w, h, c.x, c.y, c.band()) {
-            c.needs.blocked = false;
+            (c.needs.blocked, c.needs.seen) = (false, 0);
             c.needs.exposure.saturating_sub(SETTLE_STEP)
         } else {
             (c.needs.exposure + EXPOSE_STEP).min(PERCENT)
@@ -596,14 +629,20 @@ impl World {
         }
         let walker = matches!(k.zone, Zone::Bottom | Zone::Surfaces);
         if walker && c.needs.blocked && c.needs.action != Action::Cover {
-            let backoff = if c.needs.exposure < PERCENT {
-                SEARCH_BACKOFF
+            if self.plants_in_reach(k, c, SHELTER_SENSE) == c.needs.seen {
+                let backoff = if c.needs.exposure < PERCENT {
+                    SEARCH_BACKOFF
+                } else {
+                    SEARCH_BACKOFF_EXPOSED
+                };
+                let window = (self.tick + u64::from(c.id.0)) / SEARCH_WINDOW;
+                if !window.is_multiple_of(backoff) {
+                    return None;
+                }
             } else {
-                SEARCH_BACKOFF_EXPOSED
-            };
-            let window = (self.tick + u64::from(c.id.0)) / SEARCH_WINDOW;
-            if !window.is_multiple_of(backoff) {
-                return None;
+                // Plants in reach have come, grown or gone since it walked:
+                // cover may be in its reach now. It walks at once.
+                (c.needs.blocked, c.needs.seen) = (false, 0);
             }
         }
         let found = if walker {
@@ -612,9 +651,14 @@ impl World {
                 COVER_SEARCHES.with(|n| n.set(n.get() + 1));
                 let found = self.find_walk_cover(k, c, SHELTER_SENSE);
                 c.needs.blocked = found.is_none();
+                c.needs.seen = if c.needs.blocked {
+                    self.plants_in_reach(k, c, SHELTER_SENSE)
+                } else {
+                    0
+                };
                 found
             } else {
-                c.needs.blocked = false;
+                (c.needs.blocked, c.needs.seen) = (false, 0);
                 None
             }
         } else {
@@ -722,9 +766,11 @@ impl World {
             ));
         }
         for (c, &encoded) in self.creatures.list.iter_mut().zip(saved) {
-            let weights = self.creatures.kinds[usize::from(c.species.0)].and_then(|k| k.needs);
+            let kind = self.creatures.kinds[usize::from(c.species.0)];
+            let weights = kind.and_then(|k| k.needs);
+            let walks = kind.is_some_and(|k| matches!(k.zone, Zone::Bottom | Zone::Surfaces));
             let state = decode(encoded, weights)
-                .filter(|&state| allowed(weights, state))
+                .filter(|&state| allowed(weights, walks, state))
                 .ok_or_else(|| SaveError::Invalid("invalid creature need state".into()))?;
             c.needs = state;
         }

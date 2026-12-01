@@ -118,15 +118,24 @@
     is walked to at the next decision, however exposed it is. One whose walk
     found no cover it could reach (the plants are behind a wall) walks again
     only in a 24-tick window every 72 ticks (every 576 once it is wholly
-    exposed), until a glance finds no plants in reach or it settles in cover.
+    exposed), until it settles in cover, a glance finds no plants in reach,
+    or the plants in reach change: it remembers a byte that tells them apart
+    (which plants meet its box, and how many cells of each part they have), so
+    one planted, grown, trimmed or gone is walked to at its next decision
+    too. Both ride in spare bits of the v24 layout (the top bit of the
+    exposure byte and the high bits of the action and remaining bytes); only
+    a v24 save of a bottom walker or surface crawler may carry them.
     A stepped bed (D31) drops away towards the front glass, and each band
     behind stands a step higher on it. A walker eases into a nearer band
     only where it stands on that band's bed (or is going for food, which may
-    lie on the near side of a rock), so a meal can take it down a step. It
-    may always go back: where the bed in the band behind rises over grains
-    that start between the bands (and nothing else blocks it), it climbs the
-    step, up to 16 rows, so a fed tank's shrimp stay on their terraces and
-    keep their cover. Level beds are unaffected.
+    lie on the near side of a rock), so a meal can take it down a step. A
+    walker's downward bias hitting the bed it stands on is never a reason to
+    change band (a move along the bed that a plant or rock blocks in the band
+    still is), or the first tick after it climbed it would drop back down the
+    step to its food. It may always go back: where the bed in the band
+    behind rises over grains that start between the bands (and nothing else
+    blocks it), it climbs the step, up to 16 rows, so a fed tank's shrimp
+    stay on their terraces and keep their cover. Level beds are unaffected.
     Mystery, nerite and ramshorn snails and fancy goldfish have Hunger.
     Live bloodworms and live brine shrimp have Shelter alone.
   - shoaling for shoalers: each wanders on its own and often picks a

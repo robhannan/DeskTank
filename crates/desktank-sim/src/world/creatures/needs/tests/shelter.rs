@@ -518,19 +518,39 @@ fn a_search_with_no_plant_in_reach_does_no_walking() {
 
 /// The ticks a cherry shrimp 20 cells from where a stem will stand takes to
 /// be in cover, once that stem is planted `delay` ticks into its wait in the
-/// open at `exposure`.
-fn ticks_to_new_cover(exposure: u8, delay: usize) -> usize {
+/// open at `exposure`. With `walled` it waits beside a wall too tall to climb
+/// with a stem behind it that it can never reach, so it has walked and found
+/// no cover by the time the new stem is planted.
+fn ticks_to_new_cover(exposure: u8, delay: usize, walled: bool) -> (usize, usize) {
     let (mut world, id) = tank("cherry_shrimp", STEM - 20);
+    if walled {
+        let band = world.creature(id).unwrap().band();
+        world.set_build_band(Some(band));
+        fill(&mut world, "rock", STEM - 40..STEM - 36, 16..BED);
+        world.set_build_band(Some(band.checked_sub(2).unwrap_or(band + 2)));
+        fill(&mut world, "stem", STEM - 50..STEM - 49, 24..BED);
+        world.set_build_band(None);
+    }
     for _ in 0..delay {
         world.tick();
         let creature = world.creature_mut(id).unwrap();
         creature.needs.exposure = exposure;
         creature.satiety = FULL;
     }
+    if walled {
+        assert!(
+            state(&world, id).blocked,
+            "it looked and found the first stem out of reach"
+        );
+    }
     shelter_by_the_bed(&mut world, id);
+    let mut set_off = None;
     for tick in 0..2000 {
+        if set_off.is_none() && state(&world, id).action == Action::Cover {
+            set_off = Some(tick);
+        }
         if in_cover(&world, id) {
-            return tick;
+            return (set_off.unwrap_or(tick), tick);
         }
         world.tick();
         let creature = world.creature_mut(id).unwrap();
@@ -541,20 +561,31 @@ fn ticks_to_new_cover(exposure: u8, delay: usize) -> usize {
 }
 
 #[test]
-fn an_exposed_walker_reaches_cover_that_comes_into_reach_about_as_fast_as_it_can_walk() {
-    // The walk is about 110 ticks; the next decision comes within 24. A
-    // wholly exposed walker that has found none is no slower to notice than
-    // one that is only a little exposed, because it has not searched and
-    // failed: nothing was in reach to walk to.
-    for exposure in [PERCENT / 2 + 20, PERCENT] {
-        let worst = (0..24)
-            .map(|n| ticks_to_new_cover(exposure, 40 + 29 * n))
-            .max()
-            .unwrap();
-        assert!(
-            worst <= 200,
-            "{worst} ticks to a stem that came into reach at {exposure}% exposure"
-        );
+fn an_exposed_walker_sets_off_for_cover_that_comes_into_reach_at_its_next_decision() {
+    // The next decision comes within 24 ticks, and the walk takes about as
+    // long as it takes to cover the distance. A wholly exposed walker that
+    // has found none is no slower to notice than one that is only a little
+    // exposed, because it has not searched and failed: nothing was in reach
+    // to walk to. One that has (a wall between it and the plants it sees) is
+    // no slower either: the plants in reach changed, so it walks again at
+    // once instead of in its next window (which a wholly exposed one waited
+    // some 500 ticks for).
+    for walled in [false, true] {
+        for exposure in [PERCENT / 2 + 20, PERCENT] {
+            let times: Vec<_> = (0..24)
+                .map(|n| ticks_to_new_cover(exposure, 120 + 29 * n, walled))
+                .collect();
+            let set_off = times.iter().map(|t| t.0).max().unwrap();
+            let arrived = times.iter().map(|t| t.1).max().unwrap();
+            assert!(
+                set_off <= 24,
+                "{set_off} ticks to set off for a stem that came into reach at {exposure}% exposure, walled {walled}"
+            );
+            assert!(
+                arrived <= 300,
+                "{arrived} ticks to reach it at {exposure}% exposure, walled {walled}"
+            );
+        }
     }
 }
 
@@ -569,5 +600,73 @@ fn a_walker_that_found_its_cover_unreachable_is_still_blocked_after_a_save() {
     assert!(state(&loaded, id).blocked);
     assert_eq!(loaded.state_hash(), world.state_hash());
     world.creature_mut(id).unwrap().needs.blocked = false;
+    assert_ne!(loaded.state_hash(), world.state_hash());
+}
+
+#[test]
+fn only_a_v24_save_of_a_walker_can_say_it_is_blocked() {
+    let blocked = |observed: u8| {
+        let (world, _) = tank("cherry_shrimp", 10);
+        let mut snapshot = world.to_v24();
+        snapshot.needs[0].observations[1] = observed;
+        World::from_v24(snapshot, world.materials().clone())
+    };
+    assert!(blocked(40).is_ok());
+    assert!(blocked(BLOCKED_BIT | 0x28).is_ok(), "a walker is blocked");
+    assert!(matches!(
+        blocked(BLOCKED_BIT | 0x65),
+        Err(SaveError::Invalid(_))
+    ));
+
+    // A swimmer never walks to look for cover, so never saves that it was
+    // blocked.
+    let (world, _) = tank("live_brine_shrimp", 10);
+    assert_eq!(
+        world.kind(world.creatures()[0].species()).unwrap().zone,
+        Zone::Mid
+    );
+    let mut snapshot = world.to_v24();
+    assert!(
+        World::from_v24(snapshot.clone(), world.materials().clone()).is_ok(),
+        "unblocked it loads"
+    );
+    snapshot.needs[0].observations[1] = BLOCKED_BIT | 0x28;
+    assert!(matches!(
+        World::from_v24(snapshot, world.materials().clone()),
+        Err(SaveError::Invalid(_))
+    ));
+
+    // Nor does an older save: its exposure byte reaches 100 and its other
+    // bytes have no spare bits, so one that has is corrupt.
+    let (world, _) = tank("cherry_shrimp", 10);
+    for (bytes, loads) in [
+        ([0, 0, 40], true),
+        ([0, 0, BLOCKED_BIT | 0x28], false),
+        ([4, 3, 40], true),
+        ([4 | 0x08, 3, 40], false),
+        ([4, 3 | 0x20, 40], false),
+    ] {
+        let mut snapshot = world.to_v20();
+        snapshot.needs[0] = bytes;
+        assert_eq!(
+            World::from_v20(snapshot, world.materials().clone()).is_ok(),
+            loads,
+            "{bytes:?}"
+        );
+    }
+}
+
+#[test]
+fn what_a_blocked_walker_saw_in_reach_is_saved_with_it() {
+    let (mut world, id) = tank("cherry_shrimp", 10);
+    let creature = world.creature_mut(id).unwrap();
+    creature.needs.exposure = 63;
+    creature.needs.remaining = 17;
+    creature.needs.action = Action::Wander;
+    (creature.needs.blocked, creature.needs.seen) = (true, 0b1010_0110);
+    let loaded = save::decode(&save::encode(&world), world.materials().clone()).unwrap();
+    assert_eq!(state(&loaded, id), state(&world, id));
+    assert_eq!(loaded.state_hash(), world.state_hash());
+    world.creature_mut(id).unwrap().needs.seen = 0b0010_0110;
     assert_ne!(loaded.state_hash(), world.state_hash());
 }
