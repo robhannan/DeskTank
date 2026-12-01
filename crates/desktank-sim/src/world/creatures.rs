@@ -2113,10 +2113,15 @@ impl World {
             if let Some((x, y)) = self.nearest_fit(k, c.turn, c.x, c.y, c.band(), UNSTUCK_RADIUS) {
                 (c.x, c.y, c.vx, c.vy) = (x, y, 0, 0);
                 c.retarget = 0;
-            } else {
-                self.step_off(k, c);
+                return true;
             }
-            return true;
+            self.step_off(k, c);
+            if c.pane == Pane::Off {
+                return true;
+            }
+            // Buried with nowhere to step off in its own band: it lets go
+            // of the pane and is freed like any other creature.
+            (c.pane, c.turn) = (Pane::Off, 0);
         }
         if let Some(b) = self.free_band(k, c.turn, c.x, c.y, c.band()) {
             (c.z, c.tz) = (z_of(b), z_of(b));
