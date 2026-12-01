@@ -156,7 +156,7 @@ impl World {
         }
         // An air-breather breathes where it rests if it can, else wakes
         // and goes up until it has.
-        if k.breathes_air && self.tick >= c.next_breath && !self.breathe(c) {
+        if k.breathes_air && self.tick >= c.next_breath && !self.breathe(k, c) {
             c.wake();
             return false;
         }

@@ -39,6 +39,8 @@ pub(super) mod salt {
     pub const DEPTH: u64 = 0x5203;
     pub const BREATH: u64 = 0x5300;
     pub const SKIM: u64 = 0x5301;
+    pub const GULP_TOLERANCE: u64 = 0x5302;
+    pub const GULP_RATE: u64 = 0x5303;
     pub const HOP: u64 = 0x5400;
     pub const WASTE: u64 = 0x5401;
     pub const BOLD: u64 = 0x5500;
@@ -50,6 +52,7 @@ pub(super) mod salt {
     pub const SOCIAL_WEIGHT: u64 = 0x5701;
     pub const SHELTER_WEIGHT: u64 = 0x5702;
     pub const TERRITORY_WEIGHT: u64 = 0x5703;
+    pub const AIR_WEIGHT: u64 = 0x5704;
 }
 
 /// Period of a creature's mood (how brisk it feels), in ticks.
@@ -203,6 +206,8 @@ mod tests {
             salt::DEPTH,
             salt::BREATH,
             salt::SKIM,
+            salt::GULP_TOLERANCE,
+            salt::GULP_RATE,
             salt::HOP,
             salt::WASTE,
             salt::BOLD,
@@ -214,6 +219,7 @@ mod tests {
             salt::SOCIAL_WEIGHT,
             salt::SHELTER_WEIGHT,
             salt::TERRITORY_WEIGHT,
+            salt::AIR_WEIGHT,
         ];
         let mut keys = std::collections::BTreeSet::new();
         for id in 1..300 {

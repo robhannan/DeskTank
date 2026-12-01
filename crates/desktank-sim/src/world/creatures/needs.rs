@@ -27,6 +27,9 @@ pub enum Need {
     Shelter,
     /// How secure the creature's claimed territory is.
     Territory,
+    /// How recently the creature breathed: full just after a breath or a
+    /// gulp of air at the surface, emptying with the time since.
+    Air,
     /// How well the light where a plant grows suits its species (a plant's
     /// care factor, [`World::plant_needs`]): full at the species' optimum,
     /// less above and below it.
@@ -48,6 +51,7 @@ impl Need {
             Self::Social => "Social",
             Self::Shelter => "Shelter",
             Self::Territory => "Territory",
+            Self::Air => "Air",
             Self::Light => "Light",
             Self::Co2 => "CO₂",
             Self::Nutrients => "Nutrients",
@@ -122,7 +126,7 @@ impl NeedLevel {
     }
 }
 
-const PERCENT: u8 = 100;
+pub(super) const PERCENT: u8 = 100;
 /// The top bit of a saved exposure: see [`State::blocked`].
 const BLOCKED_BIT: u8 = 0x80;
 /// Where [`State::seen`] rides in the saved action byte (whose value is at
@@ -204,6 +208,8 @@ pub(super) enum Action {
     Cover = 4,
     /// Patrols the claim or drives off an intruder.
     Patrol = 5,
+    /// Swims up to breathe or gulp air at the surface.
+    Surface = 6,
 }
 
 pub(super) struct ShoalCompany {
@@ -232,6 +238,10 @@ pub(super) struct State {
     seen: u8,
     /// Pressure built up while rivals are in the claim.
     territory_pressure: u8,
+    /// How stale a gulper's last gulp of air is: 0 just after a gulp, up to
+    /// 100. An obligate breather keeps no such state (its Air bar follows
+    /// its breath timer).
+    pub air: u8,
 }
 
 impl State {
@@ -270,7 +280,7 @@ impl State {
                 self.social,
                 self.exposure | if self.blocked { BLOCKED_BIT } else { 0 },
                 self.territory_pressure,
-                0,
+                self.air,
                 0,
                 0,
                 0,
@@ -285,7 +295,7 @@ impl State {
         let NeedState {
             action,
             remaining,
-            observations: [social, exposure, territory_pressure, 0, 0, 0, 0],
+            observations: [social, exposure, territory_pressure, air, 0, 0, 0],
             space_bounds: [0, 0, 0, 0],
         } = saved
         else {
@@ -298,6 +308,7 @@ impl State {
             social,
             exposure & !BLOCKED_BIT,
             territory_pressure,
+            air,
             exposure & BLOCKED_BIT != 0,
             seen,
         )
@@ -309,6 +320,7 @@ impl State {
         social: u8,
         exposure: u8,
         territory_pressure: u8,
+        air: u8,
         blocked: bool,
         seen: u8,
     ) -> Option<Self> {
@@ -319,11 +331,13 @@ impl State {
             3 => Action::Wander,
             4 => Action::Cover,
             5 => Action::Patrol,
+            6 => Action::Surface,
             _ => return None,
         };
         (social <= PERCENT
             && exposure <= PERCENT
             && territory_pressure <= PERCENT
+            && air <= PERCENT
             && remaining <= MAX_COMMITMENT
             && (remaining != 0 || action == Action::Idle)
             && (blocked || seen == 0))
@@ -335,6 +349,7 @@ impl State {
                 blocked,
                 seen,
                 territory_pressure,
+                air,
             })
     }
 
@@ -356,13 +371,18 @@ impl State {
             Some(w) if w.shelter > 0 => (0, observed),
             _ => (0, 0),
         };
-        Self::build(action, remaining, social, exposure, 0, false, 0)
+        Self::build(action, remaining, social, exposure, 0, 0, false, 0)
     }
 
     #[cfg(test)]
     fn encode_legacy(self) -> [u8; 3] {
         [
-            self.action as u8,
+            // Actions after Cover (Patrol, Surface) have no legacy code.
+            if self.action as u8 >= Action::Patrol as u8 {
+                0
+            } else {
+                self.action as u8
+            },
             self.remaining,
             self.social.max(self.exposure),
         ]
@@ -382,13 +402,17 @@ impl State {
         if weights.is_some_and(|w| w.territory > 0) {
             h.write(&[self.territory_pressure]);
         }
+        if weights.is_some_and(|w| w.air > 0) {
+            h.write(&[self.air]);
+        }
     }
 }
 
 /// Whether a species with `weights` (which `walks` along a bed or surface,
-/// or not) could have made `state`: only the actions and observations of the
-/// needs it supports.
-fn allowed(weights: Option<NeedWeights>, walks: bool, state: State) -> bool {
+/// or not, and is a `gulper` or not) could have made `state`: only the
+/// actions and observations of the needs it supports. Only a gulper keeps
+/// an Air observation: an obligate breather's follows its breath timer.
+fn allowed(weights: Option<NeedWeights>, walks: bool, gulper: bool, state: State) -> bool {
     let Some(w) = weights else {
         return state == State::default();
     };
@@ -397,6 +421,8 @@ fn allowed(weights: Option<NeedWeights>, walks: bool, state: State) -> bool {
         && (w.shelter > 0 || (state.action != Action::Cover && state.exposure == 0))
         && (!state.blocked || (w.shelter > 0 && walks))
         && (w.territory > 0 || (state.action != Action::Patrol && state.territory_pressure == 0))
+        && (w.air > 0 || state.action != Action::Surface)
+        && (gulper || state.air == 0)
 }
 
 /// Points `c` at the cover it chose, or drops the aim of one it has left.
@@ -464,7 +490,7 @@ fn benefit(score: u64, distance: i64) -> u64 {
     score * 48 / (48 + distance.unsigned_abs() / u64::from(ONE.unsigned_abs()))
 }
 
-fn pick_action(candidates: [(Action, Option<u64>); 4], rng: &mut Pcg32) -> Action {
+fn pick_action(candidates: [(Action, Option<u64>); 5], rng: &mut Pcg32) -> Action {
     // Idle uses the wander steering too, but reconsiders as soon as an
     // opportunity appears.
     let jitter = |rng: &mut Pcg32| u64::from(rng.next_u32() % CHOICE_JITTER);
@@ -489,20 +515,29 @@ impl World {
         let Some(weights) = self.kind(c.species).and_then(|k| k.needs) else {
             return Vec::new();
         };
-        [Need::Hunger, Need::Social, Need::Shelter, Need::Territory]
-            .into_iter()
-            .filter(|&need| weights.supports(need))
-            .map(|need| NeedReading {
-                need,
-                satisfaction: match need {
-                    Need::Hunger => satiety_percent(c),
-                    Need::Social => c.needs.social,
-                    Need::Shelter => PERCENT.saturating_sub(c.needs.exposure),
-                    Need::Territory => PERCENT.saturating_sub(c.needs.territory_pressure),
-                    Need::Light | Need::Co2 | Need::Nutrients => 0,
-                },
-            })
-            .collect()
+        [
+            Need::Hunger,
+            Need::Social,
+            Need::Shelter,
+            Need::Territory,
+            Need::Air,
+        ]
+        .into_iter()
+        .filter(|&need| weights.supports(need))
+        .map(|need| NeedReading {
+            need,
+            satisfaction: match need {
+                Need::Hunger => satiety_percent(c),
+                Need::Social => c.needs.social,
+                Need::Shelter => PERCENT.saturating_sub(c.needs.exposure),
+                Need::Territory => PERCENT.saturating_sub(c.needs.territory_pressure),
+                Need::Air => self
+                    .kind(c.species)
+                    .map_or(PERCENT, |k| self.air_satisfaction(k, c)),
+                Need::Light | Need::Co2 | Need::Nutrients => 0,
+            },
+        })
+        .collect()
     }
 
     /// A look for cover, every [`SHELTER_SAMPLE`] ticks at a tick of the
@@ -614,14 +649,18 @@ impl World {
             self.tired_of_open_water(k, c)
                 && (self.tick + u64::from(c.id.0)).is_multiple_of(SHELTER_SAMPLE)
         };
+        let surface = self.surface_available(k, c);
         let feasible = match c.needs.action {
             // An idle fish that has had enough of open water looks for cover
             // on its shelter-sample cadence rather than carrying on.
-            Action::Idle => !(food.is_some() || school_available || patrol || cover_due()),
+            Action::Idle => {
+                !(food.is_some() || school_available || patrol || surface || cover_due())
+            }
             Action::Wander | Action::Cover => true,
             Action::Forage => food.is_some(),
             Action::School => school_available,
             Action::Patrol => patrol && c.quarry.is_none(),
+            Action::Surface => surface,
         };
         if drive.is_none() && feasible && c.needs.remaining > 1 {
             c.needs.remaining -= 1;
@@ -661,12 +700,14 @@ impl World {
         let cover = self.cover_option(k, c);
         let territory =
             self.territory_score(c, weights.territory, drive.as_ref(), patrol, food.is_some());
+        let air = surface.then(|| self.air_score(k, c, weights.air));
         let action = pick_action(
             [
                 (Action::Forage, forage),
                 (Action::School, school),
                 (Action::Cover, cover.map(|(score, ..)| score)),
                 (Action::Patrol, territory),
+                (Action::Surface, air),
             ],
             rng,
         );
@@ -694,6 +735,17 @@ impl World {
     fn browses_claim(c: &Creature) -> bool {
         let resting = c.quarry.is_none() && c.pursuit > 0;
         c.home.is_some() && c.needs.territory_pressure >= PATROL_PRESSURE && !resting
+    }
+
+    /// What a breath is worth to a fish that wants one: its deficit in Air,
+    /// by its species' weight (a gulper's, the staleness past what it puts
+    /// up with). Going up is a trip the fish makes whatever its distance,
+    /// so the score isn't discounted by it.
+    fn air_score(&self, k: &Kind, c: &Creature, weight: u8) -> u64 {
+        let weight = self
+            .quirks(c)
+            .scale(salt::AIR_WEIGHT, 85, 115, u64::from(weight));
+        self.air_wanted(k, c) * weight / 100
     }
 
     fn territory_score(
@@ -935,8 +987,9 @@ impl World {
             let kind = self.creatures.kinds[usize::from(c.species.0)];
             let weights = kind.and_then(|k| k.needs);
             let walks = kind.is_some_and(|k| matches!(k.zone, Zone::Bottom | Zone::Surfaces));
+            let gulper = kind.is_some_and(|k| k.gulps_air);
             let state = decode(encoded, weights)
-                .filter(|&state| allowed(weights, walks, state))
+                .filter(|&state| allowed(weights, walks, gulper, state))
                 .ok_or_else(|| SaveError::Invalid("invalid creature need state".into()))?;
             c.needs = state;
         }
@@ -946,6 +999,7 @@ impl World {
 
 #[cfg(test)]
 mod tests {
+    mod air;
     mod shelter;
     mod territory;
 
@@ -1511,7 +1565,13 @@ mod tests {
         assert_eq!(readings(&world, ids[3]), [74, 0]);
         let betta = world.species().id("betta").unwrap();
         let betta = world.add_creature(betta, 40, 170).unwrap();
-        assert_eq!(readings(&world, betta), [75, 100]);
+        // A new betta's first breath falls due within a second, so its Air
+        // bar starts half-way, just above the point it is wanted.
+        let [hunger, territory, air] = readings(&world, betta)[..] else {
+            panic!("a betta has Hunger, Territory and Air");
+        };
+        assert_eq!((hunger, territory), (75, 100));
+        assert!((50..=53).contains(&air), "{air}");
     }
 
     #[test]
@@ -1825,11 +1885,11 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         // A solitary fish has no social need and a schooler has no shelter.
-        assert_eq!(labels(&world, gourami), ["Hunger", "Shelter"]);
+        assert_eq!(labels(&world, gourami), ["Hunger", "Shelter", "Air"]);
         assert_eq!(labels(&world, tetra), ["Hunger", "Social"]);
         let betta = world.species().id("betta").unwrap();
         let betta = world.add_creature(betta, 80, 20).unwrap();
-        assert_eq!(labels(&world, betta), ["Hunger", "Territory"]);
+        assert_eq!(labels(&world, betta), ["Hunger", "Territory", "Air"]);
     }
 
     #[test]
@@ -1839,13 +1899,26 @@ mod tests {
             let species = world.species().id(name).unwrap();
             world.add_creature(species, x, 160).unwrap();
         }
-        let expected = [vec![75, 75], vec![75, 100], vec![75, 100]];
-        for (c, values) in world.creatures().iter().zip(expected) {
-            assert_eq!(readings(&world, c.id()), values);
+        // The breathers' Air bars read their breath timers (a new fish's
+        // first breath is due within a second), so they start half-way and
+        // are checked on their own.
+        let expected = [
+            (vec![75, 75], false),
+            (vec![75, 100], true),
+            (vec![75, 100], true),
+        ];
+        for (c, (values, breathes)) in world.creatures().iter().zip(expected) {
+            let mut seen = readings(&world, c.id());
+            if breathes {
+                let air = seen.pop().unwrap();
+                assert!((50..=53).contains(&air), "{air}");
+            }
+            assert_eq!(seen, values);
             assert!(
                 world
                     .creature_needs(c)
                     .iter()
+                    .filter(|r| r.need != Need::Air)
                     .all(|r| r.level() == Comfortable)
             );
             assert!(c.hungry());
@@ -1853,7 +1926,7 @@ mod tests {
         }
         let loaded = save::decode(&save::encode(&world), world.materials().clone()).unwrap();
         assert_eq!(loaded.state_hash(), world.state_hash());
-        assert_eq!(readings(&loaded, ids[0]), [75, 75]);
+        assert_eq!(readings(&loaded, ids[0])[..2], [75, 75]);
 
         let worm = world.materials().id("bloodworm").unwrap();
         world.set_cell(40, 160, worm).unwrap();
@@ -1898,6 +1971,7 @@ mod tests {
             social: 100,
             shelter: 100,
             territory: 0,
+            air: 0,
         });
         guppy
     }
@@ -2115,9 +2189,18 @@ mod tests {
         );
         assert_eq!(scared.needs.action, Action::Idle);
 
-        // An overdue breath takes it up for air, as it would any gourami.
+        // A breath that has only just fallen due is weighed against the
+        // cover it is seeking (95% exposed outweighs it), and the fish
+        // keeps on for cover.
+        let mut due = c.clone();
+        due.next_breath = world.tick;
+        let target = world.steering_target(&k, &mut due, &mut None, &mut rng);
+        assert_eq!(due.needs.action, Action::Cover);
+        assert_eq!((target.0, target.1), spot);
+        // Once it is overdue enough that nothing outweighs it, it takes
+        // the breath at once, as it would any gourami.
         let mut gasping = c.clone();
-        gasping.next_breath = world.tick;
+        gasping.next_breath = world.tick - super::super::breathing::URGENT;
         let (_, y, _) = world.steering_target(&k, &mut gasping, &mut None, &mut rng);
         assert!(y < gasping.y, "swims up for air");
         assert_eq!((gasping.tx, gasping.ty), spot, "then returns to its cover");
@@ -2194,6 +2277,9 @@ mod tests {
         // Older saves, before any gourami had needs, start it sheltered.
         let older = World::from_v19(a.to_v19(), materials).unwrap();
         assert_eq!(state(&older, id), State::default());
-        assert_eq!(readings(&older, id), [readings(&a, id)[0], 100]);
+        let [hunger, _, air] = readings(&a, id)[..] else {
+            panic!("a gourami has Hunger, Shelter and Air");
+        };
+        assert_eq!(readings(&older, id), [hunger, 100, air]);
     }
 }

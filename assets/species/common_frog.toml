@@ -21,6 +21,13 @@ breathes_air = true
 air_tolerance_seconds = 180
 prey_cm = 1.8
 
+# Hunger against air. A breath that has just fallen due is worth about 65
+# (a deficit of 50): a hungry frog with prey within about 70 cells takes it
+# first. It goes up whatever else it wants once the breath is 30 s overdue.
+[needs]
+hunger = 150
+air = 130
+
 [sprite]
 # Proportions and markings from Wikimedia Commons
 # "European_Common_Frog_Rana_temporaria.jpg" (gold eye, dark mask, pale lip

@@ -16,12 +16,19 @@ max_speed = 8.0
 swim_every = 90.0
 diet = ["bloodworm", "brine_shrimp", "sinking_pellet"]
 prey_cm = 3.5
+# Breathes through its gills but swims up to gulp air now and then. It never
+# needs the air: a stale Air bar only makes the trip more urgent.
+gulps_air = true
 
 # A hungry axolotl heads for prey or a pellet. Between meals it seeks
-# cover it can reach by walking the bed.
+# cover it can reach by walking the bed, and swims up for a gulp of air when
+# the last is stale. Air is worth less than the others (at most 60 once the
+# observation is wholly stale), so a hungry or exposed axolotl finishes
+# first and a fed, hidden one goes up.
 [needs]
 hunger = 180
 shelter = 110
+air = 100
 
 [breeding]
 mode = "eggs"

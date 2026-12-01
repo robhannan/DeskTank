@@ -23,8 +23,26 @@
 //!   of suffocation there. Frogs last minutes, labyrinth fish far longer.
 //!   A breath lets the stress recover as it does in good water.
 //!
-//! No state is added: the phases follow from the saved `next_breath`.
+//! - **The Air need** (#437). A species that weights Air shows the breath
+//!   timer as a bar and weighs surfacing against its other needs (see
+//!   `needs`): full at a breath, half-way when the next falls due, then
+//!   draining over the grace and the species' `air_tolerance_seconds`
+//!   towards empty at suffocation. Surfacing is then a choice, so a fish
+//!   with air to spare finishes a meal or a drive-off first, but once a
+//!   breath is [`URGENT`] overdue it goes up regardless: the emergency
+//!   surfacing that keeps air-breathers from drowning in normal tanks. A
+//!   species without the need surfaces as soon as a breath is due.
+//! - **Gulpers** (`gulps_air`, the axolotl) breathe through their gills
+//!   and only swim up now and then. Their Air observation, saved in the
+//!   needs state, rises by a point every [`GULP_DRAIN`] (a few minutes from
+//!   fresh to stale) and a gulp at the surface clears it. A stale
+//!   observation only makes the trip more urgent: it never harms the
+//!   gulper, which can't suffocate.
+//!
+//! An obligate breather adds no state: the phases and the Air bar follow
+//! from the saved `next_breath`.
 
+use super::needs::PERCENT;
 use super::quirks::salt;
 use super::{Creature, Kind, ONE, TICKS_PER_SECOND, World, centre_of, to_i64};
 use crate::STRESS_LIMIT;
@@ -41,6 +59,19 @@ const RETRY: u64 = 90 * TICKS_PER_SECOND as u64;
 /// Ticks a breath may be overdue before it suffocates: long enough to
 /// rise through the tallest water column.
 const GRACE: u64 = 45 * TICKS_PER_SECOND as u64;
+/// Ticks a breath may be overdue before an air-breather with the Air need
+/// stops weighing surfacing against its other needs and goes up. Well short
+/// of [`GRACE`], so a fish held up by a meal still has the time to rise.
+pub(super) const URGENT: u64 = 30 * TICKS_PER_SECOND as u64;
+/// What an obligate breather's Air bar reads when a breath falls due.
+const DUE_SATISFACTION: u8 = PERCENT / 2;
+/// Ticks between the points a gulper's Air observation rises by (3 s, so
+/// five minutes from a gulp to a wholly stale observation), before its own
+/// pace scales it.
+const GULP_DRAIN: u64 = 3 * TICKS_PER_SECOND as u64;
+/// Staleness a gulper puts up with before it wants a gulp, before its own
+/// patience scales it.
+const GULP_TOLERANCE: u64 = 40;
 /// Most gaps it weighs per tick, nearest first, when none near it has a
 /// clear shaft: bounds the cost under a mat broken into many small gaps.
 const MAX_GAPS: usize = 8;
@@ -74,13 +105,100 @@ pub(super) fn air_stress(seconds: u32) -> u32 {
 }
 
 impl World {
-    /// Whether `c` is searching for air this tick (see [`SEEK`]).
+    /// Whether `c` is searching for air this tick (see [`SEEK`]). A gulper
+    /// that wants a gulp searches in the same windows, at a phase of its
+    /// own, so a surface it can't reach costs no more than a frog's.
     pub(super) fn seeking_air(&self, k: &Kind, c: &Creature) -> bool {
+        if k.gulps_air {
+            return self.gulp_wanted(c) > 0 && (self.tick + u64::from(c.id.0)) % RETRY < SEEK;
+        }
         k.breathes_air
             && self
                 .tick
                 .checked_sub(c.next_breath)
                 .is_some_and(|late| late % RETRY < SEEK)
+    }
+
+    /// Whether a breath is overdue enough that `c` goes up whatever else
+    /// it wants: always for a species without the Air need.
+    pub(super) fn must_surface(&self, k: &Kind, c: &Creature) -> bool {
+        k.needs.is_none_or(|w| w.air == 0) || self.tick >= c.next_breath.saturating_add(URGENT)
+    }
+
+    /// How stale `c`'s gulp is past the staleness it puts up with.
+    pub(super) fn gulp_wanted(&self, c: &Creature) -> u64 {
+        let tolerance = self
+            .quirks(c)
+            .scale(salt::GULP_TOLERANCE, 70, 130, GULP_TOLERANCE);
+        u64::from(c.needs.air).saturating_sub(tolerance)
+    }
+
+    /// How much `c` wants a breath now, from 0 (not at all) up: the Air
+    /// deficit once a breath is due, or the stale part of a gulper's last
+    /// gulp. Zero for a species without the need.
+    pub(super) fn air_wanted(&self, k: &Kind, c: &Creature) -> u64 {
+        if k.gulps_air {
+            self.gulp_wanted(c)
+        } else if k.breathes_air && self.tick >= c.next_breath {
+            u64::from(PERCENT - self.air_satisfaction(k, c))
+        } else {
+            0
+        }
+    }
+
+    /// Whether surfacing is a choice for `c` now: it wants a breath, is in
+    /// a search window and the water has a gap to rise through.
+    pub(super) fn surface_available(&self, k: &Kind, c: &Creature) -> bool {
+        k.needs.is_some_and(|w| w.air > 0)
+            && self.air_wanted(k, c) > 0
+            && self.seeking_air(k, c)
+            && !self.creatures.gaps.is_empty()
+    }
+
+    /// The Air bar: how well `c` is breathing, 0 to 100.
+    ///
+    /// An obligate breather reads its breath timer. It is full at a breath
+    /// and falls evenly to [`DUE_SATISFACTION`] when the next falls due
+    /// (its own 80–125% of the time between breaths), then evenly to empty
+    /// over the grace and its tolerance, where it would die of suffocation.
+    /// A gulper reads its saved observation.
+    pub(super) fn air_satisfaction(&self, k: &Kind, c: &Creature) -> u8 {
+        if k.gulps_air {
+            return PERCENT.saturating_sub(c.needs.air);
+        }
+        let to_due = c.next_breath.saturating_sub(self.tick);
+        let drop = u64::from(PERCENT - DUE_SATISFACTION);
+        let lost = if to_due > 0 {
+            let between = self
+                .quirks(c)
+                .scale(salt::BREATH, 80, 125, BETWEEN_BREATHS)
+                .max(1);
+            between.saturating_sub(to_due) * drop / between
+        } else {
+            let late = self.tick - c.next_breath;
+            drop + late.min(GRACE + k.air_tolerance) * u64::from(DUE_SATISFACTION)
+                / (GRACE + k.air_tolerance).max(1)
+        };
+        PERCENT.saturating_sub(u8::try_from(lost).unwrap_or(PERCENT))
+    }
+
+    /// A gulper's observation rises a point every [`GULP_DRAIN`], at a pace
+    /// of its own (80–125%), and `c` takes a gulp at the surface when it
+    /// wants one. A gulper never needs the water to be clear above it.
+    pub(super) fn observe_air(&self, k: &Kind, c: &mut Creature) {
+        if !k.gulps_air {
+            return;
+        }
+        let every = self
+            .quirks(c)
+            .scale(salt::GULP_RATE, 80, 125, GULP_DRAIN)
+            .max(1);
+        if (self.tick + u64::from(c.id.0)).is_multiple_of(every) {
+            c.needs.air = c.needs.air.saturating_add(1).min(PERCENT);
+        }
+        if self.gulp_wanted(c) > 0 {
+            self.breathe(k, c);
+        }
     }
 
     /// Whether `c` has gone [`GRACE`] past a breath (it suffocates).
@@ -147,35 +265,42 @@ impl World {
     }
 
     /// Takes a breath if there is air just above `c`'s body (the next is
-    /// due in its own time between breaths). Returns whether it did.
-    pub(super) fn breathe(&self, c: &mut Creature) -> bool {
+    /// due in its own time between breaths; a gulper's observation is
+    /// cleared instead). Returns whether it did.
+    pub(super) fn breathe(&self, k: &Kind, c: &mut Creature) -> bool {
         let b = self.creature_body(c);
         let at_air = b.y0 > 0
             && (b.x0..b.x1)
                 .any(|x| self.cells[(b.y0 - 1) * self.width + x].material == self.creatures.air);
         if at_air {
-            let between = self.quirks(c).scale(salt::BREATH, 80, 125, BETWEEN_BREATHS);
-            c.next_breath = self.tick + between;
+            if k.gulps_air {
+                c.needs.air = 0;
+            } else {
+                let between = self.quirks(c).scale(salt::BREATH, 80, 125, BETWEEN_BREATHS);
+                c.next_breath = self.tick + between;
+            }
         }
         at_air
     }
 
     /// Takes a breath if one is due and there is air above `c`; otherwise,
-    /// while searching, where to swim for one. Just after a breath, it
-    /// skims the surface for floating food.
+    /// while searching and if `seek` (see [`World::must_surface`]; else the
+    /// needs choice sends it), where to swim for one. Just after a breath,
+    /// it skims the surface for floating food.
     pub(super) fn air_target(
         &self,
         k: &Kind,
         c: &mut Creature,
         skip_skim: bool,
+        seek: bool,
     ) -> Option<(i32, i32, i32)> {
         // Its own rhythm: 80–125% of the time between breaths, and a skim
         // of 2–4 s.
         let q = self.quirks(c);
         let between = q.scale(salt::BREATH, 80, 125, BETWEEN_BREATHS);
         let skim = q.scale(salt::SKIM, 67, 133, SKIM);
-        if self.tick >= c.next_breath && !self.breathe(c) {
-            return if self.seeking_air(k, c) {
+        if self.tick >= c.next_breath && !self.breathe(k, c) {
+            return if seek && self.seeking_air(k, c) {
                 self.gap_target(k, c)
             } else {
                 None
@@ -201,7 +326,7 @@ impl World {
     /// below the shaft (clear of hanging roots), then straight up. Else the
     /// nearest gap its body fits in at the top, else the nearest at all,
     /// swum to directly. `None` with no gap: the surface is covered.
-    fn gap_target(&self, k: &Kind, c: &Creature) -> Option<(i32, i32, i32)> {
+    pub(super) fn gap_target(&self, k: &Kind, c: &Creature) -> Option<(i32, i32, i32)> {
         let (half_w, half_h) = (k.w * ONE / 2, k.h * ONE / 2);
         let spot = |g: &Gap| {
             // Half a cell in from each edge where the gap allows, so a

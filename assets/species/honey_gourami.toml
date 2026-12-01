@@ -35,10 +35,16 @@ max_speed = 6.0
 diet = ["flake_food", "bloodworm", "brine_shrimp", "sinking_pellet"]
 
 # Competing needs (#436): a shy, solitary fish weighs a meal against the
-# plant cover it hides in. It has no social need: it doesn't school.
+# plant cover it hides in. It has no social need: it doesn't school. A
+# breath that has just fallen due is worth about 65 (a deficit of 50), so
+# it comes before a meal more than 70 cells off and before cover for a fish
+# that is not yet very exposed, but a hungry fish near food or one hiding
+# from full exposure finishes first. It goes up whatever else it wants once
+# the breath is 30 s overdue.
 [needs]
 hunger = 150
 shelter = 120
+air = 130
 
 # A bubble nester; eggs hatch in about a day.
 # Broods are scaled down for a desktop tank; days are on the life clock.

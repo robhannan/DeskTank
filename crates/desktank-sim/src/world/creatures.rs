@@ -540,8 +540,13 @@ struct Kind {
     skittish: bool,
     zone: Zone,
     breathes_air: bool,
+    /// Whether it swims up for a gulp of air now and then, without needing
+    /// one (see [`breathing`]).
+    gulps_air: bool,
     /// Stress per second once out of air (0: it doesn't breathe air).
     air_stress: u32,
+    /// Ticks an air-breather lasts once out of air (0: it doesn't need it).
+    air_tolerance: u64,
     /// Cells past the body it eats from.
     reach: usize,
     /// Ticks between a walker's hops (0: it never hops).
@@ -737,7 +742,9 @@ impl Creatures {
                 skittish: s.skittish,
                 zone: s.zone,
                 breathes_air: s.breathes_air,
+                gulps_air: s.gulps_air,
                 air_stress: breathing::air_stress(s.air_tolerance_seconds),
+                air_tolerance: u64::from(s.air_tolerance_seconds) * u64::from(TICKS_PER_SECOND),
                 reach: usize::from(s.reach),
                 // Validated to 1..=600 s.
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -1888,7 +1895,10 @@ impl World {
             c.food.is_none()
                 && sponge.is_none()
                 && c.fear == 0
-                && c.needs.action != needs::Action::Cover
+                && !matches!(
+                    c.needs.action,
+                    needs::Action::Cover | needs::Action::Surface
+                )
         }) {
             self.swim_step(&k, c, swim);
             if hungry && self.anything_to_eat(&k) && self.eat(&k, c) {
@@ -1901,7 +1911,14 @@ impl World {
             c.pitch = 0;
         }
         let flipping = pursuit::flipping(&k, c);
-        let moved = self.step_toward(&k, c, (tx, ty, speed), sponge.is_none(), flipping);
+        let moved = self.step_toward(
+            &k,
+            c,
+            (tx, ty, speed),
+            // A walker swimming up for air doesn't sink back as it goes.
+            sponge.is_none() && c.needs.action != needs::Action::Surface,
+            flipping,
+        );
         if hungry && self.anything_to_eat(&k) && self.eat(&k, c) {
             c.food = None;
         } else if moved != Move::Moved {
