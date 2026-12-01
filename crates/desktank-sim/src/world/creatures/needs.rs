@@ -500,6 +500,18 @@ fn home_available(k: &Kind, c: &Creature) -> bool {
     k.needs.is_some_and(|w| w.home > 0) && c.needs.home >= HOME_TOLERANCE && away_from_home(k, c)
 }
 
+/// Whether `c`, already walking home, carries on: until its away pressure has
+/// settled (a few looks inside the span), not only until it crosses the
+/// span's edge. Otherwise a crab with food just past the span would turn
+/// for the food the moment it stepped in and pace on the edge, the pressure
+/// never settling.
+fn home_underway(k: &Kind, c: &Creature) -> bool {
+    c.needs.action == Action::ReturnHome
+        && c.home.is_some()
+        && k.needs.is_some_and(|w| w.home > 0)
+        && c.needs.home > 0
+}
+
 /// Where a crab walking home heads: its home column, along the bed.
 pub(super) fn home_target(k: &Kind, c: &Creature) -> Option<(i32, i32, i32)> {
     let (hx, _) = c.home?;
@@ -730,7 +742,7 @@ impl World {
         };
         let air = self.surface_option(k, c, weights.air);
         let surface = air.is_some();
-        let homeward = home_available(k, c);
+        let homeward = home_available(k, c) || home_underway(k, c);
         let feasible = match c.needs.action {
             // An idle fish that has had enough of open water looks for cover
             // on its shelter-sample cadence rather than carrying on.

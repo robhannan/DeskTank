@@ -364,6 +364,61 @@ fn a_hungry_crab_leaves_home_for_food_and_goes_back_after() {
     }
 }
 
+/// A crab at `start` with one flake `food` cells from home on the bed, at
+/// `satiety_percent` fed: how many times it switches between foraging and
+/// walking home, and the tick it first eats (if it does in a minute).
+fn trip_for_food(seed: u64, start: i64, food: usize, satiety_percent: u16) -> (u32, Option<u32>) {
+    let (mut world, id) = homed_tank(seed, start);
+    world.creature_mut(id).unwrap().satiety = FULL / 100 * satiety_percent;
+    let flake = world.materials().id("flake_food").unwrap();
+    world
+        .set_cell(HOME as usize + food, BED - 1, flake)
+        .unwrap();
+    let mut last = None;
+    let mut flips = 0;
+    for tick in 0..60 * TICKS_PER_SECOND {
+        world.tick();
+        let c = world.creature(id).unwrap();
+        if c.eaten() > 0 {
+            return (flips, Some(tick));
+        }
+        let action = c.needs.action;
+        if matches!(action, Action::Forage | Action::ReturnHome) {
+            if last.is_some_and(|l| l != action) {
+                flips += 1;
+            }
+            last = Some(action);
+        }
+    }
+    (flips, None)
+}
+
+#[test]
+fn food_just_past_the_span_is_walked_to_not_paced_before() {
+    // Food 18 to 24 cells from home, which it forages for (`HOME_FORAGE`),
+    // with the span's edge at 12: the walk home must not end at the edge
+    // only for the crab to turn round and pace there.
+    const { assert!(HOME_FORAGE >= 24 && HOME_RANGE < 18) };
+    let mut paced = Vec::new();
+    for seed in [21, 22, 23] {
+        for satiety in [40, 55, 74] {
+            for food in [18, 21, 24] {
+                let (flips, ate) = trip_for_food(seed, 108, food, satiety);
+                let ate = ate.unwrap_or(u32::MAX);
+                // A trip out and back or two at most, and no slower to the
+                // food than a crab with no need for home (about tick 311).
+                if flips > 4 || ate > 450 {
+                    paced.push((seed, satiety, food, flips, ate));
+                }
+            }
+        }
+    }
+    assert!(
+        paced.is_empty(),
+        "paced (seed, fed %, food, flips, ate): {paced:?}"
+    );
+}
+
 #[test]
 fn inspect_follows_the_crab_out_and_back() {
     let (mut world, id) = homed_tank(10, 100);
@@ -390,9 +445,7 @@ fn inspect_follows_the_crab_out_and_back() {
     // It stops falling once back and then recovers to full.
     let back = usize::try_from(returned).unwrap();
     assert!(
-        readings[back..]
-            .windows(2)
-            .all(|w| w[1] >= w[0] || w[1] + 9 >= w[0]),
+        readings[back..].windows(2).all(|w| w[1] >= w[0]),
         "{readings:?}"
     );
     assert_eq!(*readings.last().unwrap(), 100);

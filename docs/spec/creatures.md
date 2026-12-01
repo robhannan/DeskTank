@@ -221,7 +221,9 @@
       seconds out for a meal costs nothing). Its score is the pressure
       times the species' weight (100) and the individual's (85–115%),
       with no distance discount, and it walks the bed back towards its
-      home column, stopping once it is inside the span. It competes with
+      home column. Once it has set out it carries on until the pressure has
+      settled (a few looks inside the span), not only to the span's edge,
+      so food just past the edge isn't paced before. It competes with
       Forage, scored as for any hungry fish (weight 150): a starving crab
       beside food (about 144) goes on eating however long it has been out,
       and one that has fed up to 75% (an appetite of about 10) heads
