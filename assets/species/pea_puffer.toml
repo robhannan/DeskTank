@@ -17,6 +17,11 @@ diet = ["bloodworm", "brine_shrimp"]
 prey_cm = 1.0
 territory_cm = 5
 
+[needs]
+# Values hunting nearly as much as defending its small claim.
+hunger = 175
+territory = 185
+
 [breeding]
 mode = "eggs"
 days = 3

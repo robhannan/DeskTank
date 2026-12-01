@@ -163,7 +163,12 @@ impl World {
     /// Takes a breath if one is due and there is air above `c`; otherwise,
     /// while searching, where to swim for one. Just after a breath, it
     /// skims the surface for floating food.
-    pub(super) fn air_target(&self, k: &Kind, c: &mut Creature) -> Option<(i32, i32, i32)> {
+    pub(super) fn air_target(
+        &self,
+        k: &Kind,
+        c: &mut Creature,
+        skip_skim: bool,
+    ) -> Option<(i32, i32, i32)> {
         // Its own rhythm: 80–125% of the time between breaths, and a skim
         // of 2–4 s.
         let q = self.quirks(c);
@@ -178,7 +183,10 @@ impl World {
         }
         // A skim is optional: a chase (an intruder to drive off, prey)
         // breaks it off.
-        if c.quarry.is_none() && c.next_breath.saturating_sub(self.tick) > between - skim {
+        if !skip_skim
+            && c.quarry.is_none()
+            && c.next_breath.saturating_sub(self.tick) > between - skim
+        {
             let tx = c
                 .food
                 .map_or(c.tx, |i| centre_of(to_i64(i as usize % self.width)));

@@ -18,18 +18,18 @@ pub(crate) struct Save {
 /// One creature's decision and slow need readings, in creature list order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct NeedState {
-    /// Action codes (at most 4, the low three bits) are as in
-    /// [`super::v20`]. For a blocked walker or crawler the five bits above
-    /// them hold the low bits of what it saw of the plants in reach.
+    /// Action codes (the low three bits) are as in [`super::v20`], with 5
+    /// for Patrol. For a blocked walker or crawler the five bits above them
+    /// hold the low bits of what it saw of the plants in reach.
     pub action: u8,
     /// Ticks left in the decision (at most 23, the low five bits). For a
     /// blocked walker or crawler the three bits above them hold the high
     /// bits of what it saw of the plants in reach.
     pub remaining: u8,
-    /// Social satisfaction, shelter exposure, then Territory, Air, Breeding,
-    /// Home and Space. Unused slots are zero. The top bit of the exposure
-    /// byte (which only reaches 100) marks a walker or crawler whose last
-    /// walk in search of cover found none it could reach.
+    /// Social satisfaction, shelter exposure, territory pressure, then Air,
+    /// Breeding, Home and Space. Unused slots are zero. The top bit of the
+    /// exposure byte (which only reaches 100) marks a walker or crawler whose
+    /// last walk in search of cover found none it could reach.
     pub observations: [u8; 7],
     /// Reserved for Space: min x, max x, min y, max y in coarse cells.
     /// All four are zero until used.

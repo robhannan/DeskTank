@@ -1993,16 +1993,17 @@ impl World {
 
     fn blocked_steering(&self, k: &Kind, c: &mut Creature, rng: &mut Pcg32) {
         let mut retreat = false;
-        if k.needs.is_none() || c.needs.action == needs::Action::Forage {
-            if let Some(food) = c.food.take() {
-                c.ignore = Some(food);
-                retreat = open_water(k.zone)
-                    && to_i64(food as usize / self.width) < i64::from(c.y >> 8)
-                    && self.food_on_hardscape(food, Some(c.band()));
-                if retreat {
-                    c.needs.interrupt();
-                }
+        let foraging = k.needs.is_none() || c.needs.action == needs::Action::Forage;
+        if foraging && let Some(food) = c.food.take() {
+            c.ignore = Some(food);
+            retreat = open_water(k.zone)
+                && to_i64(food as usize / self.width) < i64::from(c.y >> 8)
+                && self.food_on_hardscape(food, Some(c.band()));
+            if retreat {
+                c.needs.interrupt();
             }
+        }
+        if k.territory > 0 || foraging {
             self.pursuit_blocked(k, c);
         }
         // After an obstacle cuts off the route to company, wander away

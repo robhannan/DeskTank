@@ -6,6 +6,7 @@
 use rand_core::Rng as _;
 use rand_pcg::Pcg32;
 
+use super::pursuit::Intruder;
 use super::{
     BITE, Creature, FULL, Kind, ONE, Pane, REACHED, RestSpot, SaveError, World, Zone, dist, extent,
     salt, z_of,
@@ -24,6 +25,8 @@ pub enum Need {
     /// How hidden the creature is: full is in plant cover, empty is long
     /// exposed in open water.
     Shelter,
+    /// How secure the creature's claimed territory is.
+    Territory,
     /// How well the light where a plant grows suits its species (a plant's
     /// care factor, [`World::plant_needs`]): full at the species' optimum,
     /// less above and below it.
@@ -44,6 +47,7 @@ impl Need {
             Self::Hunger => "Hunger",
             Self::Social => "Social",
             Self::Shelter => "Shelter",
+            Self::Territory => "Territory",
             Self::Light => "Light",
             Self::Co2 => "CO₂",
             Self::Nutrients => "Nutrients",
@@ -128,6 +132,8 @@ const BLOCKED_BIT: u8 = 0x80;
 const ACTION_BITS: u8 = 3;
 const REMAINING_BITS: u8 = 5;
 const MAX_COMMITMENT: u8 = 23;
+const WANDER_SCORE: u64 = 4;
+const CHOICE_JITTER: u32 = 5;
 /// How much a fish values staying with a school it is already part of, in
 /// the units of a deficit. It is enough to keep a fish that has just eaten
 /// beside its mates when the next flake is some way off, and too little to
@@ -164,6 +170,14 @@ const SETTLE_STEP: u8 = 5;
 /// before its own boldness scales it. A fish already hiding stays until it
 /// has settled.
 const EXPOSURE_TOLERANCE: u64 = 30;
+/// Pressure gained per sense sample with an unchallenged intruder.
+const INTRUSION_STEP: u8 = 8;
+const TERRITORY_RECOVERY: u8 = 4;
+const PATROL_RECOVERY: u8 = 8;
+/// Investigate a clear claim while its satisfaction is low.
+const PATROL_PRESSURE: u8 = 50;
+/// A newly sighted intruder is worth a response even in a secure claim.
+const INTRUDER_URGENCY: u8 = 60;
 
 // Searches for cover begun on this thread: walks along a bed or surface,
 // and scans of open water (tests bound their cost).
@@ -181,6 +195,8 @@ pub(super) enum Action {
     Wander = 3,
     /// Heads for plant cover, or holds still in it until settled.
     Cover = 4,
+    /// Patrols the claim or drives off an intruder.
+    Patrol = 5,
 }
 
 pub(super) struct ShoalCompany {
@@ -207,6 +223,8 @@ pub(super) struct State {
     /// the spare high bits of the saved action and remaining ticks, and is
     /// zero when not `blocked`.
     seen: u8,
+    /// Pressure built up while rivals are in the claim.
+    territory_pressure: u8,
 }
 
 impl State {
@@ -244,7 +262,7 @@ impl State {
             observations: [
                 self.social,
                 self.exposure | if self.blocked { BLOCKED_BIT } else { 0 },
-                0,
+                self.territory_pressure,
                 0,
                 0,
                 0,
@@ -260,7 +278,7 @@ impl State {
         let NeedState {
             action,
             remaining,
-            observations: [social, exposure, 0, 0, 0, 0, 0],
+            observations: [social, exposure, territory_pressure, 0, 0, 0, 0],
             space_bounds: [0, 0, 0, 0],
         } = saved
         else {
@@ -272,6 +290,7 @@ impl State {
             remaining & ((1 << REMAINING_BITS) - 1),
             social,
             exposure & !BLOCKED_BIT,
+            territory_pressure,
             exposure & BLOCKED_BIT != 0,
             seen,
         )
@@ -282,6 +301,7 @@ impl State {
         remaining: u8,
         social: u8,
         exposure: u8,
+        territory_pressure: u8,
         blocked: bool,
         seen: u8,
     ) -> Option<Self> {
@@ -291,10 +311,12 @@ impl State {
             2 => Action::School,
             3 => Action::Wander,
             4 => Action::Cover,
+            5 => Action::Patrol,
             _ => return None,
         };
         (social <= PERCENT
             && exposure <= PERCENT
+            && territory_pressure <= PERCENT
             && remaining <= MAX_COMMITMENT
             && (remaining != 0 || action == Action::Idle)
             && (blocked || seen == 0))
@@ -305,6 +327,7 @@ impl State {
                 exposure,
                 blocked,
                 seen,
+                territory_pressure,
             })
     }
 
@@ -315,14 +338,18 @@ impl State {
         [action, remaining, observed]: [u8; 3],
         weights: Option<NeedWeights>,
     ) -> Option<Self> {
-        // A species that now weights neither, or that took up social since,
-        // keeps what it can and starts the rest anew.
+        if action >= Action::Patrol as u8 {
+            return None;
+        }
+        // Before v24 one byte held the company of a schooler or the exposure
+        // of a sheltering fish. A species that now weights neither, or that
+        // took up social since, keeps what it can and starts the rest anew.
         let (social, exposure) = match weights {
             Some(w) if w.social > 0 => (observed, 0),
             Some(w) if w.shelter > 0 => (0, observed),
             _ => (0, 0),
         };
-        Self::build(action, remaining, social, exposure, false, 0)
+        Self::build(action, remaining, social, exposure, 0, false, 0)
     }
 
     #[cfg(test)]
@@ -345,6 +372,9 @@ impl State {
         if self.blocked {
             h.write(&[b'b', self.seen]);
         }
+        if weights.is_some_and(|w| w.territory > 0) {
+            h.write(&[self.territory_pressure]);
+        }
     }
 }
 
@@ -359,6 +389,7 @@ fn allowed(weights: Option<NeedWeights>, walks: bool, state: State) -> bool {
         && (w.social > 0 || (state.action != Action::School && state.social == 0))
         && (w.shelter > 0 || (state.action != Action::Cover && state.exposure == 0))
         && (!state.blocked || (w.shelter > 0 && walks))
+        && (w.territory > 0 || (state.action != Action::Patrol && state.territory_pressure == 0))
 }
 
 fn satiety_percent(c: &Creature) -> u8 {
@@ -389,6 +420,24 @@ fn benefit(score: u64, distance: i64) -> u64 {
     score * 48 / (48 + distance.unsigned_abs() / u64::from(ONE.unsigned_abs()))
 }
 
+fn pick_action(candidates: [(Action, Option<u64>); 4], rng: &mut Pcg32) -> Action {
+    // Idle uses the wander steering too, but reconsiders as soon as an
+    // opportunity appears.
+    let jitter = |rng: &mut Pcg32| u64::from(rng.next_u32() % CHOICE_JITTER);
+    let mut best = (WANDER_SCORE + jitter(rng), Action::Idle);
+    for (action, score) in candidates {
+        if let Some(score) = score {
+            let varied = score + jitter(rng);
+            if varied > best.0 {
+                best = (varied, action);
+            } else if best.1 == Action::Idle {
+                best.1 = Action::Wander;
+            }
+        }
+    }
+    best.1
+}
+
 impl World {
     /// The supported need readings for this creature, in display order.
     #[must_use]
@@ -396,7 +445,7 @@ impl World {
         let Some(weights) = self.kind(c.species).and_then(|k| k.needs) else {
             return Vec::new();
         };
-        [Need::Hunger, Need::Social, Need::Shelter]
+        [Need::Hunger, Need::Social, Need::Shelter, Need::Territory]
             .into_iter()
             .filter(|&need| weights.supports(need))
             .map(|need| NeedReading {
@@ -405,6 +454,7 @@ impl World {
                     Need::Hunger => satiety_percent(c),
                     Need::Social => c.needs.social,
                     Need::Shelter => PERCENT.saturating_sub(c.needs.exposure),
+                    Need::Territory => PERCENT.saturating_sub(c.needs.territory_pressure),
                     Need::Light | Need::Co2 | Need::Nutrients => 0,
                 },
             })
@@ -427,6 +477,33 @@ impl World {
         } else {
             (c.needs.exposure + EXPOSE_STEP).min(PERCENT)
         };
+    }
+
+    /// Sample on the pursuit sense cadence, sharing the sighting with the
+    /// decision so there is only one scan of the claim.
+    pub(super) fn observe_territory(&self, k: &Kind, c: &mut Creature) -> Option<Intruder> {
+        if k.needs.is_none_or(|w| w.territory == 0)
+            || !(self.tick + u64::from(c.id.0)).is_multiple_of(super::pursuit::SENSE_EVERY)
+        {
+            return None;
+        }
+        let intruder = self.find_intruder(k, c);
+        let patrolling = c.needs.action == Action::Patrol;
+        let pressure = c.needs.territory_pressure;
+        c.needs.territory_pressure = if intruder.is_some() {
+            if patrolling && self.driving_intruder(k, c) {
+                pressure.saturating_sub(PATROL_RECOVERY)
+            } else {
+                (pressure + INTRUSION_STEP).min(PERCENT)
+            }
+        } else {
+            pressure.saturating_sub(if patrolling {
+                PATROL_RECOVERY
+            } else {
+                TERRITORY_RECOVERY
+            })
+        };
+        intruder
     }
 
     /// The target of a creature committed to cover. Crawlers, walkers and
@@ -461,12 +538,23 @@ impl World {
         c: &mut Creature,
         food: Option<(i32, i32, i32)>,
         shoal: Option<&ShoalCompany>,
+        intruder: Option<Intruder>,
         rng: &mut Pcg32,
     ) -> Action {
         let Some(weights) = k.needs else {
             return Action::Idle;
         };
+        // Finish a drive that has already started. Pursuit owns the
+        // timeout, rest and return home, including for a drive from an old save.
+        if weights.territory > 0 && self.driving_intruder(k, c) {
+            c.needs.action = Action::Patrol;
+            c.needs.remaining = 1;
+            return Action::Patrol;
+        }
         let food = food.filter(|_| weights.hunger > 0);
+        let pressure = c.needs.territory_pressure;
+        let drive = intruder.filter(|_| c.quarry.is_some() || c.pursuit == 0);
+        let patrol = weights.territory > 0 && c.home.is_some() && pressure >= PATROL_PRESSURE;
         let school_available = weights.social > 0
             && c.stray == 0
             && if let Some(shoal) = shoal {
@@ -475,20 +563,20 @@ impl World {
                 let mates = &self.creatures.school[usize::from(c.species.0)];
                 k.schooling && (mates.len() > 1 || mates.first().is_some_and(|m| m.id != c.id))
             };
+        let cover_due = || {
+            self.tired_of_open_water(k, c)
+                && (self.tick + u64::from(c.id.0)).is_multiple_of(SHELTER_SAMPLE)
+        };
         let feasible = match c.needs.action {
             // An idle fish that has had enough of open water looks for cover
             // on its shelter-sample cadence rather than carrying on.
-            Action::Idle => {
-                food.is_none()
-                    && !school_available
-                    && !(self.tired_of_open_water(k, c)
-                        && (self.tick + u64::from(c.id.0)).is_multiple_of(SHELTER_SAMPLE))
-            }
+            Action::Idle => !(food.is_some() || school_available || patrol || cover_due()),
             Action::Wander | Action::Cover => true,
             Action::Forage => food.is_some(),
             Action::School => school_available,
+            Action::Patrol => patrol && c.quarry.is_none(),
         };
-        if feasible && c.needs.remaining > 1 {
+        if drive.is_none() && feasible && c.needs.remaining > 1 {
             c.needs.remaining -= 1;
             return c.needs.action;
         }
@@ -505,8 +593,16 @@ impl World {
         let q = self.quirks(c);
         let hunger = q.scale(salt::HUNGER_WEIGHT, 85, 115, u64::from(weights.hunger));
         let sociability = q.scale(salt::SOCIAL_WEIGHT, 85, 115, u64::from(weights.social));
-        let forage = food
-            .map(|(x, y, _)| benefit(appetite(c) * hunger / 100, super::dist(c.x - x, c.y - y)));
+        let forage = food.map(|(x, y, _)| {
+            let score = benefit(appetite(c) * hunger / 100, dist(c.x - x, c.y - y));
+            // A hunt already passed the hunger and sensing checks.
+            // Keep chasing prey when the only alternative is wandering.
+            if weights.territory > 0 && c.quarry.is_some() && c.food.is_none() {
+                score.max(WANDER_SCORE + u64::from(CHOICE_JITTER))
+            } else {
+                score
+            }
+        });
         let school = nearest.filter(|_| school_available).map(|distance| {
             // Even a satisfied fish can maintain contact with its school.
             let company = if k.shoaling { SHOAL_COMPANY } else { COMPANY };
@@ -516,30 +612,18 @@ impl World {
             )
         });
         let cover = self.cover_option(k, c);
-        let candidates = [
-            (Action::Forage, forage),
-            (Action::School, school),
-            (Action::Cover, cover.map(|(score, ..)| score)),
-        ];
-        let jitter = |rng: &mut Pcg32| u64::from(rng.next_u32() % 5);
-        // Idle uses the wander steering too, but reconsiders as soon as
-        // the next opportunity appears.
-        let fallback = if food.is_none() && !school_available && cover.is_none() {
-            Action::Idle
-        } else {
-            Action::Wander
-        };
-        let mut best = (4 + jitter(rng), fallback);
-        for (action, score) in candidates {
-            if let Some(score) = score {
-                let varied = score + jitter(rng);
-                if varied > best.0 {
-                    best = (varied, action);
-                }
-            }
-        }
+        let territory = self.territory_score(c, weights.territory, drive.as_ref(), patrol);
+        let action = pick_action(
+            [
+                (Action::Forage, forage),
+                (Action::School, school),
+                (Action::Cover, cover.map(|(score, ..)| score)),
+                (Action::Patrol, territory),
+            ],
+            rng,
+        );
         let remaining = MAX_COMMITMENT - u8::try_from(rng.next_u32() % 8).unwrap_or(0);
-        if let (Action::Cover, Some((_, x, y, band))) = (best.1, cover) {
+        if let (Action::Cover, Some((_, x, y, band))) = (action, cover) {
             // Cover keeps its own target: the wander target is not redrawn
             // while it holds (see `steering_target`).
             (c.tx, c.ty) = (x, y);
@@ -557,20 +641,48 @@ impl World {
         // (see `World::forage_stall`), which keeps its notes in the same
         // fields as Cover's aim and countdown and so runs only while it
         // forages.
-        if best.1 == Action::Forage
+        if action == Action::Forage
             && c.needs.action != Action::Forage
             && k.zone == Zone::Surfaces
             && c.pane == Pane::Off
         {
             (c.tx, c.ty, c.retarget) = (c.x, c.y, 0);
         }
+        if action == Action::Patrol {
+            if c.quarry.is_some() || drive.is_some() {
+                c.pursuit = 0;
+            }
+            c.quarry = drive.map(|rival| rival.id);
+        }
         c.needs = State {
-            action: best.1,
+            action,
             remaining,
             social,
             ..c.needs
         };
-        best.1
+        action
+    }
+
+    fn territory_score(
+        &self,
+        c: &Creature,
+        weight: u8,
+        rival: Option<&Intruder>,
+        patrol: bool,
+    ) -> Option<u64> {
+        if weight == 0 || (rival.is_none() && !patrol) {
+            return None;
+        }
+        let weight = self
+            .quirks(c)
+            .scale(salt::TERRITORY_WEIGHT, 85, 115, u64::from(weight));
+        let pressure = c.needs.territory_pressure;
+        Some(if let Some(rival) = rival {
+            let urgency = u64::from(pressure.max(INTRUDER_URGENCY));
+            benefit(urgency * weight / 100, rival.distance)
+        } else {
+            u64::from(pressure) * weight / 100
+        })
     }
 
     /// How much exposure a fish puts up with in the open before it wants
@@ -792,6 +904,7 @@ impl World {
 #[cfg(test)]
 mod tests {
     mod shelter;
+    mod territory;
 
     use super::super::{BITE, FITS_CALLS, FORAGE_GIVE_UP, SEARCH_EVERY, to_i64};
     use super::NeedLevel::{Comfortable, Critical, Low, Middling};
@@ -1269,7 +1382,7 @@ mod tests {
                 let mut c = creature.clone();
                 let food = Some((c.x - distance * ONE, c.y, kind.top));
                 let mut rng = crate::rng::chunk_stream(seed, world.tick, 99);
-                world.choose_need_action(&kind, &mut c, food, shoal.as_ref(), &mut rng)
+                world.choose_need_action(&kind, &mut c, food, shoal.as_ref(), None, &mut rng)
             };
             for seed in 1..=12 {
                 assert_eq!(choose(near, seed), Action::Forage, "{name}, seed {seed}");
@@ -1355,7 +1468,7 @@ mod tests {
         assert_eq!(readings(&world, ids[3]), [74, 0]);
         let betta = world.species().id("betta").unwrap();
         let betta = world.add_creature(betta, 40, 170).unwrap();
-        assert_eq!(readings(&world, betta), [] as [u8; 0]);
+        assert_eq!(readings(&world, betta), [75, 100]);
     }
 
     #[test]
@@ -1363,6 +1476,7 @@ mod tests {
         assert_eq!(Need::Hunger.label(), "Hunger");
         assert_eq!(Need::Social.label(), "Social");
         assert_eq!(Need::Shelter.label(), "Shelter");
+        assert_eq!(Need::Territory.label(), "Territory");
         // 0 is unmet and 100 satisfied; the bands start where a fish gets
         // hungry (a bite fits at 75%).
         let bands: Vec<_> = [0, 25, 26, 49, 50, 74, 75, 100]
@@ -1406,7 +1520,7 @@ mod tests {
         let mut rng = crate::rng::chunk_stream(world.seed, world.tick, 99);
         let food = Some((c.x, c.y, k.top));
         assert_eq!(
-            world.choose_need_action(&k, &mut c, food, None, &mut rng),
+            world.choose_need_action(&k, &mut c, food, None, None, &mut rng),
             Action::School
         );
         c.fear = 1;
@@ -1417,11 +1531,11 @@ mod tests {
         c.fear = 0;
         c.satiety = 0;
         assert_eq!(
-            world.choose_need_action(&k, &mut c, food, None, &mut rng),
+            world.choose_need_action(&k, &mut c, food, None, None, &mut rng),
             Action::Forage
         );
         assert_eq!(
-            world.choose_need_action(&k, &mut c, None, None, &mut rng),
+            world.choose_need_action(&k, &mut c, None, None, None, &mut rng),
             Action::School
         );
 
@@ -1429,12 +1543,12 @@ mod tests {
         assert!(world.remove_creature(ids[1]));
         world.tick();
         assert_eq!(
-            world.choose_need_action(&k, &mut c, None, None, &mut rng),
+            world.choose_need_action(&k, &mut c, None, None, None, &mut rng),
             Action::Idle
         );
         assert_eq!(c.needs.social, 0);
         assert_eq!(
-            world.choose_need_action(&k, &mut c, food, None, &mut rng),
+            world.choose_need_action(&k, &mut c, food, None, None, &mut rng),
             Action::Forage
         );
     }
@@ -1451,7 +1565,7 @@ mod tests {
             let mut c = c.clone();
             let food = Some((c.x + distance * ONE, c.y, k.top));
             let mut rng = crate::rng::chunk_stream(seed, world.tick, 99);
-            world.choose_need_action(&k, &mut c, food, None, &mut rng)
+            world.choose_need_action(&k, &mut c, food, None, None, &mut rng)
         };
         assert_eq!(choose(0, 1), Action::Forage);
         assert_eq!(choose(160, 1), Action::School);
@@ -1491,7 +1605,7 @@ mod tests {
             c.satiety = satiety;
             c.needs.interrupt();
             let mut rng = crate::rng::chunk_stream(seed, world.tick, 99);
-            world.choose_need_action(&k, &mut c, food, None, &mut rng)
+            world.choose_need_action(&k, &mut c, food, None, None, &mut rng)
         };
         for seed in 1..64 {
             assert_eq!(choose(0, seed), Action::Forage, "hungry, seed {seed}");
@@ -1672,7 +1786,7 @@ mod tests {
         assert_eq!(labels(&world, tetra), ["Hunger", "Social"]);
         let betta = world.species().id("betta").unwrap();
         let betta = world.add_creature(betta, 80, 20).unwrap();
-        assert_eq!(labels(&world, betta), [] as [&str; 0]);
+        assert_eq!(labels(&world, betta), ["Hunger", "Territory"]);
     }
 
     #[test]
@@ -1682,7 +1796,7 @@ mod tests {
             let species = world.species().id(name).unwrap();
             world.add_creature(species, x, 160).unwrap();
         }
-        let expected = [vec![75, 75], vec![75, 100], vec![]];
+        let expected = [vec![75, 75], vec![75, 100], vec![75, 100]];
         for (c, values) in world.creatures().iter().zip(expected) {
             assert_eq!(readings(&world, c.id()), values);
             assert!(
@@ -1740,6 +1854,7 @@ mod tests {
             hunger: 0,
             social: 100,
             shelter: 100,
+            territory: 0,
         });
         guppy
     }
@@ -1772,7 +1887,7 @@ mod tests {
         let food = Some((c.x + ONE, c.y, k.top));
         let shoal = world.shoal_company(&k, &c);
         assert_eq!(
-            world.choose_need_action(&k, &mut c, food, Some(&shoal), &mut rng),
+            world.choose_need_action(&k, &mut c, food, Some(&shoal), None, &mut rng),
             Action::Idle
         );
     }
@@ -1920,7 +2035,7 @@ mod tests {
             c.needs.action = Action::Wander;
             c.needs.exposure = exposure;
             let mut rng = crate::rng::chunk_stream(seed, world.tick, 99);
-            world.choose_need_action(&k, &mut c, food, None, &mut rng)
+            world.choose_need_action(&k, &mut c, food, None, None, &mut rng)
         };
         for seed in 1..64 {
             assert_eq!(choose(0, 95, food, seed), Action::Forage, "starving {seed}");
@@ -1994,7 +2109,7 @@ mod tests {
         c.needs.interrupt();
         let mut rng = crate::rng::chunk_stream(1, world.tick, 99);
         assert_eq!(
-            world.choose_need_action(&k, &mut c, food, None, &mut rng),
+            world.choose_need_action(&k, &mut c, food, None, None, &mut rng),
             Action::Forage
         );
     }

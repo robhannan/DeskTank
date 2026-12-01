@@ -16,6 +16,11 @@ diet = ["flake_food", "sinking_pellet", "bloodworm", "brine_shrimp"]
 prey_cm = 2.0
 territory_cm = 12
 
+[needs]
+# Eats readily, but puts more weight on defending its patch.
+hunger = 145
+territory = 175
+
 [breeding]
 mode = "eggs"
 days = 3

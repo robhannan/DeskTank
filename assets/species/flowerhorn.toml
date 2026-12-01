@@ -16,6 +16,11 @@ diet = ["sinking_pellet", "bloodworm", "brine_shrimp"]
 prey_cm = 4.0
 territory_cm = 25
 
+[needs]
+# Places the most weight on defence and may forgo a meal for a fresh intrusion.
+hunger = 140
+territory = 225
+
 [sprite]
 # Silhouette traced from Wikimedia Commons "Gallery_19_68_148247.jpg" (nuchal hump, thick lips, red eye, pearly vermiculation, flowerline blotches), shaded in the house style:
 # dark-shade outline, dithered back highlight, fin rays, small glinting eye.

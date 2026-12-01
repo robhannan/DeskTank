@@ -216,7 +216,7 @@ impl World {
         let food = c.food.map(|i| self.food_steering_target(k, c, i));
         let shoal = (k.shoaling && weights.social > 0 && c.needs.wants_company(food.is_some()))
             .then(|| self.shoal_company(k, c));
-        match self.choose_need_action(k, c, food, shoal.as_ref(), rng) {
+        match self.choose_need_action(k, c, food, shoal.as_ref(), None, rng) {
             super::needs::Action::Forage => food.map(|(x, y, _)| (x, y)),
             super::needs::Action::School => shoal?.approach.map(|(_, x, y)| (x, y)),
             super::needs::Action::Cover => Some((c.tx, c.ty)),
@@ -577,6 +577,7 @@ impl World {
         rng: &mut Pcg32,
     ) -> (i32, i32, i32) {
         self.observe_shelter(k, c);
+        let intruder = self.observe_territory(k, c);
         if let Some(target) = super::pursuit::flee_target(k, c) {
             c.needs.interrupt();
             return target;
@@ -604,8 +605,11 @@ impl World {
         }
 
         if k.breathes_air
-            && let Some(target) = self.air_target(k, c)
+            && let Some(target) = self.air_target(k, c, intruder.is_some() && c.pursuit == 0)
         {
+            if c.needs.action == super::needs::Action::Patrol {
+                c.needs.interrupt();
+            }
             return target;
         }
         // A sponge perch is a place to graze. A species with needs weighs it
@@ -631,22 +635,24 @@ impl World {
                 None => self.food_steering_target(k, c, i),
             })
         });
-        if let Some(weights) = k.needs {
-            return self.needs_target(k, c, weights, (food, graze.is_some()), sponge, rng);
-        }
-        if let Some(target) = food {
-            return target;
-        }
-        // A chase (a betta driving off a rival) comes before the cursor.
-        if let Some(target) = self.chase_target(k, c) {
-            return target;
+        if k.needs.is_some() {
+            if let Some(target) =
+                self.need_target(k, c, (food, graze.is_some()), sponge, intruder, rng)
+            {
+                return target;
+            }
+        } else {
+            // A chase (a betta driving off a rival) comes before the cursor.
+            if let Some(target) = food.or_else(|| self.chase_target(k, c)) {
+                return target;
+            }
         }
         if k.curious
             && let Some(target) = self.curious_cursor_target(k, c)
         {
             return target;
         }
-        if k.schooling {
+        if k.needs.is_none() && k.schooling {
             if c.stray > 0 {
                 c.stray -= 1;
             } else if let Some(target) = self.school_target(k, c) {
@@ -657,31 +663,39 @@ impl World {
     }
 
     /// Target for a species with needs: what its decision (see
-    /// [`World::choose_need_action`]) says to do. A sponge perch competes as
-    /// a Forage target like any food; when another need wins, `sponge` is
-    /// cleared so the caller moves and faces as for any other target.
-    fn needs_target(
+    /// [`World::choose_need_action`]) says to do, or `None` to wander. A
+    /// sponge perch competes as a Forage target like any food; when another
+    /// need wins, `sponge` is cleared so the caller moves and faces as for
+    /// any other target.
+    fn need_target(
         &self,
         k: &Kind,
         c: &mut Creature,
-        weights: crate::species::NeedWeights,
         (food, grazing): (Option<(i32, i32, i32)>, bool),
         sponge: &mut Option<(i32, i32, i32)>,
+        intruder: Option<super::pursuit::Intruder>,
         rng: &mut Pcg32,
-    ) -> (i32, i32, i32) {
-        let food = food.or_else(|| self.chase_target(k, c));
+    ) -> Option<(i32, i32, i32)> {
+        let weights = k.needs?;
+        let food = food.or_else(|| {
+            if weights.territory > 0 && self.driving_intruder(k, c) {
+                None
+            } else {
+                self.chase_target(k, c)
+            }
+        });
         // Only a decision, or keeping up with mates, needs the company: a
         // shoaler busy with something else skips the scan of its mates.
         let shoal = (k.shoaling && weights.social > 0 && c.needs.wants_company(food.is_some()))
             .then(|| self.shoal_company(k, c));
-        let action = self.choose_need_action(k, c, food, shoal.as_ref(), rng);
+        let action = self.choose_need_action(k, c, food, shoal.as_ref(), intruder, rng);
         let straying = c.stray > 0;
         c.stray = c.stray.saturating_sub(1);
         if action != super::needs::Action::Forage {
             // Not grazing: the caller walks and faces as for any target.
             *sponge = None;
         }
-        let target = match action {
+        match action {
             super::needs::Action::Forage => {
                 if c.food.is_none() && !grazing {
                     self.steer_to_quarry_band(k, c);
@@ -696,17 +710,34 @@ impl World {
                 None => self.school_target(k, c),
             },
             super::needs::Action::Cover => Some(self.cover_target(k, c)),
+            super::needs::Action::Patrol => {
+                if let Some(target) = self.chase_target(k, c) {
+                    self.steer_to_quarry_band(k, c);
+                    Some(target)
+                } else {
+                    Some(self.patrol_target(k, c))
+                }
+            }
             _ => None,
-        };
-        if let Some(target) = target {
-            return target;
         }
-        // Nothing in particular to do: it wanders as any species does,
-        // with its curiosity about the cursor.
-        if k.curious
-            && let Some(target) = self.curious_cursor_target(k, c)
-        {
-            return target;
+    }
+
+    /// Use the usual wander target, keeping the aim inside the radius of
+    /// the claim when a draw in its bounding rectangle lands outside it.
+    fn patrol_target(&self, k: &Kind, c: &mut Creature) -> (i32, i32, i32) {
+        if let Some((hx, hy)) = c.home {
+            let (hx, hy) = (centre_of(i64::from(hx)), centre_of(i64::from(hy)));
+            let (dx, dy) = (i64::from(c.tx - hx), i64::from(c.ty - hy));
+            let distance = dist(c.tx - hx, c.ty - hy);
+            let radius = i64::from(k.territory * ONE);
+            if distance > radius {
+                let x = hx + i32::try_from(dx * radius / distance).unwrap_or_default();
+                let y = hy + i32::try_from(dy * radius / distance).unwrap_or_default();
+                (c.tx, c.ty) = self.clamp_to_swim_zone(k, c, x, y);
+                if dist(c.tx - hx, c.ty - hy) > radius {
+                    (c.tx, c.ty) = self.clamp_to_swim_zone(k, c, hx, hy);
+                }
+            }
         }
         self.wander_target(k, c)
     }
