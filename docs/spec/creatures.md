@@ -202,6 +202,32 @@
       sinks back to the bed and walks as before. An empty bar only makes the trip more urgent: it never
       costs health, and the axolotl never drowns. With the surface covered
       it stays on the bed with an empty bar.
+  - The home owning crab (cheat-only) weighs Hunger against Home (#437).
+    It has no Shelter: dwarf hairgrass is far too low to hide a 7-cell
+    crab, and seeking cover would take it out of its home range.
+    - Home reads 100% minus an away pressure that builds while the crab is
+      outside its home span (12 cells either side of the home it claimed)
+      and settles inside it. A look every half second (the usual sense
+      cadence, at a tick of the creature's own) adds 4 points outside and
+      takes off 8 inside, so the bar empties in 12 s away and refills in
+      about 6 s at home. The pressure is saved; nothing else is.
+    - Before the crab has claimed a home (half a minute at most) it has
+      nothing to be away from, and the bar reads 100% (comfortable). It
+      stays on the card rather than appearing at the claim, so the card
+      doesn't change shape under the viewer, as Territory shows 100% before
+      a claim. A new crab never starts low.
+    - Walking home is a ReturnHome action, available only while the crab is
+      outside its span with at least 15 points of pressure (a couple of
+      seconds out for a meal costs nothing). Its score is the pressure
+      times the species' weight (100) and the individual's (85–115%),
+      with no distance discount, and it walks the bed back towards its
+      home column, stopping once it is inside the span. It competes with
+      Forage, scored as for any hungry fish (weight 150): a starving crab
+      beside food (about 144) goes on eating however long it has been out,
+      and one that has fed up to 75% (an appetite of about 10) heads
+      home. With Home empty, food 24 cells away is worth the same as home,
+      and individuals differ either side of it. Wandering, foraging
+      within 24 cells of home, fleeing and bottom walking are unchanged.
   - shoaling for shoalers: each wanders on its own and often picks a
     target near a mate of its own stage (young with young, adults with
     adults). A straggler aims near its closest such mate. Surface

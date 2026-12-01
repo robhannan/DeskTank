@@ -211,7 +211,8 @@
   stocked species has one), and the home owner picks a home on the
   substrate soon after it arrives, plants three dwarf hairgrass
   plantlets there once (species key `home_carpet`) and keeps within 12
-  cells of it. The home is saved (format version 5). A third phrase,
+  cells of it, weighing Hunger against Home (see *Creatures*). The home
+  is saved (format version 5). A third phrase,
   `radiation leak`, adds a blinker: a cheat-only 15 cm three-eyed mutant
   fish (30×22 cells) that lives like a goldfish (mid water, peaceful,
   eats every food, algae, detritus, dead plant matter and corpses,
@@ -457,8 +458,10 @@
       a walker or crawler whose last walk for cover found none it could
       reach. Territory keeps its pressure (#437). Air keeps a facultative
       gulper's staleness; an obligate air-breather's Air bar is read from
-      the saved breath timer, so its Air slot stays zero. A saved action or
-      observation for a need the species lacks is refused;
+      the saved breath timer, so its Air slot stays zero. Home keeps the
+      pressure built up away from a claimed home. A saved action or
+      observation for a need the species lacks is refused, and so is Home
+      pressure or a walk home for a creature that hasn't claimed a home;
     - the ecosystem state.
   - **Writes are atomic**: write to a temporary file, fsync, then rename.
     The last 3 saves are kept.
