@@ -448,11 +448,13 @@
       creature (version 20, #433). Older saves start undecided with no
       observed company. While away, there is no new social observation and
       commitments expire. Hunger follows the existing away-time feeding
-      rules. The observed byte holds a sheltering species' exposure instead
-      (#436; a species has one or the other), and a cover action is one more
-      commitment value, so version 20 saves load unchanged: a gourami from
-      before starts fully sheltered. A saved action or observation for a
-      need the species lacks is refused;
+      rules. Versions 20–23 use one byte for either social satisfaction or
+      shelter exposure (#436). Version 24 gives those observations separate
+      slots and migrates the old byte to the species' applicable need. It
+      reserves readings for Territory, Air, Breeding, Home and Space, with
+      four coarse cell bounds for Space. Reserved fields must be zero until
+      used. A saved action or observation for a need the species lacks is
+      refused;
     - the ecosystem state.
   - **Writes are atomic**: write to a temporary file, fsync, then rename.
     The last 3 saves are kept.

@@ -626,25 +626,24 @@ pub enum SpeciesError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NeedWeights {
-    /// Influence of missing satiety.
+    /// Influence of missing satiety. Zero leaves hunger out of the species.
+    #[serde(default)]
     pub hunger: u8,
     /// Influence of missing nearby company. Zero leaves the need out of the
     /// species (a solitary fish has none).
     #[serde(default)]
     pub social: u8,
-    /// Influence of exposure away from plant cover. Zero leaves the need out
-    /// of the species (a schooling fish takes its cover from the school).
+    /// Influence of exposure away from plant cover. Zero leaves the need out.
     #[serde(default)]
     pub shelter: u8,
 }
 
 impl NeedWeights {
-    /// Whether `need` applies to the species, in display order: hunger
-    /// always, the others when weighted.
+    /// Whether the species has a positive weight for this need.
     #[must_use]
     pub const fn supports(&self, need: crate::Need) -> bool {
         match need {
-            crate::Need::Hunger => true,
+            crate::Need::Hunger => self.hunger > 0,
             crate::Need::Social => self.social > 0,
             crate::Need::Shelter => self.shelter > 0,
             crate::Need::Light | crate::Need::Co2 | crate::Need::Nutrients => false,
@@ -1055,15 +1054,18 @@ fn validate(
         }
     }
     if let Some(w) = d.needs {
-        // Social contact is kept with a school, and the one slow reading a
-        // creature saves (see the needs module) belongs to one need.
-        if w.hunger == 0
-            || (w.social > 0 && d.temperament != Temperament::Schooling)
+        if w.hunger == 0 && w.social == 0 && w.shelter == 0 {
+            return Err(invalid("needs must weight at least one need"));
+        }
+        if (w.social > 0
+            && !matches!(
+                d.temperament,
+                Temperament::Schooling | Temperament::Shoaling
+            ))
             || (d.temperament == Temperament::Schooling && w.social == 0)
-            || (w.social > 0 && w.shelter > 0)
         {
             return Err(invalid(
-                "needs need a hunger weight; social is required for and limited to schoolers, and not with shelter",
+                "social is required for schoolers with needs and allowed only for schoolers and shoalers",
             ));
         }
     }

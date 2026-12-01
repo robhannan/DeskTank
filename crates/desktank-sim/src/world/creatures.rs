@@ -1541,8 +1541,7 @@ impl World {
                 c.sire[1],
             ]);
             if c.needs != needs::State::default() {
-                h.write(b"n");
-                h.write(&c.needs.encode());
+                c.needs.hash(h, self.kind(c.species).and_then(|k| k.needs));
             }
             // Only pane crawlers hash their pane, so other tanks hash as
             // before.

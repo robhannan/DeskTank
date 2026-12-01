@@ -9,7 +9,7 @@ use crate::material::{MaterialId, MaterialTable};
 use crate::plants::PlantSpeciesId;
 use crate::save::{
     SaveError, runs, unrun, v1, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21,
-    v22, v23,
+    v22, v23, v24,
 };
 use crate::species::SpeciesId;
 
@@ -145,19 +145,21 @@ impl World {
         Ok(world)
     }
 
+    #[cfg(test)]
     pub(crate) fn to_v20(&self) -> v20::Save {
         v20::Save {
             base: self.to_v19(),
-            needs: self.save_needs(),
+            needs: self.save_legacy_needs(),
         }
     }
 
     pub(crate) fn from_v20(s: v20::Save, materials: MaterialTable) -> Result<Self, SaveError> {
         let mut world = Self::from_v19(s.base, materials)?;
-        world.load_needs(&s.needs)?;
+        world.load_legacy_needs(&s.needs)?;
         Ok(world)
     }
 
+    #[cfg(test)]
     pub(crate) fn to_v21(&self) -> v21::Save {
         v21::Save {
             base: self.to_v20(),
@@ -175,80 +177,98 @@ impl World {
         Ok(world)
     }
 
+    #[cfg(test)]
     pub(crate) fn to_v22(&self) -> v22::Save {
         v22::Save {
             base: self.to_v21(),
-            substrate_fronts: self
-                .substrate_fronts
-                .iter()
-                .map(|(&i, &band)| (u32::try_from(i).unwrap_or_default(), band))
-                .collect(),
+            substrate_fronts: self.save_substrate_fronts(),
         }
     }
 
     pub(crate) fn from_v22(s: v22::Save, materials: MaterialTable) -> Result<Self, SaveError> {
         let mut world = Self::from_v21(s.base, materials)?;
-        for (i, cell) in world.cells.iter().enumerate() {
+        world.load_substrate_fronts(s.substrate_fronts)?;
+        Ok(world)
+    }
+
+    fn save_substrate_fronts(&self) -> Vec<(u32, u8)> {
+        self.substrate_fronts
+            .iter()
+            .map(|(&i, &band)| (u32::try_from(i).unwrap_or_default(), band))
+            .collect()
+    }
+
+    fn load_substrate_fronts(&mut self, fronts: Vec<(u32, u8)>) -> Result<(), SaveError> {
+        for (i, cell) in self.cells.iter().enumerate() {
             let material = usize::from(cell.material.0);
             if cell.state == 0
-                || !world.creatures.loose[material]
-                || world.life.state_in_use[material]
+                || !self.creatures.loose[material]
+                || self.life.state_in_use[material]
             {
                 continue;
             }
             if cell.state >= u16::from(DEPTH_BANDS) {
                 return Err(SaveError::Invalid(format!("invalid substrate band at {i}")));
             }
-            world.banded_substrate += 1;
+            self.banded_substrate += 1;
         }
-        for (index, band) in s.substrate_fronts {
+        for (index, band) in fronts {
             let i = index as usize;
             if band == 0
                 || band >= DEPTH_BANDS
-                || !world.cells.get(i).is_some_and(|cell| {
-                    world.is_substrate(cell.material)
-                        && world.life.state_in_use[usize::from(cell.material.0)]
+                || !self.cells.get(i).is_some_and(|cell| {
+                    self.is_substrate(cell.material)
+                        && self.life.state_in_use[usize::from(cell.material.0)]
                 })
-                || world.substrate_fronts.insert(i, band).is_some()
+                || self.substrate_fronts.insert(i, band).is_some()
             {
                 return Err(SaveError::Invalid(format!(
                     "invalid stored substrate band at {i}"
                 )));
             }
-            world.banded_substrate += 1;
+            self.banded_substrate += 1;
         }
-        Ok(world)
+        Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn to_v23(&self) -> v23::Save {
         v23::Save {
             base: self.to_v22(),
-            covered_substrate: self
-                .covered_substrate
-                .iter()
-                .map(|(&i, &(cell, front_band))| v23::Grain {
-                    index: u32::try_from(i).unwrap_or_default(),
-                    material: cell.material.0,
-                    variant: cell.variant,
-                    state: cell.state,
-                    front_band,
-                })
-                .collect(),
+            covered_substrate: self.save_covered_substrate(),
         }
     }
 
     pub(crate) fn from_v23(s: v23::Save, materials: MaterialTable) -> Result<Self, SaveError> {
         let mut world = Self::from_v22(s.base, materials)?;
-        for grain in s.covered_substrate {
+        world.load_covered_substrate(s.covered_substrate)?;
+        Ok(world)
+    }
+
+    fn save_covered_substrate(&self) -> Vec<v23::Grain> {
+        self.covered_substrate
+            .iter()
+            .map(|(&i, &(cell, front_band))| v23::Grain {
+                index: u32::try_from(i).unwrap_or_default(),
+                material: cell.material.0,
+                variant: cell.variant,
+                state: cell.state,
+                front_band,
+            })
+            .collect()
+    }
+
+    fn load_covered_substrate(&mut self, covered: Vec<v23::Grain>) -> Result<(), SaveError> {
+        for grain in covered {
             let i = grain.index as usize;
             let material = MaterialId(grain.material);
             let band = grain.front_band;
             if band == 0
                 || band >= DEPTH_BANDS
-                || !world.is_substrate(material)
-                || (!world.life.state_in_use[usize::from(grain.material)]
+                || !self.is_substrate(material)
+                || (!self.life.state_in_use[usize::from(grain.material)]
                     && grain.state != u16::from(band))
-                || !world.valid_substrate_cover(i, band)
+                || !self.valid_substrate_cover(i, band)
             {
                 return Err(SaveError::Invalid(format!(
                     "invalid covered substrate at {i}"
@@ -259,12 +279,35 @@ impl World {
                 variant: grain.variant,
                 state: grain.state,
             };
-            if world.covered_substrate.insert(i, (cell, band)).is_some() {
+            if self.covered_substrate.insert(i, (cell, band)).is_some() {
                 return Err(SaveError::Invalid(format!(
                     "duplicate covered substrate at {i}"
                 )));
             }
         }
+        Ok(())
+    }
+
+    pub(crate) fn to_v24(&self) -> v24::Save {
+        v24::Save {
+            base: self.to_v19(),
+            body_fronts: self.save_body_fronts(),
+            plant_bands: self.save_plant_bands(),
+            device_bands: self.save_device_bands(),
+            substrate_fronts: self.save_substrate_fronts(),
+            covered_substrate: self.save_covered_substrate(),
+            needs: self.save_needs(),
+        }
+    }
+
+    pub(crate) fn from_v24(s: v24::Save, materials: MaterialTable) -> Result<Self, SaveError> {
+        let mut world = Self::from_v19(s.base, materials)?;
+        world.load_body_fronts(&s.body_fronts)?;
+        world.load_plant_bands(&s.plant_bands)?;
+        world.load_device_bands(&s.device_bands)?;
+        world.load_substrate_fronts(s.substrate_fronts)?;
+        world.load_covered_substrate(s.covered_substrate)?;
+        world.load_needs(&s.needs)?;
         Ok(world)
     }
 

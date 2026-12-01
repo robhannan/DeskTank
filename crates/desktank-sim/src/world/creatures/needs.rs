@@ -6,7 +6,12 @@
 use rand_core::Rng as _;
 use rand_pcg::Pcg32;
 
-use super::{BITE, Creature, FULL, Kind, ONE, REACHED, SaveError, World, dist, extent, salt, z_of};
+use super::{
+    BITE, Creature, FULL, Kind, ONE, REACHED, SaveError, World, Zone, dist, extent, salt, z_of,
+};
+use crate::hash::Fnv64;
+use crate::save::v24::NeedState;
+use crate::species::NeedWeights;
 
 /// A need tracked by the simulation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,6 +124,9 @@ const MAX_COMMITMENT: u8 = 23;
 /// beside its mates when the next flake is some way off, and too little to
 /// hold back a hungry one.
 const COMPANY: u64 = 50;
+/// Shoalers give contact less weight and are comfortable further apart.
+const SHOAL_COMPANY: u64 = 20;
+const SHOAL_REACH_LENGTHS: i64 = 4;
 /// Ticks between looks for cover, as for any other sense.
 const SHELTER_SAMPLE: u64 = super::pursuit::SENSE_EVERY;
 /// How far a fish that wants cover looks for it, in cells (20 cm).
@@ -144,20 +152,26 @@ pub(super) enum Action {
     Cover = 4,
 }
 
+pub(super) struct ShoalCompany {
+    satisfaction: u8,
+    /// Squared distance and position of the closest mate, if too far away.
+    pub approach: Option<(i64, i32, i32)>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct State {
     pub action: Action,
     remaining: u8,
-    /// The need a species tracks over time, which is never both at once: the
-    /// company seen at the last decision (a schooler's social satisfaction)
-    /// or the exposure built up in open water (a sheltering fish's).
-    observed: u8,
+    /// Company seen at the last decision.
+    social: u8,
+    /// Exposure built up in open water.
+    exposure: u8,
 }
 
 impl State {
-    pub(super) fn at_spawn(weights: Option<crate::species::NeedWeights>) -> Self {
+    pub(super) fn at_spawn(weights: Option<NeedWeights>) -> Self {
         Self {
-            observed: if weights.is_some_and(|w| w.social > 0) {
+            social: if weights.is_some_and(|w| w.social > 0) {
                 75
             } else {
                 0
@@ -166,17 +180,31 @@ impl State {
         }
     }
 
-    /// Drop the old decision while keeping the last observation.
+    /// Drop the old decision while keeping the observations.
     pub(super) fn interrupt(&mut self) {
         self.remaining = 0;
         self.action = Action::Idle;
     }
 
-    pub(super) fn encode(self) -> [u8; 3] {
-        [self.action as u8, self.remaining, self.observed]
+    fn encode(self) -> NeedState {
+        NeedState {
+            action: self.action as u8,
+            remaining: self.remaining,
+            observations: [self.social, self.exposure, 0, 0, 0, 0, 0],
+            space_bounds: [0; 4],
+        }
     }
 
-    fn decode([action, remaining, observed]: [u8; 3]) -> Option<Self> {
+    fn decode(saved: NeedState) -> Option<Self> {
+        let NeedState {
+            action,
+            remaining,
+            observations: [social, exposure, 0, 0, 0, 0, 0],
+            space_bounds: [0, 0, 0, 0],
+        } = saved
+        else {
+            return None;
+        };
         let action = match action {
             0 => Action::Idle,
             1 => Action::Forage,
@@ -185,26 +213,65 @@ impl State {
             4 => Action::Cover,
             _ => return None,
         };
-        (observed <= PERCENT
+        (social <= PERCENT
+            && exposure <= PERCENT
             && remaining <= MAX_COMMITMENT
             && (remaining != 0 || action == Action::Idle))
             .then_some(Self {
                 action,
                 remaining,
-                observed,
+                social,
+                exposure,
             })
+    }
+
+    fn decode_legacy(
+        [action, remaining, observed]: [u8; 3],
+        weights: Option<NeedWeights>,
+    ) -> Option<Self> {
+        let (social, exposure) = match weights {
+            Some(w) if w.social > 0 && w.shelter == 0 => (observed, 0),
+            Some(w) if w.shelter > 0 && w.social == 0 => (0, observed),
+            _ if observed == 0 => (0, 0),
+            _ => return None,
+        };
+        Self::decode(NeedState {
+            action,
+            remaining,
+            observations: [social, exposure, 0, 0, 0, 0, 0],
+            ..NeedState::default()
+        })
+    }
+
+    #[cfg(test)]
+    fn encode_legacy(self) -> [u8; 3] {
+        [
+            self.action as u8,
+            self.remaining,
+            self.social.max(self.exposure),
+        ]
+    }
+
+    pub(super) fn hash(self, h: &mut Fnv64, weights: Option<NeedWeights>) {
+        // Keep the old hash for species with a single observation.
+        h.write(&[b'n', self.action as u8, self.remaining]);
+        if weights.is_some_and(|w| w.social > 0 && w.shelter > 0) {
+            h.write(&[self.social, self.exposure]);
+        } else {
+            h.write(&[self.social.max(self.exposure)]);
+        }
     }
 }
 
 /// Whether a species with `weights` could have made `state`: only the
-/// actions and observation of the needs it supports.
-fn allowed(weights: Option<crate::species::NeedWeights>, state: State) -> bool {
+/// actions and observations of the needs it supports.
+fn allowed(weights: Option<NeedWeights>, state: State) -> bool {
     let Some(w) = weights else {
         return state == State::default();
     };
-    (w.social > 0 || state.action != Action::School)
-        && (w.shelter > 0 || state.action != Action::Cover)
-        && (w.social > 0 || w.shelter > 0 || state.observed == 0)
+    (w.hunger > 0 || state.action != Action::Forage)
+        && (w.social > 0 || (state.action != Action::School && state.social == 0))
+        && (w.shelter > 0 || (state.action != Action::Cover && state.exposure == 0))
 }
 
 fn satiety_percent(c: &Creature) -> u8 {
@@ -249,8 +316,8 @@ impl World {
                 need,
                 satisfaction: match need {
                     Need::Hunger => satiety_percent(c),
-                    Need::Social => c.needs.observed,
-                    Need::Shelter => PERCENT.saturating_sub(c.needs.observed),
+                    Need::Social => c.needs.social,
+                    Need::Shelter => PERCENT.saturating_sub(c.needs.exposure),
                     Need::Light | Need::Co2 | Need::Nutrients => 0,
                 },
             })
@@ -269,10 +336,10 @@ impl World {
             return;
         }
         let (w, h) = extent(k, c.turn);
-        c.needs.observed = if self.in_cover(w, h, c.x, c.y, c.band()) {
-            c.needs.observed.saturating_sub(SETTLE_STEP)
+        c.needs.exposure = if self.in_cover(w, h, c.x, c.y, c.band()) {
+            c.needs.exposure.saturating_sub(SETTLE_STEP)
         } else {
-            (c.needs.observed + EXPOSE_STEP).min(PERCENT)
+            (c.needs.exposure + EXPOSE_STEP).min(PERCENT)
         };
     }
 
@@ -292,16 +359,21 @@ impl World {
         k: &Kind,
         c: &mut Creature,
         food: Option<(i32, i32, i32)>,
+        shoal: Option<&ShoalCompany>,
         rng: &mut Pcg32,
     ) -> Action {
         let Some(weights) = k.needs else {
             return Action::Idle;
         };
-        let mates = &self.creatures.school[usize::from(c.species.0)];
+        let food = food.filter(|_| weights.hunger > 0);
         let school_available = weights.social > 0
-            && k.schooling
             && c.stray == 0
-            && (mates.len() > 1 || mates.first().is_some_and(|m| m.id != c.id));
+            && if let Some(shoal) = shoal {
+                shoal.approach.is_some()
+            } else {
+                let mates = &self.creatures.school[usize::from(c.species.0)];
+                k.schooling && (mates.len() > 1 || mates.first().is_some_and(|m| m.id != c.id))
+            };
         let feasible = match c.needs.action {
             // An idle fish that has had enough of open water looks for cover
             // on its shelter-sample cadence rather than carrying on.
@@ -319,10 +391,15 @@ impl World {
             c.needs.remaining -= 1;
             return c.needs.action;
         }
-        let (observed, nearest) = if weights.social > 0 {
+        let (social, nearest) = if let Some(shoal) = shoal {
+            (
+                shoal.satisfaction,
+                shoal.approach.map(|(squared, ..)| squared.isqrt()),
+            )
+        } else if weights.social > 0 {
             self.social_observation(k, c)
         } else {
-            (c.needs.observed, None)
+            (c.needs.social, None)
         };
         let q = self.quirks(c);
         let hunger = q.scale(salt::HUNGER_WEIGHT, 85, 115, u64::from(weights.hunger));
@@ -331,8 +408,9 @@ impl World {
             .map(|(x, y, _)| benefit(appetite(c) * hunger / 100, super::dist(c.x - x, c.y - y)));
         let school = nearest.filter(|_| school_available).map(|distance| {
             // Even a satisfied fish can maintain contact with its school.
+            let company = if k.shoaling { SHOAL_COMPANY } else { COMPANY };
             benefit(
-                COMPANY + u64::from(PERCENT - observed) * sociability / 100,
+                company + u64::from(PERCENT - social) * sociability / 100,
                 distance,
             )
         });
@@ -374,7 +452,8 @@ impl World {
         c.needs = State {
             action: best.1,
             remaining,
-            observed,
+            social,
+            ..c.needs
         };
         best.1
     }
@@ -391,7 +470,7 @@ impl World {
     fn tired_of_open_water(&self, k: &Kind, c: &Creature) -> bool {
         self.plant_count() > 0
             && k.needs.is_some_and(|w| w.shelter > 0)
-            && u64::from(c.needs.observed) > self.exposure_tolerance(c)
+            && u64::from(c.needs.exposure) > self.exposure_tolerance(c)
     }
 
     /// What taking cover is worth to a fish that wants it: the score, and
@@ -407,7 +486,7 @@ impl World {
     #[allow(clippy::many_single_char_names)] // cell maths
     fn cover_option(&self, k: &Kind, c: &Creature) -> Option<(u64, i32, i32, u8)> {
         let weights = k.needs.filter(|w| w.shelter > 0)?;
-        let exposure = u64::from(c.needs.observed);
+        let exposure = u64::from(c.needs.exposure);
         if exposure == 0 || self.plant_count() == 0 {
             return None;
         }
@@ -458,7 +537,38 @@ impl World {
         )
     }
 
-    pub(in crate::world) fn save_needs(&self) -> Vec<[u8; 3]> {
+    /// Read the same tick snapshot as ordinary shoaling. A single pass over
+    /// this species' mates supplies both the reading and the steering target.
+    pub(super) fn shoal_company(&self, k: &Kind, c: &Creature) -> ShoalCompany {
+        let grown = self.kind(c.species).unwrap_or(k);
+        let adult = c.growth >= grown.maturity;
+        let length = i64::from(grown.size_of(false).0.min(grown.size_of(true).0)) * i64::from(ONE);
+        let reach_squared = (SHOAL_REACH_LENGTHS * length).pow(2);
+        let mut nearby = 0_u8;
+        let mut closest: Option<(i64, i32, i32)> = None;
+        for mate in &self.creatures.school[usize::from(c.species.0)] {
+            if mate.id == c.id || mate.adult != adult {
+                continue;
+            }
+            let dx = i64::from(c.x) - i64::from(mate.x);
+            let dy = if k.zone == Zone::Bottom {
+                0
+            } else {
+                i64::from(c.y) - i64::from(mate.y)
+            };
+            let squared = dx * dx + dy * dy;
+            nearby = (nearby + u8::from(squared <= reach_squared)).min(2);
+            if closest.is_none_or(|(best, ..)| squared < best) {
+                closest = Some((squared, mate.x, mate.y));
+            }
+        }
+        ShoalCompany {
+            satisfaction: nearby * (PERCENT / 2),
+            approach: closest.filter(|&(squared, ..)| squared > reach_squared),
+        }
+    }
+
+    pub(in crate::world) fn save_needs(&self) -> Vec<NeedState> {
         self.creatures
             .list
             .iter()
@@ -466,7 +576,31 @@ impl World {
             .collect()
     }
 
-    pub(in crate::world) fn load_needs(&mut self, saved: &[[u8; 3]]) -> Result<(), SaveError> {
+    #[cfg(test)]
+    pub(in crate::world) fn save_legacy_needs(&self) -> Vec<[u8; 3]> {
+        self.creatures
+            .list
+            .iter()
+            .map(|c| c.needs.encode_legacy())
+            .collect()
+    }
+
+    pub(in crate::world) fn load_legacy_needs(
+        &mut self,
+        saved: &[[u8; 3]],
+    ) -> Result<(), SaveError> {
+        self.load_need_states(saved, State::decode_legacy)
+    }
+
+    pub(in crate::world) fn load_needs(&mut self, saved: &[NeedState]) -> Result<(), SaveError> {
+        self.load_need_states(saved, |encoded, _| State::decode(encoded))
+    }
+
+    fn load_need_states<T: Copy>(
+        &mut self,
+        saved: &[T],
+        decode: impl Fn(T, Option<NeedWeights>) -> Option<State>,
+    ) -> Result<(), SaveError> {
         if saved.len() != self.creatures.list.len() {
             return Err(SaveError::Invalid(
                 "wrong number of creature need states".into(),
@@ -474,7 +608,7 @@ impl World {
         }
         for (c, &encoded) in self.creatures.list.iter_mut().zip(saved) {
             let weights = self.creatures.kinds[usize::from(c.species.0)].and_then(|k| k.needs);
-            let state = State::decode(encoded)
+            let state = decode(encoded, weights)
                 .filter(|&state| allowed(weights, state))
                 .ok_or_else(|| SaveError::Invalid("invalid creature need state".into()))?;
             c.needs = state;
@@ -571,7 +705,7 @@ mod tests {
         let mut rng = crate::rng::chunk_stream(world.seed, world.tick, 99);
         let food = Some((c.x, c.y, k.top));
         assert_eq!(
-            world.choose_need_action(&k, &mut c, food, &mut rng),
+            world.choose_need_action(&k, &mut c, food, None, &mut rng),
             Action::School
         );
         c.fear = 1;
@@ -582,11 +716,11 @@ mod tests {
         c.fear = 0;
         c.satiety = 0;
         assert_eq!(
-            world.choose_need_action(&k, &mut c, food, &mut rng),
+            world.choose_need_action(&k, &mut c, food, None, &mut rng),
             Action::Forage
         );
         assert_eq!(
-            world.choose_need_action(&k, &mut c, None, &mut rng),
+            world.choose_need_action(&k, &mut c, None, None, &mut rng),
             Action::School
         );
 
@@ -594,12 +728,12 @@ mod tests {
         assert!(world.remove_creature(ids[1]));
         world.tick();
         assert_eq!(
-            world.choose_need_action(&k, &mut c, None, &mut rng),
+            world.choose_need_action(&k, &mut c, None, None, &mut rng),
             Action::Idle
         );
-        assert_eq!(c.needs.observed, 0);
+        assert_eq!(c.needs.social, 0);
         assert_eq!(
-            world.choose_need_action(&k, &mut c, food, &mut rng),
+            world.choose_need_action(&k, &mut c, food, None, &mut rng),
             Action::Forage
         );
     }
@@ -616,7 +750,7 @@ mod tests {
             let mut c = c.clone();
             let food = Some((c.x + distance * ONE, c.y, k.top));
             let mut rng = crate::rng::chunk_stream(seed, world.tick, 99);
-            world.choose_need_action(&k, &mut c, food, &mut rng)
+            world.choose_need_action(&k, &mut c, food, None, &mut rng)
         };
         assert_eq!(choose(0, 1), Action::Forage);
         assert_eq!(choose(160, 1), Action::School);
@@ -656,7 +790,7 @@ mod tests {
             c.satiety = satiety;
             c.needs.interrupt();
             let mut rng = crate::rng::chunk_stream(seed, world.tick, 99);
-            world.choose_need_action(&k, &mut c, food, &mut rng)
+            world.choose_need_action(&k, &mut c, food, None, &mut rng)
         };
         for seed in 1..64 {
             assert_eq!(choose(0, seed), Action::Forage, "hungry, seed {seed}");
@@ -674,7 +808,7 @@ mod tests {
         world.tick();
         let state = world.creature(ids[0]).unwrap().needs;
         assert!(state.remaining > 0);
-        assert_eq!(state.observed, 50);
+        assert_eq!(state.social, 50);
 
         let mut loaded = save::decode(&save::encode(&world), world.materials().clone()).unwrap();
         assert_eq!(loaded.creature(ids[0]).unwrap().needs, state);
@@ -717,7 +851,33 @@ mod tests {
         let mut snapshot = world.to_v20();
         snapshot.needs.clear();
         assert!(matches!(
-            World::from_v20(snapshot, materials),
+            World::from_v20(snapshot, materials.clone()),
+            Err(SaveError::Invalid(_))
+        ));
+
+        let snapshot = world.to_v24();
+        for change in [
+            |s: &mut NeedState| s.action = 5,
+            |s: &mut NeedState| s.remaining = 0,
+            |s: &mut NeedState| s.remaining = 24,
+            |s: &mut NeedState| s.action = 4,
+            |s: &mut NeedState| s.observations[0] = 101,
+            |s: &mut NeedState| s.observations[1] = 1,
+            |s: &mut NeedState| s.observations[2] = 1,
+            |s: &mut NeedState| s.observations[6] = 1,
+            |s: &mut NeedState| s.space_bounds[1] = 1,
+        ] {
+            let mut bad = snapshot.clone();
+            change(&mut bad.needs[0]);
+            assert!(matches!(
+                World::from_v24(bad, materials.clone()),
+                Err(SaveError::Invalid(_))
+            ));
+        }
+        let mut bad = snapshot;
+        bad.needs.clear();
+        assert!(matches!(
+            World::from_v24(bad, materials),
             Err(SaveError::Invalid(_))
         ));
     }
@@ -849,11 +1009,105 @@ mod tests {
         let gourami = include_str!("../../../../../assets/species/honey_gourami.toml");
         let load = |source: &str| crate::SpeciesTable::from_toml_sources(&[source], &materials);
         assert!(load(gourami).is_ok());
-        // Company is kept with a school, and one observed need at a time.
         assert!(load(&gourami.replace("shelter = 120", "social = 50")).is_err());
-        let both = include_str!("../../../../../assets/species/neon_tetra.toml");
-        assert!(load(&both.replace("social = 100", "social = 100\nshelter = 50")).is_err());
-        assert!(load(&both.replace("hunger = 180", "hunger = 0")).is_err());
+        assert!(load(&gourami.replace("hunger = 150\n", "")).is_ok());
+        assert!(load(&gourami.replace("hunger = 150\nshelter = 120", "")).is_err());
+        let tetra = include_str!("../../../../../assets/species/neon_tetra.toml");
+        assert!(load(&tetra.replace("social = 100", "social = 0")).is_err());
+        let both = tetra.replace("social = 100", "social = 100\nshelter = 50");
+        assert!(load(&both).is_ok());
+        assert!(load(&both.replace("hunger = 180", "hunger = 0")).is_ok());
+        assert!(load(&both.replace("\"schooling\"", "\"shoaling\"")).is_ok());
+    }
+
+    fn give_guppies_social_and_shelter(world: &mut World) -> crate::SpeciesId {
+        let guppy = world.species().id("guppy").unwrap();
+        world.creatures.kinds[usize::from(guppy.0)]
+            .as_mut()
+            .unwrap()
+            .needs = Some(NeedWeights {
+            hunger: 0,
+            social: 100,
+            shelter: 100,
+        });
+        guppy
+    }
+
+    #[test]
+    fn a_shoaler_approaches_distant_company_and_leaves_room_nearby() {
+        let (mut world, _) = tank(&[]);
+        let guppy = give_guppies_social_and_shelter(&mut world);
+        let fish = world.add_creature(guppy, 40, 160).unwrap();
+        let mate = world.add_creature(guppy, 115, 160).unwrap();
+        world.tick();
+        assert_eq!(state(&world, fish).action, Action::School);
+        assert_eq!(state(&world, fish).social, 0);
+        let mut c = world.creature(fish).unwrap().clone();
+        let k = world.grown_kind(&c).unwrap();
+        let mut rng = crate::rng::chunk_stream(1, world.tick, 99);
+        let target = world.steering_target(&k, &mut c, None, &mut rng);
+        assert!(target.0 > c.x);
+        assert_eq!(target.2, k.cruise);
+
+        assert!(world.move_creature(mate, 52, 160));
+        world.release_creature(mate);
+        world.tick();
+        assert_eq!(state(&world, fish).social, 50);
+        assert_ne!(state(&world, fish).action, Action::School);
+
+        let mut c = world.creature(fish).unwrap().clone();
+        c.satiety = 0;
+        c.needs.interrupt();
+        let food = Some((c.x + ONE, c.y, k.top));
+        let shoal = world.shoal_company(&k, &c);
+        assert_eq!(
+            world.choose_need_action(&k, &mut c, food, Some(&shoal), &mut rng),
+            Action::Idle
+        );
+    }
+
+    #[test]
+    fn social_and_shelter_round_trip_as_independent_readings() {
+        let (mut world, _) = tank(&[]);
+        let guppy = give_guppies_social_and_shelter(&mut world);
+        let fish = world.add_creature(guppy, 40, 160).unwrap();
+        world.add_creature(guppy, 50, 160).unwrap();
+        world.creature_mut(fish).unwrap().needs.exposure = 63;
+        world.tick();
+        let before = state(&world, fish);
+        assert_eq!((before.social, before.exposure), (50, 63));
+        assert_eq!(
+            world.creature_card(fish).unwrap().needs,
+            [
+                NeedReading {
+                    need: Need::Social,
+                    satisfaction: 50
+                },
+                NeedReading {
+                    need: Need::Shelter,
+                    satisfaction: 37
+                },
+            ]
+        );
+
+        let bytes = save::encode(&world);
+        assert_eq!(save::check(&bytes), Ok(24));
+        let raw = lz4_flex::block::decompress_size_prepended(&bytes[save::HEADER_LEN..]).unwrap();
+        let snapshot: crate::save::v24::Save = postcard::from_bytes(&raw).unwrap();
+        // The regular decoder uses the built-in species table. Restore the
+        // test weights before loading the saved need states.
+        let mut loaded = World::from_v19(snapshot.base, world.materials().clone()).unwrap();
+        give_guppies_social_and_shelter(&mut loaded);
+        loaded.load_needs(&snapshot.needs).unwrap();
+        assert_eq!(state(&loaded, fish), before);
+        assert_eq!(loaded.state_hash(), world.state_hash());
+
+        let mut invalid = snapshot.needs;
+        invalid[0].action = Action::Forage as u8;
+        assert!(matches!(
+            loaded.load_needs(&invalid),
+            Err(SaveError::Invalid(_))
+        ));
     }
 
     #[test]
@@ -869,26 +1123,26 @@ mod tests {
         assert!((78..=82).contains(&open), "{open}");
 
         let (mut world, id) = gourami_tank(true);
-        world.creature_mut(id).unwrap().needs.observed = 60;
+        world.creature_mut(id).unwrap().needs.exposure = 60;
         open_spot_near_cover(&mut world, id);
         // Out in the open it keeps building; in cover it settles five times
         // as fast as it built.
-        let before = state(&world, id).observed;
+        let before = state(&world, id).exposure;
         for _ in 0..2 * 20 {
             world.tick();
         }
-        assert!(state(&world, id).observed > before);
+        assert!(state(&world, id).exposure > before);
         let spot = (0..110)
             .step_by(2)
             .flat_map(|x| (24..50).step_by(2).map(move |y| (x, y)))
             .find(|&(x, y)| world.move_creature(id, x, y) && in_cover(&world, id))
             .expect("a spot in cover");
         assert!(in_cover(&world, id), "{spot:?}");
-        let before = state(&world, id).observed;
+        let before = state(&world, id).exposure;
         for _ in 0..4 * 20 {
             world.tick();
         }
-        assert!(state(&world, id).observed + 12 <= before, "settles");
+        assert!(state(&world, id).exposure + 12 <= before, "settles");
     }
 
     #[test]
@@ -898,7 +1152,7 @@ mod tests {
         open_spot_near_cover(&mut world, id);
         {
             let c = world.creature_mut(id).unwrap();
-            c.needs.observed = 90;
+            c.needs.exposure = 90;
             c.satiety = FULL;
         }
         let mut chose_cover = false;
@@ -916,7 +1170,7 @@ mod tests {
         // kept in the plants for good, and exposure builds once more.
         let again = (0..120 * 20).any(|_| {
             world.tick();
-            !in_cover(&world, id) && state(&world, id).observed > 0
+            !in_cover(&world, id) && state(&world, id).exposure > 0
         });
         assert!(again, "it leaves cover when settled");
     }
@@ -925,7 +1179,7 @@ mod tests {
     fn without_cover_exposure_builds_and_the_fish_keeps_wandering() {
         let (mut world, id) = gourami_tank(false);
         world.set_easy_mode(true);
-        world.creature_mut(id).unwrap().needs.observed = 90;
+        world.creature_mut(id).unwrap().needs.exposure = 90;
         let mut moved = 0.0_f32;
         let mut last = world.creature(id).unwrap().centre();
         for _ in 0..30 * 20 {
@@ -953,9 +1207,9 @@ mod tests {
             c.needs.interrupt();
             // Not idle, so that it looks for cover at once.
             c.needs.action = Action::Wander;
-            c.needs.observed = exposure;
+            c.needs.exposure = exposure;
             let mut rng = crate::rng::chunk_stream(seed, world.tick, 99);
-            world.choose_need_action(&k, &mut c, food, &mut rng)
+            world.choose_need_action(&k, &mut c, food, None, &mut rng)
         };
         for seed in 1..64 {
             assert_eq!(choose(0, 95, food, seed), Action::Forage, "starving {seed}");
@@ -971,7 +1225,7 @@ mod tests {
     fn urgent_responses_interrupt_the_cover_commitment_at_once() {
         let (mut world, id) = gourami_tank(true);
         open_spot_near_cover(&mut world, id);
-        world.creature_mut(id).unwrap().needs.observed = 95;
+        world.creature_mut(id).unwrap().needs.exposure = 95;
         let mut c = world.creature(id).unwrap().clone();
         c.satiety = FULL;
         let k = world.grown_kind(&c).unwrap();
@@ -1026,7 +1280,7 @@ mod tests {
         c.needs.interrupt();
         let mut rng = crate::rng::chunk_stream(1, world.tick, 99);
         assert_eq!(
-            world.choose_need_action(&k, &mut c, food, &mut rng),
+            world.choose_need_action(&k, &mut c, food, None, &mut rng),
             Action::Forage
         );
     }
@@ -1036,7 +1290,7 @@ mod tests {
         let run = || {
             let (mut world, id) = gourami_tank(true);
             open_spot_near_cover(&mut world, id);
-            world.creature_mut(id).unwrap().needs.observed = 90;
+            world.creature_mut(id).unwrap().needs.exposure = 90;
             for _ in 0..3 * 20 {
                 world.tick();
             }

@@ -483,9 +483,10 @@ impl World {
             return (x, c.y, k.top);
         }
         let food = c.food.map(|i| self.food_steering_target(k, c, i));
-        if k.needs.is_some() {
+        if let Some(weights) = k.needs {
             let food = food.or_else(|| self.chase_target(k, c));
-            let action = self.choose_need_action(k, c, food, rng);
+            let shoal = (k.shoaling && weights.social > 0).then(|| self.shoal_company(k, c));
+            let action = self.choose_need_action(k, c, food, shoal.as_ref(), rng);
             let straying = c.stray > 0;
             c.stray = c.stray.saturating_sub(1);
             let target = match action {
@@ -495,7 +496,13 @@ impl World {
                     }
                     food
                 }
-                super::needs::Action::School if !straying => self.school_target(k, c),
+                super::needs::Action::School if !straying => match shoal {
+                    Some(shoal) => shoal.approach.map(|(_, x, y)| {
+                        let (x, y) = self.clamp_to_swim_zone(k, c, x, y);
+                        (x, y, k.cruise)
+                    }),
+                    None => self.school_target(k, c),
+                },
                 super::needs::Action::Cover => Some(World::cover_target(k, c)),
                 _ => None,
             };
