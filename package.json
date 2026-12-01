@@ -20,7 +20,7 @@
   },
   "devDependencies": {
     "@playwright/test": "1.65.1",
-    "@types/node": "26.6.6",
+    "@types/node": "26.6.11",
     "acorn": "8.19.0",
     "binaryen": "132.0.0",
     "esbuild": "0.28.2",
