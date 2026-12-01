@@ -256,6 +256,8 @@ fn surface_species_crawl_around_rock_to_reach_food() {
         "ramshorn_snail",
     ] {
         let (mut world, id) = tank(name, 70);
+        // Exercise the rock contour between scheduled trips to a pane.
+        world.tick = 2_500;
         obstacle(&mut world, id);
         world.creature_mut(id).unwrap().satiety = 0;
         if GRAZERS.contains(&name) {
@@ -272,7 +274,7 @@ fn surface_species_crawl_around_rock_to_reach_food() {
             went_up |= world.in_zone(creature) && world.creature_body(creature).y1 <= 65;
             creature.eaten() > 0
         });
-        assert!(went_up && ate, "{name} reaches the meal over the obstacle");
+        assert!(went_up && ate, "{name} climbed: {went_up}, fed: {ate}");
     }
 }
 
