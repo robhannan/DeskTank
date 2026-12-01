@@ -117,6 +117,11 @@
     and one that is not on its way to cover and has found none looks again
     only in a 24-tick window every 72 ticks (every 576 once it is wholly
     exposed).
+    A stepped bed (D31) drops away towards the front glass and can't be
+    climbed back, so a walker that drifts forward off its terrace ends on
+    the front band's bed, where few plants give cover. A walker eases into a
+    nearer band only where it stands on that band's bed (or is going for
+    food); it may always go back. Level beds are unaffected.
     Mystery, nerite and ramshorn snails and fancy goldfish have Hunger.
     Live bloodworms and live brine shrimp have Shelter alone.
   - shoaling for shoalers: each wanders on its own and often picks a

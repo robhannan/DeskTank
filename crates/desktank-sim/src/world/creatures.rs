@@ -2257,19 +2257,39 @@ impl World {
     }
 
     /// Eases `c`'s depth a step towards its target band. It enters a new
-    /// band only where its body fits there; if not, it stays and gives up
-    /// on that target.
+    /// band only where its body fits there (and, for a walker, where it may
+    /// stand: see [`World::walker_may_shift`]); if not, it stays and gives
+    /// up on that target.
     fn shift_depth(&self, k: &Kind, c: &mut Creature) {
         if c.z == c.tz {
             return;
         }
         let z = c.z + (c.tz - c.z).clamp(-DEPTH_SPEED, DEPTH_SPEED);
-        if band_of(z) == c.band() || self.fits(k, c.turn, c.x, c.y, band_of(z)) {
+        let band = band_of(z);
+        if band == c.band()
+            || (self.fits(k, c.turn, c.x, c.y, band) && self.walker_may_shift(k, c, band))
+        {
             c.z = z;
         } else {
             c.tz = z_of(c.band());
             c.z = c.tz;
         }
+    }
+
+    /// Whether a bottom walker may ease into `band`. A stepped bed (D31)
+    /// drops away towards the front glass but can't be climbed back, so a
+    /// walker that left its terrace (to follow a wander target, or in the
+    /// air of a hop or a swim) would end on the front band's bed, with the
+    /// front band's few plants, and stay there. It may go back a band
+    /// freely; to come forward it must still stand in the new band, or be
+    /// going for food (which a film on the near side of a rock may need).
+    /// Where the bed is level across the bands, nothing changes.
+    fn walker_may_shift(&self, k: &Kind, c: &Creature, band: u8) -> bool {
+        k.zone != Zone::Bottom
+            || band > c.band()
+            || c.food.is_some()
+            || c.turn != 0
+            || !self.fits(k, c.turn, c.x, c.y + ONE, band)
     }
 
     /// The nearest band in `c`'s species range, other than its own, where
