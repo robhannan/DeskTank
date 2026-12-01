@@ -1688,6 +1688,13 @@ impl World {
             let pose = (c.z, c.pitch);
             changed |= self.update_creature(c) || (c.z, c.pitch) != pose;
         }
+        // A burrower later in the list may have moved substrate under the
+        // art of a swimmer that has already levelled this tick.
+        for c in &mut list {
+            let pitch = c.pitch;
+            self.level_to_fit(c);
+            changed |= c.pitch != pitch;
+        }
         changed |= self.intake_suction(&mut list);
         self.creatures.list = list;
         changed |= self.finish_breeding(breeding);
