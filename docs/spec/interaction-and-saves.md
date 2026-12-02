@@ -453,17 +453,29 @@
       shelter exposure (#436). Version 24 gives those observations separate
       slots and migrates the old byte to the species' applicable need. It
       reserves readings for Territory, Air, Breeding, Home and Space, with
-      four coarse cell bounds for Space. Reserved fields must be zero until
-      used. The top bit of the exposure byte (which only reaches 100) marks
+      four coarse cell bounds for Space. Reserved fields (Breeding) must be
+      zero until used. The top bit of the exposure byte (which only reaches 100) marks
       a walker or crawler whose last walk for cover found none it could
       reach. Territory keeps its pressure (#437). Air keeps a facultative
       gulper's staleness; an obligate air-breather's Air bar is read from
       the saved breath timer, so its Air slot stays zero. Home keeps the
       pressure built up away from a claimed home; the top bit of its byte
       (which only reaches 100) marks a crab that gave up a blocked walk
-      home and is leaving it alone until its next try. A saved action or
-      observation for a need the species lacks is refused, and so is Home
-      pressure or a walk home for a creature that hasn't claimed a home;
+      home and is leaving it alone until its next try. Space keeps the
+      recent roaming extent in the four bounds (min x, max x, min y, max y
+      in coarse cells of four cells, counted from 1; all zero until a
+      creature has made its first look) and two flags in its byte (slot 6,
+      which holds no other value): bit 0 marks a roam underway and bit 1 a
+      roam given up until its next try. A roam is saved as the wander action
+      (code 3) with bit 0 set, so the three action bits need no fourth
+      code; its target and patience are the creature's saved target and
+      retarget countdown. A saved action or observation for a need the
+      species lacks is refused, and so is Home pressure or a walk home for
+      a creature that hasn't claimed a home, and a roaming extent, a roam
+      or a given-up roam for a species without Space. A box must have
+      min ≤ max on each axis, start at 1 and lie inside the tank, or be all
+      zeros; the flags never both set. Saves before v24 start every
+      creature with no extent, comfortable until its first look;
     - the ecosystem state.
   - **Writes are atomic**: write to a temporary file, fsync, then rename.
     The last 3 saves are kept.
