@@ -1903,7 +1903,11 @@ impl World {
 
     fn step_surface(&mut self, k: &Kind, c: &mut Creature, hungry: bool, rng: &mut Pcg32) {
         let mut target = self.surface_need_target(k, c, hungry, rng);
-        let stalled = self.forage_stall(k, c);
+        // A snail on a pane wanders with the same fields, so the watch skips
+        // it there (and leaves them alone).
+        let stalled = (c.pane == Pane::Off)
+            .then(|| self.forage_stall(k, c))
+            .flatten();
         if stalled == Some(FORAGE_GIVE_UP) {
             target = None;
         }
@@ -1951,8 +1955,8 @@ impl World {
     /// patch round it), returns that limit this once, and the crawler goes
     /// back to grazing.
     fn forage_stall(&self, k: &Kind, c: &mut Creature) -> Option<u32> {
-        // Other crawlers (snails on a pane) use these fields for their own
-        // wandering.
+        // Crawlers without needs (and any on a pane, which `step_surface`
+        // doesn't ask about) use these fields for their own wandering.
         k.needs?;
         let food = c.food.filter(|_| c.needs.action == needs::Action::Forage);
         let Some(food) = food else {
@@ -4008,6 +4012,59 @@ mod tests {
             shoals * 5 < roams * 4,
             "shoaling {shoals}, peaceful {roams}"
         );
+    }
+
+    #[test]
+    fn a_snail_with_needs_keeps_its_pane_wander_target_between_steps() {
+        // The forage watch shares the wander fields, so it must leave a
+        // snail on a pane alone: it keeps one target until it gets there.
+        let mut w = World::new(
+            WorldConfig {
+                width: 120,
+                height: 80,
+                seed: 5,
+                water_level: 0.95,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        let sand = w.materials().id("sand").unwrap();
+        w.fill_rect(
+            Rect {
+                x0: 0,
+                y0: 74,
+                x1: 120,
+                y1: 80,
+            },
+            sand,
+            crate::Brush::Replace,
+        )
+        .unwrap();
+        let nerite = w.species().id("nerite").unwrap();
+        assert!(w.kind(nerite).unwrap().needs.is_some());
+        let ids: Vec<_> = (0..4)
+            .map(|i| w.add_creature(nerite, 20 + i * 25, 70).unwrap())
+            .collect();
+        let (mut steps, mut targets) = (0_u32, 0_u32);
+        let mut last = [(0, 0); 4];
+        for _ in 0..300 * TICKS_PER_SECOND {
+            w.tick();
+            for (i, &id) in ids.iter().enumerate() {
+                let c = w.creature(id).unwrap();
+                if c.pane == Pane::Off || c.fear > 0 {
+                    continue;
+                }
+                steps += 1;
+                if (c.tx, c.ty) != last[i] {
+                    targets += 1;
+                    last[i] = (c.tx, c.ty);
+                }
+            }
+        }
+        assert!(steps > 1000, "only {steps} ticks on a pane");
+        // A wander target lasts many steps (reset every tick it would
+        // change on almost every step it takes).
+        assert!(targets * 10 < steps, "{targets} targets in {steps} steps");
     }
 
     #[test]
