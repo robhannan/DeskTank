@@ -1113,15 +1113,16 @@ impl World {
     /// claim) is calling it; an adult fit and ready to breed, with an urge
     /// that is worth more than wandering, in its window, with a mate to be
     /// had. One underway is kept until its worth falls to wandering.
-    fn court_option(&self, k: &Kind, c: &Creature, calm: bool) -> Option<u64> {
+    fn court_option(&self, k: &Kind, c: &Creature, calm: impl FnOnce() -> bool) -> Option<u64> {
         let weights = k.needs.filter(|w| w.breeding > 0)?;
-        if !calm
+        if c.needs.urge == 0
             || c.needs.gave_up_court
             || c.pane != Pane::Off
             || (c.female && (c.rest > 0 || c.carrying > 0))
             || !self.court_open(c)
             || self.life_stage(c) != LifeStage::Adult
             || !self.fit_to_breed(c)
+            || !calm()
         {
             return None;
         }
@@ -1548,11 +1549,13 @@ impl World {
         let roam = self.roam_option(k, c);
         // Nothing pressing calls it: it isn't hungry, wanting a breath or
         // cover, or pressed in its claim.
-        let calm = !surface
-            && drive.is_none()
-            && !patrol
-            && c.needs.territory_pressure < PATROL_PRESSURE
-            && !self.tired_of_open_water(k, c);
+        let calm = || {
+            !surface
+                && drive.is_none()
+                && !patrol
+                && c.needs.territory_pressure < PATROL_PRESSURE
+                && !self.tired_of_open_water(k, c)
+        };
         let court = self.court_option(k, c, calm);
         let feasible = match c.needs.action {
             // An idle fish that has had enough of open water looks for cover
@@ -1947,6 +1950,7 @@ impl World {
 #[cfg(test)]
 mod tests {
     mod air;
+    mod breeding;
     mod home;
     mod shelter;
     mod space;
