@@ -4014,9 +4014,10 @@ mod tests {
     }
 
     #[test]
-    fn a_snail_with_needs_keeps_its_pane_wander_target_between_steps() {
+    fn a_foraging_snail_keeps_its_pane_wander_target_between_steps() {
         // The forage watch shares the wander fields, so it must leave a
-        // snail on a pane alone: it keeps one target until it gets there.
+        // snail foraging on a pane alone: it keeps one target until it gets
+        // there. Hungry mystery snails with wafers on the bed forage often.
         let mut w = World::new(
             WorldConfig {
                 width: 120,
@@ -4028,6 +4029,7 @@ mod tests {
         )
         .unwrap();
         let sand = w.materials().id("sand").unwrap();
+        let wafer = w.materials().id("algae_wafer").unwrap();
         w.fill_rect(
             Rect {
                 x0: 0,
@@ -4039,18 +4041,27 @@ mod tests {
             crate::Brush::Replace,
         )
         .unwrap();
-        let nerite = w.species().id("nerite").unwrap();
-        assert!(w.kind(nerite).unwrap().needs.is_some());
+        let snail = w.species().id("mystery_snail").unwrap();
+        assert!(w.kind(snail).unwrap().needs.is_some());
         let ids: Vec<_> = (0..4)
-            .map(|i| w.add_creature(nerite, 20 + i * 25, 70).unwrap())
+            .map(|i| w.add_creature(snail, 20 + i * 25, 70).unwrap())
             .collect();
         let (mut steps, mut targets) = (0_u32, 0_u32);
         let mut last = [(0, 0); 4];
-        for _ in 0..300 * TICKS_PER_SECOND {
+        for tick in 0..200 * TICKS_PER_SECOND {
+            if tick % 30 == 0 {
+                // Keep them hungry, with food on the bed.
+                for &id in &ids {
+                    w.creature_mut(id).unwrap().satiety = 0;
+                }
+                for x in [10, 40, 70, 100] {
+                    w.set_cell(x, 73, wafer).unwrap();
+                }
+            }
             w.tick();
             for (i, &id) in ids.iter().enumerate() {
                 let c = w.creature(id).unwrap();
-                if c.pane == Pane::Off || c.fear > 0 {
+                if c.pane == Pane::Off || c.fear > 0 || c.needs.action != needs::Action::Forage {
                     continue;
                 }
                 steps += 1;
@@ -4060,10 +4071,10 @@ mod tests {
                 }
             }
         }
-        assert!(steps > 1000, "only {steps} ticks on a pane");
-        // A wander target lasts many steps (reset every tick it would
-        // change on almost every step it takes).
-        assert!(targets * 10 < steps, "{targets} targets in {steps} steps");
+        assert!(steps > 1000, "only {steps} foraging ticks on a pane");
+        // A wander target lasts many steps: about 0.4% of them draw one with
+        // the guard, 4% without it.
+        assert!(targets * 100 < steps, "{targets} targets in {steps} steps");
     }
 
     #[test]
