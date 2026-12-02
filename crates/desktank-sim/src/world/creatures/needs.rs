@@ -553,6 +553,17 @@ impl World {
         } else if c.needs.action == Action::Cover {
             c.retarget = 0;
         }
+        // A crawler setting out for food starts a fresh watch for a stall
+        // (see `World::forage_stall`), which keeps its notes in the same
+        // fields as Cover's aim and countdown and so runs only while it
+        // forages.
+        if best.1 == Action::Forage
+            && c.needs.action != Action::Forage
+            && k.zone == Zone::Surfaces
+            && c.pane == Pane::Off
+        {
+            (c.tx, c.ty, c.retarget) = (c.x, c.y, 0);
+        }
         c.needs = State {
             action: best.1,
             remaining,

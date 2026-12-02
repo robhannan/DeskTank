@@ -279,6 +279,30 @@ fn surface_species_crawl_around_rock_to_reach_food() {
 }
 
 #[test]
+fn a_crawler_committed_to_cover_keeps_its_target_until_it_decides_again() {
+    // The forage watch shares the crawler's wander fields: it must leave
+    // them alone unless the crawler is foraging.
+    let name = "thai_micro_crab";
+    let (mut world, id) = cover_tank(name);
+    shelter_by_the_bed(&mut world, id);
+    let creature = world.creature_mut(id).unwrap();
+    creature.satiety = FULL;
+    creature.needs.exposure = 95;
+    creature.needs.action = Action::Wander;
+    creature.needs.remaining = 0;
+    world.tick();
+    let creature = world.creature(id).unwrap();
+    assert_eq!(creature.needs.action, Action::Cover, "{name}");
+    let (target, kept) = ((creature.tx, creature.ty), creature.needs.remaining);
+    for _ in 1..kept {
+        world.tick();
+        let creature = world.creature(id).unwrap();
+        assert_eq!(creature.needs.action, Action::Cover, "{name}");
+        assert_eq!((creature.tx, creature.ty), target, "{name} kept its aim");
+    }
+}
+
+#[test]
 fn surface_shelter_species_follow_the_contour_to_cover() {
     for name in ["bristlenose_pleco", "thai_micro_crab"] {
         let (mut world, id) = tank(name, if name == "thai_micro_crab" { 75 } else { 70 });

@@ -1955,14 +1955,13 @@ impl World {
     /// patch round it), returns that limit this once, and the crawler goes
     /// back to grazing.
     fn forage_stall(&self, k: &Kind, c: &mut Creature) -> Option<u32> {
-        // Crawlers without needs (and any on a pane, which `step_surface`
-        // doesn't ask about) use these fields for their own wandering.
+        // Crawlers without needs, any on a pane (which `step_surface`
+        // doesn't ask about) and one taking cover use these fields for
+        // other things: the watch starts when the crawler commits to
+        // foraging (see `World::choose_need_action`) and touches them only
+        // while it lasts.
         k.needs?;
-        let food = c.food.filter(|_| c.needs.action == needs::Action::Forage);
-        let Some(food) = food else {
-            (c.tx, c.ty, c.retarget) = (c.x, c.y, 0);
-            return None;
-        };
+        let food = c.food.filter(|_| c.needs.action == needs::Action::Forage)?;
         let (fx, fy, _) = self.food_steering_target(k, c, food);
         // A cell closer counts: shuffling about under the food doesn't, nor
         // does the top of a swim that sinks back (it counts once it has
