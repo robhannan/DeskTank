@@ -399,6 +399,43 @@ fn allowed(weights: Option<NeedWeights>, walks: bool, state: State) -> bool {
         && (w.territory > 0 || (state.action != Action::Patrol && state.territory_pressure == 0))
 }
 
+/// Points `c` at the cover it chose, or drops the aim of one it has left.
+fn commit_cover(
+    k: &Kind,
+    c: &mut Creature,
+    action: Action,
+    cover: Option<(u64, i32, i32, u8)>,
+    remaining: u8,
+) {
+    if let (Action::Cover, Some((_, x, y, band))) = (action, cover) {
+        // Cover keeps its own target: the wander target is not redrawn
+        // while it holds (see `steering_target`).
+        (c.tx, c.ty) = (x, y);
+        if matches!(k.zone, Zone::Bottom | Zone::Surfaces) {
+            c.dodging = 0;
+        }
+        if c.dodging == 0 {
+            c.tz = z_of(band);
+        }
+        c.retarget = u32::from(remaining);
+    } else if c.needs.action == Action::Cover {
+        c.retarget = 0;
+    }
+}
+
+/// Starts a fresh watch for a stall (see `World::forage_stall`) when a
+/// crawler sets out for food. The watch keeps its notes in the same fields as
+/// Cover's aim and countdown, so it runs only while the crawler forages.
+fn commit_forage(k: &Kind, c: &mut Creature, action: Action) {
+    if action == Action::Forage
+        && c.needs.action != Action::Forage
+        && k.zone == Zone::Surfaces
+        && c.pane == Pane::Off
+    {
+        (c.tx, c.ty, c.retarget) = (c.x, c.y, 0);
+    }
+}
+
 fn satiety_percent(c: &Creature) -> u8 {
     u8::try_from(u32::from(c.satiety.min(FULL)) * u32::from(PERCENT) / u32::from(FULL))
         .unwrap_or(PERCENT)
@@ -634,31 +671,8 @@ impl World {
             rng,
         );
         let remaining = MAX_COMMITMENT - u8::try_from(rng.next_u32() % 8).unwrap_or(0);
-        if let (Action::Cover, Some((_, x, y, band))) = (action, cover) {
-            // Cover keeps its own target: the wander target is not redrawn
-            // while it holds (see `steering_target`).
-            (c.tx, c.ty) = (x, y);
-            if matches!(k.zone, Zone::Bottom | Zone::Surfaces) {
-                c.dodging = 0;
-            }
-            if c.dodging == 0 {
-                c.tz = z_of(band);
-            }
-            c.retarget = u32::from(remaining);
-        } else if c.needs.action == Action::Cover {
-            c.retarget = 0;
-        }
-        // A crawler setting out for food starts a fresh watch for a stall
-        // (see `World::forage_stall`), which keeps its notes in the same
-        // fields as Cover's aim and countdown and so runs only while it
-        // forages.
-        if action == Action::Forage
-            && c.needs.action != Action::Forage
-            && k.zone == Zone::Surfaces
-            && c.pane == Pane::Off
-        {
-            (c.tx, c.ty, c.retarget) = (c.x, c.y, 0);
-        }
+        commit_cover(k, c, action, cover, remaining);
+        commit_forage(k, c, action);
         if action == Action::Patrol {
             if c.quarry.is_some() || drive.is_some() {
                 c.pursuit = 0;
