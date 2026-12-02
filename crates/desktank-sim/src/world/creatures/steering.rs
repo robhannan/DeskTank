@@ -42,10 +42,10 @@ pub(super) fn interested(seed: u64, id: super::CreatureId, tick: u64) -> bool {
 
 impl World {
     /// One pixel step at the species' cruising speed. Trace the contour
-    /// with solid material on the right, including inside/outside corners.
+    /// with solid material against the foot, including inside/outside corners.
     /// A scooped support or a net drop into open water lets the snail sink.
     /// After the step it turns its foot onto the face it holds.
-    pub(super) fn crawl(&self, k: &Kind, c: &mut Creature) {
+    pub(super) fn crawl(&self, k: &Kind, c: &mut Creature, target: Option<(i32, i32)>) {
         let interval = u64::try_from((ONE + k.cruise / 2) / k.cruise).unwrap_or(1);
         if !(self.tick + u64::from(c.id.0)).is_multiple_of(interval) {
             return;
@@ -55,6 +55,20 @@ impl World {
         let (turn, band) = (c.turn, c.band());
         let free = |dx, dy| self.fits(k, turn, c.x + dx * ONE, c.y + dy * ONE, band);
         let face = self.support_face(k, turn, c.x, c.y, band);
+        // A swimmer can drop from an overhang towards a target below it.
+        // The first step clears the ceiling so the crawler can sink on
+        // subsequent steps, even where it still has diagonal support.
+        if k.swim_every > 0
+            && face == Some((0, -1))
+            && target.is_some_and(|(_, y)| {
+                let reach = i32::try_from(k.reach).unwrap_or(0) * ONE;
+                y - c.y > extent(k, turn).1 * ONE / 2 + reach
+            })
+            && self.fits(k, 0, c.x, c.y + ONE, band)
+        {
+            (c.y, c.turn, c.vx, c.vy) = (c.y + ONE, 0, 0, 0);
+            return;
+        }
         let heading = if (c.vx, c.vy) != (0, 0)
             && (face.is_some() || self.at_corner(k, turn, c.x, c.y, band))
         {
@@ -69,12 +83,38 @@ impl World {
             return;
         };
         let (dx, dy) = heading;
-        if let Some((x, y)) = [(-dy, dx), heading, (dy, -dx), (-dx, -dy)]
-            .into_iter()
-            .find(|&(x, y)| {
-                free(x, y) && self.on_surface(k, turn, c.x + x * ONE, c.y + y * ONE, band)
-            })
-        {
+        let right = (-dy, dx);
+        let left = (dy, -dx);
+        // Targeted crawlers can travel around a contour in either direction.
+        // Keep their foot on the same side as they round a corner.
+        let (inside, outside) = if k.needs.is_some() && FEET[usize::from(turn)] == left {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        let direct = target.zip(face).and_then(|((x, y), (fx, fy))| {
+            let (dx, dy) = (x - c.x, y - c.y);
+            let (w, h) = extent(k, turn);
+            let reach =
+                (w * fx.abs() + h * fy.abs()) * ONE / 2 + i32::try_from(k.reach).unwrap_or(0) * ONE;
+            // A target beyond this face is around the contour. Turning back
+            // towards it here would undo the climb on the next tick.
+            let along = dx * fy - dy * fx;
+            if dx * fx + dy * fy > reach || along.abs() < ONE {
+                return None;
+            }
+            let (sx, sy) = (fy * along.signum(), -fx * along.signum());
+            (free(sx, sy)
+                && self.supported(k, turn, c.x + (sx + fx) * ONE, c.y + (sy + fy) * ONE, band))
+            .then_some((sx, sy))
+        });
+        if let Some((x, y)) = direct.or_else(|| {
+            [inside, heading, outside, (-dx, -dy)]
+                .into_iter()
+                .find(|&(x, y)| {
+                    free(x, y) && self.on_surface(k, turn, c.x + x * ONE, c.y + y * ONE, band)
+                })
+        }) {
             c.x += x * ONE;
             c.y += y * ONE;
             (c.vx, c.vy) = (x * k.cruise, y * k.cruise);
@@ -85,6 +125,31 @@ impl World {
             self.attach(k, c, face);
         }
         c.face_along(c.vx, c.vy);
+    }
+
+    /// A crawler scores food and company before moving. The result biases
+    /// steps along a face or the direction of a scheduled swim.
+    pub(super) fn surface_need_target(
+        &self,
+        k: &Kind,
+        c: &mut Creature,
+        hungry: bool,
+        rng: &mut Pcg32,
+    ) -> Option<(i32, i32)> {
+        let weights = k.needs?;
+        if c.fear > 0 {
+            c.needs.interrupt();
+            return None;
+        }
+        self.choose_food(k, c, hungry);
+        let food = c.food.map(|i| self.food_steering_target(k, c, i));
+        let shoal = (k.shoaling && weights.social > 0 && c.needs.wants_company(food.is_some()))
+            .then(|| self.shoal_company(k, c));
+        match self.choose_need_action(k, c, food, shoal.as_ref(), rng) {
+            super::needs::Action::Forage => food.map(|(x, y, _)| (x, y)),
+            super::needs::Action::School => shoal?.approach.map(|(_, x, y)| (x, y)),
+            _ => None,
+        }
     }
 
     /// Turns `c` so its foot rests on `face`. The new box keeps the old
@@ -487,7 +552,7 @@ impl World {
             let food = food.or_else(|| self.chase_target(k, c));
             // Only a decision, or keeping up with mates, needs the company: a
             // shoaler busy with something else skips the scan of its mates.
-            let shoal = (k.shoaling && weights.social > 0 && c.needs.wants_company())
+            let shoal = (k.shoaling && weights.social > 0 && c.needs.wants_company(food.is_some()))
                 .then(|| self.shoal_company(k, c));
             let action = self.choose_need_action(k, c, food, shoal.as_ref(), rng);
             let straying = c.stray > 0;

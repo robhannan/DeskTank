@@ -27,6 +27,12 @@ diet = ["algae", "detritus", "algae_wafer"]
 # film; the hard spots and the dust are beyond them (percent of a full bite).
 grazing = { diatoms = 100, green_film = 70, green_spot = 0, green_dust = 0 }
 
+# A hungry fish follows film along surfaces. Company draws it back between
+# grazing trips.
+[needs]
+hunger = 190
+social = 85
+
 # Rarely spawns in a tank; eggs on leaves hatch in 2–3 days.
 # Broods are scaled down for a desktop tank; days are on the life clock.
 [breeding]

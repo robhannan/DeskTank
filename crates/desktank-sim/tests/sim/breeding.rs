@@ -259,15 +259,14 @@ fn an_egg_layer_lays_a_clutch_that_hatches_into_fry() {
     let s = species(&w, "corydoras");
     let egg = id(&w, "egg");
     let water = id(&w, "water");
-    let mut laid = false;
-    for _ in 0..40_000 {
-        w.tick();
-        if !w.clutches().is_empty() {
-            laid = true;
-            break;
-        }
-    }
-    assert!(laid, "she lays");
+    let laying_body = (0..40_000)
+        .find_map(|_| {
+            // The clutch uses the mother's pose from before this tick's move.
+            let body = w.creature_body(w.creature(female).unwrap());
+            w.tick();
+            (!w.clutches().is_empty()).then_some(body)
+        })
+        .expect("she lays");
     // She doesn't carry them: she rests at once.
     let mum = w.creature(female).unwrap();
     assert_eq!(mum.carrying(), 0);
@@ -282,7 +281,7 @@ fn an_egg_layer_lays_a_clutch_that_hatches_into_fry() {
         let cell = w.cell(x, y).unwrap();
         assert_eq!((cell.material, cell.state), (egg, clutch.id()));
         // Near her (on the bed below her at most) and on no creature.
-        let b = w.creature_body(mum);
+        let b = laying_body;
         assert!(
             x + 7 > b.x0 && x < b.x1 + 7 && y + 7 > b.y0,
             "{x} {y} {b:?}"

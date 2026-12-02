@@ -177,6 +177,14 @@ const DEPTH_SPEED: i32 = ONE / 4;
 #[allow(clippy::cast_possible_truncation)] // 40
 const DODGE_TICKS: u16 = TICKS_PER_SECOND as u16;
 
+/// Ticks a crawler foraging for food may go without getting any closer to
+/// it before it may take its scheduled swim there (10 s).
+const FORAGE_SWIM_AFTER: u32 = 10 * TICKS_PER_SECOND;
+/// Ticks without getting closer before a foraging crawler gives that food up
+/// and goes back to grazing (60 s: longer than the way round a tall rock,
+/// which only gets closer on the far side).
+const FORAGE_GIVE_UP: u32 = 60 * TICKS_PER_SECOND;
+
 /// What [`World::try_move`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Move {
@@ -240,7 +248,10 @@ pub struct Creature {
     /// Velocity, 1/256 cells per tick.
     vx: i32,
     vy: i32,
-    /// Wander target (body centre), 1/256 cells.
+    /// Wander target (body centre), 1/256 cells. A surface crawler with
+    /// needs never wanders, so while foraging it keeps here the spot where it
+    /// came closest to its food (see `forage_stall`), and in `retarget` the
+    /// ticks since.
     tx: i32,
     ty: i32,
     /// Depth it eases towards, 1/256 band (a whole band).
@@ -1368,8 +1379,15 @@ impl World {
             if c.growth > k.maturity || c.energy > ENERGY_RESERVE {
                 return Err(invalid("growth or energy out of range"));
             }
-            // Older saves can hold a stray for a species that no longer schools.
-            let stray = if k.schooling { c.stray } else { 0 };
+            // Older saves can hold a stray for a species that no longer
+            // steers towards company.
+            let steers_to_shoal =
+                k.shoaling && k.zone != Zone::Surfaces && k.needs.is_some_and(|w| w.social > 0);
+            let stray = if k.schooling || steers_to_shoal {
+                c.stray
+            } else {
+                0
+            };
             // A depth outside its species' bands came from older species
             // data (shy fish moved to the back, say): bring it into range.
             let (front, back) = (z_of(k.bands.0), z_of(k.bands.1));
@@ -1819,31 +1837,11 @@ impl World {
         let hungry = c.hungry();
         self.habits(&k, c, &mut rng);
         self.shift_depth(&k, c);
-        let swim = self.swim(&k, c).filter(|_| c.food.is_none() && c.fear == 0);
         if k.zone == Zone::Surfaces {
-            if c.pane != Pane::Off {
-                self.pane_step(&k, c, &mut rng);
-                if hungry && self.anything_to_eat(&k) {
-                    self.eat(&k, c);
-                }
-                return (c.x, c.y, c.facing_left, c.turn) != before;
-            }
-            if self.seek_pane(&k, c) {
-                c.pitch = 0;
-                return true;
-            }
-            if let Some(swim) = swim
-                && self.swim_step(&k, c, swim)
-            {
-                return (c.x, c.y, c.facing_left, c.turn) != before;
-            }
-            c.pitch = 0;
-            self.crawl(&k, c);
-            if hungry && self.anything_to_eat(&k) {
-                self.eat(&k, c);
-            }
+            self.step_surface(&k, c, hungry, &mut rng);
             return (c.x, c.y, c.facing_left, c.turn) != before;
         }
+        let swim = self.swim(&k, c).filter(|_| c.food.is_none() && c.fear == 0);
         self.pursue(&k, c);
         self.startle(&k, c);
         self.choose_food(&k, c, hungry);
@@ -1863,9 +1861,14 @@ impl World {
             }
             return (c.x, c.y, c.facing_left, c.turn) != before;
         }
-        // A walker's swim takes over from wandering, not from food, sponge
-        // grazing, or fright.
-        if let Some(swim) = swim.filter(|_| c.food.is_none() && sponge.is_none() && c.fear == 0) {
+        // A walker's swim can take over from wandering when it has no food,
+        // sponge, fright or cover commitment.
+        if let Some(swim) = swim.filter(|_| {
+            c.food.is_none()
+                && sponge.is_none()
+                && c.fear == 0
+                && c.needs.action != needs::Action::Cover
+        }) {
             self.swim_step(&k, c, swim);
             if hungry && self.anything_to_eat(&k) && self.eat(&k, c) {
                 c.food = None;
@@ -1894,6 +1897,82 @@ impl World {
         (c.x, c.y, c.facing_left, c.turn) != before
     }
 
+    fn step_surface(&mut self, k: &Kind, c: &mut Creature, hungry: bool, rng: &mut Pcg32) {
+        let mut target = self.surface_need_target(k, c, hungry, rng);
+        let stalled = self.forage_stall(k, c);
+        if stalled == Some(FORAGE_GIVE_UP) {
+            target = None;
+        }
+        if c.pane != Pane::Off {
+            self.pane_step(k, c, rng);
+        } else if self.seek_pane(k, c) {
+            c.pitch = 0;
+            return;
+        } else {
+            // A forager keeps crawling, but one that has stopped getting
+            // closer may take its swim: the food may be on a ledge it can't
+            // crawl to.
+            if (c.needs.action != needs::Action::Forage
+                || stalled.is_some_and(|ticks| ticks >= FORAGE_SWIM_AFTER))
+                && c.fear == 0
+                && let Some(mut swim) = self.swim(k, c)
+            {
+                if let Some((x, _)) = target
+                    && (x - c.x).abs() >= ONE
+                {
+                    swim.dir = (x - c.x).signum();
+                }
+                if self.swim_step(k, c, swim) {
+                    return;
+                }
+            }
+            c.pitch = 0;
+            self.crawl(k, c, target);
+        }
+        if hungry && self.anything_to_eat(k) && self.eat(k, c) {
+            c.food = None;
+        }
+    }
+
+    /// Watches a crawler foraging for food it may not be able to crawl to
+    /// (food on a ledge cut off from its surface). It keeps the closest it
+    /// has come in `tx`/`ty` and counts the ticks since in `retarget`, so
+    /// the watch is saved and replayed with the creature. Returns those
+    /// ticks, or `None` when it isn't foraging. At [`FORAGE_GIVE_UP`] it
+    /// drops the food as a blocked swimmer does (so the search skips the
+    /// patch round it), returns that limit this once, and the crawler goes
+    /// back to grazing.
+    fn forage_stall(&self, k: &Kind, c: &mut Creature) -> Option<u32> {
+        // Other crawlers (snails on a pane) use these fields for their own
+        // wandering.
+        k.needs?;
+        let food = c.food.filter(|_| c.needs.action == needs::Action::Forage);
+        let Some(food) = food else {
+            (c.tx, c.ty, c.retarget) = (c.x, c.y, 0);
+            return None;
+        };
+        let (fx, fy, _) = self.food_steering_target(k, c, food);
+        // A cell closer counts: shuffling about under the food doesn't, nor
+        // does the top of a swim that sinks back (it counts once it has
+        // landed closer).
+        if self.swim(k, c).is_none()
+            && dist(fx - c.x, fy - c.y) + i64::from(ONE) < dist(fx - c.tx, fy - c.ty)
+        {
+            (c.tx, c.ty, c.retarget) = (c.x, c.y, 0);
+        } else {
+            c.retarget = c.retarget.saturating_add(1);
+        }
+        let ticks = c.retarget;
+        if ticks >= FORAGE_GIVE_UP {
+            c.ignore = Some(food);
+            c.food = None;
+            c.needs.interrupt();
+            (c.tx, c.ty, c.retarget) = (c.x, c.y, 0);
+            return Some(FORAGE_GIVE_UP);
+        }
+        Some(ticks)
+    }
+
     fn blocked_steering(&self, k: &Kind, c: &mut Creature, rng: &mut Pcg32) {
         let mut retreat = false;
         if k.needs.is_none() || c.needs.action == needs::Action::Forage {
@@ -1908,6 +1987,14 @@ impl World {
             }
             self.pursuit_blocked(k, c);
         }
+        // After an obstacle cuts off the route to company, wander away
+        // before trying the same approach again.
+        let seeking_company = c.needs.action == needs::Action::School;
+        let stray = (k.schooling && (retreat || k.needs.is_none() || seeking_company))
+            || (k.shoaling && seeking_company);
+        if stray {
+            c.stray = 1; // Draw a wander target without a pull from the shoal.
+        }
         self.pick_target(k, c, rng);
         // Draw a short, downward escape from the underside before returning
         // to the normal swim target. Keep the target inside the tank.
@@ -1916,10 +2003,7 @@ impl World {
             c.ty = c.ty.max((c.y + 16 * ONE).min(floor));
             c.tx = c.tx.clamp(c.x - 16 * ONE, c.x + 16 * ONE);
         }
-        // Schoolers wander on their new target for a while after an
-        // obstacle cuts them off from the school or their meal.
-        if k.schooling && (retreat || k.needs.is_none() || c.needs.action == needs::Action::School)
-        {
+        if stray {
             c.stray = u16::try_from(c.retarget).unwrap_or(0);
         }
     }
@@ -1970,6 +2054,17 @@ impl World {
                     && target == self.food_steering_target(k, c, i)
             });
         let mut moved = self.try_move_with_slide(k, c, foraging);
+        if moved == Move::Blocked
+            && bottom_walking
+            && c.needs.action == needs::Action::Forage
+            && c.vx == 0
+            && (tx - c.x).abs() >= ONE
+        {
+            // Settled on the bed, possibly reversing towards food. The
+            // downward bias alone hitting ground is not a blocked route.
+            c.vy = 0;
+            moved = Move::Moved;
+        }
         if moved == Move::Dodging {
             c.dodging += 1;
             // A dodge that doesn't clear the plant in time is given up.
@@ -2595,6 +2690,7 @@ impl World {
             c.tz = z_of(front + u8::try_from((pick >> 1) % n).unwrap_or(0));
         }
         if k.shoaling
+            && c.stray == 0
             && let Some((tx, ty)) = self.shoal_target(k, c, rng)
         {
             c.tx = clamp_target(tx, x0, x1);
@@ -3730,25 +3826,32 @@ mod tests {
     }
 
     #[test]
-    fn a_save_only_keeps_stray_ticks_for_schoolers() {
+    fn a_save_only_keeps_stray_ticks_for_fish_that_steer_towards_company() {
         let mut world =
             World::new(WorldConfig::default(), MaterialTable::builtin().unwrap()).unwrap();
         let goldfish = world.species().id("common_goldfish").unwrap();
         let tetra = world.species().id("neon_tetra").unwrap();
+        let betta = world.species().id("betta").unwrap();
         let goldfish = world.add_creature(goldfish, 40, 30).unwrap();
         let tetra = world.add_creature(tetra, 60, 30).unwrap();
+        let betta = world.add_creature(betta, 80, 30).unwrap();
         let mut saved = world.save_creatures();
         for c in &mut saved.list {
             c.base.stray = 20;
         }
         world.load_creatures(saved).unwrap();
-        assert_eq!(world.creature(goldfish).unwrap().stray, 0);
+        assert_eq!(world.creature(goldfish).unwrap().stray, 20);
         assert_eq!(world.creature(tetra).unwrap().stray, 20);
+        assert_eq!(world.creature(betta).unwrap().stray, 0);
     }
 
     #[test]
     fn dispersed_shoalers_draw_closer_than_peaceful_fish() {
-        let mean_gap = |seed, temperament| {
+        let shoaling = include_str!("../../../../assets/species/guppy.toml");
+        let peaceful = shoaling
+            .replace("temperament = \"shoaling\"", "temperament = \"peaceful\"")
+            .replace("social = 80", "social = 0");
+        let mean_gap = |seed, source| {
             let mut world = World::new(
                 WorldConfig {
                     width: 360,
@@ -3759,9 +3862,7 @@ mod tests {
                 MaterialTable::builtin().unwrap(),
             )
             .unwrap();
-            let source = include_str!("../../../../assets/species/guppy.toml");
-            let source = source.replace("temperament = \"shoaling\"", temperament);
-            let species = SpeciesTable::from_toml_sources(&[&source], &world.materials).unwrap();
+            let species = SpeciesTable::from_toml_sources(&[source], &world.materials).unwrap();
             let guppy = species.id("guppy").unwrap();
             world.creatures = Creatures::new(
                 species,
@@ -3797,8 +3898,8 @@ mod tests {
         // Each seed draws closer, and over all of them by a fifth or more.
         let (mut shoals, mut roams) = (0, 0);
         for seed in [4, 5, 9, 13, 21, 77] {
-            let peaceful = mean_gap(seed, "temperament = \"peaceful\"");
-            let shoaling = mean_gap(seed, "temperament = \"shoaling\"");
+            let peaceful = mean_gap(seed, &peaceful);
+            let shoaling = mean_gap(seed, shoaling);
             assert!(
                 shoaling < peaceful,
                 "seed {seed}, shoaling {shoaling}, peaceful {peaceful}"

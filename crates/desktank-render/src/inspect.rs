@@ -1431,20 +1431,27 @@ mod tests {
         let (without, _) = build_live(&plain, true);
         assert!(with.size.1 > without.size.1 + font::LINE);
         assert!(!with.clipped);
-        // A species without supported needs, a plant, a cell and a device
-        // have no Needs section.
         let mut w = w;
-        let guppy = w.species().id("guppy").unwrap();
-        let g = w.add_creature(guppy, 80, 40).unwrap();
-        assert_eq!(live(&w, Inspected::Creature(g)).unwrap().needs, []);
+        let kuhli = w.species().id("kuhli_loach").unwrap();
+        let loach = w.add_creature(kuhli, 100, 40).unwrap();
+        let loach = live(&w, Inspected::Creature(loach)).unwrap();
+        let labels: Vec<_> = loach.needs.iter().map(|b| b.label).collect();
+        assert_eq!(labels, ["Hunger", "Social", "Shelter"]);
+        assert!(!build_live(&loach, true).0.clipped);
+
+        // A species without supported needs and an inspected cell have no
+        // Needs section.
+        let betta = w.species().id("betta").unwrap();
+        let fish = w.add_creature(betta, 80, 40).unwrap();
+        assert_eq!(live(&w, Inspected::Creature(fish)).unwrap().needs, []);
         assert_eq!(
             live(&w, Inspected::Cell { x: 10, y: 60 }).unwrap().needs,
             []
         );
         // The Needs heading is the section's only mark when it is empty:
         // no bars, no heading.
-        let (guppy_page, _) = build_live(&live(&w, Inspected::Creature(g)).unwrap(), true);
-        assert!(guppy_page.size.1 < with.size.1);
+        let (betta_page, _) = build_live(&live(&w, Inspected::Creature(fish)).unwrap(), true);
+        assert!(betta_page.size.1 < with.size.1);
     }
 
     #[test]
