@@ -352,6 +352,88 @@
       Space: a bottom walker's reach is set by bed steps, rocks, its
       cover search and its hops, which a long trip fights, and the rest
       stay near a surface, a plant or a home by design.
+  - Adults of the species that breed in a tank weigh a Breeding need
+    against their others (#437): angelfish, African dwarf frogs,
+    axolotls, bettas, bristlenose plecos, cherry shrimp, common and fancy
+    goldfish, corydoras, guppies, harlequin rasboras, honey gouramis,
+    kuhli loaches, neon tetras, otocinclus, pea puffers and ramshorn snails
+    (every species with a `[breeding]` table but the blinker, the crabs and
+    live food, which the last layer decides). The weight is accepted only
+    for a species with that table. Inspect lists it last, after Space (a
+    card shows up to five needs). The bar is how little the creature wants
+    a mate: full when it has no urge, emptying as the urge builds.
+    - **The urge.** A creature has none until it is an adult (juveniles and
+      fry read a full bar and never court; an elder's is dropped), and a
+      new creature starts with none, comfortable like its other needs. While
+      it is an adult, healthy (no water stress, at least half its energy
+      reserve, not netted, awake), fed (its appetite no more than 50, which is a satiety above about a
+      sixth) and not carrying young, the urge builds a point
+      for every hundredth of a quarter of its species' rest between broods,
+      in ticks of life (so it keeps pace with the time ratio and with time
+      away): full in 17.5 min for the guppy and cherry shrimp (7 days'
+      rest), 35 min for the betta, neon tetra, rasbora, gourami and cory
+      (14), 70 min for the others (28) and 75 min for the otocinclus (30).
+      A female's builds through her rest, so a female that is ready again
+      is eager at once; a hungry or hurt creature holds what it has, which
+      is honest: it is not growing keener. There is no saved timer: a point
+      is added when its age passes a multiple of the period.
+    - **Courting.** Courting is an action of its own: the creature swims at
+      cruise to its nearest mate, and hovers beside it once within half
+      its reach of her or him (the reach is three of its body lengths, at
+      least eight cells). A mate is an adult of the
+      other sex who is free and awake: for a male a female that is ready
+      (not resting or carrying young, fit to breed), for a female any male.
+      The score is the urge times the species' weight and the individual's
+      (85–115%), with no distance discount. A new courtship is a choice
+      only once its score is worth more than wandering by more than the
+      jitter (9), and one underway keeps a lead of one jitter until its
+      score falls to wandering (4), so an urge near the threshold doesn't
+      flip a decision every second. It is a choice only when nothing more
+      pressing calls: not hungry, no breath due, not tired of open water
+      with cover to go to, no rival in the claim and a claim not already
+      under pressure (50). The mate is looked for again at every look, so a
+      mate that swims off is followed. A creature with a schooling or
+      shoaling mate doesn't give the courtship up for company (the mate is
+      in it). A snail on a pane, or a creature netted, doesn't court.
+    - **Bounded.** It courts only in a window of 90 s in every 150 s at a
+      phase of its own, so a courtship ends after a minute and a half at
+      most, and a mate that can't be reached (a wall between them) is tried
+      again in the next window, not pressed for ever. A courtship blocked
+      outright is given up at once and left alone until the next window.
+      An unreachable mate costs no more than a roam does.
+    - **Easing the urge.** Courting within reach of the mate eases it a
+      point a second, so a courtship that begins with the fullest urge
+      lasts about 90 s; it ends of its own when the urge is worth no more
+      than wandering. Spawning clears it: a female that conceives (a
+      livebearer starts carrying) or lays has none, and the male that
+      courted her has none too. Nothing else moves it.
+    - **Spawning.** Breeding is still checked once a minute and the rules
+      for conceiving are unchanged: an adult, fed, unstressed female that
+      has rested, with a male in the tank and room under the cap, with a
+      chance of one in four times the share of the cap that is free. A
+      female whose courting male is in reach, or who is courting a male
+      that is, conceives at one in two times that share instead: no more
+      than twice as likely at the check, and no sooner than before (her
+      rest, the cap and the clutch limit still bind), and the courting
+      male is the sire. A male in reach that is not courting her isn't. So
+      the need brings willing adults together and the check spawns them:
+      nothing spawns outside the check, so there is no second path to a
+      brood and no runaway: a female still begins a brood at most once in
+      her rest, and a tank full of breeders still stops at its cap and its
+      clutch limit. Time away (catch-up) moves no one, so no one courts and
+      every check is at the base odds, but the urge builds with the life
+      ticks that passed.
+    - **Weights.** Breeding is worth at most the species' weight, below
+      Hunger, Air, Shelter and Territory: angelfish 40, African dwarf frog
+      30, axolotl 25, betta 45, bristlenose pleco 30, cherry shrimp 35,
+      common goldfish 35, corydoras 35, fancy goldfish 35, guppy 45,
+      harlequin rasbora 30, honey gourami 40, kuhli loach 25, neon tetra
+      30, otocinclus 25, pea puffer 30, ramshorn snail 20. Weights track how
+      readily the species is kept to breed (livebearers and the betta
+      highest, the shy or rarely spawning lowest); each is commented in its
+      species file. A hungry (appetite over 50), exposed or rival-pressed
+      fish doesn't court at all (it isn't calm), and a meal, a breath, a
+      hiding place and a claim each outweigh the weight at any real need.
   - shoaling for shoalers: each wanders on its own and often picks a
     target near a mate of its own stage (young with young, adults with
     adults). A straggler aims near its closest such mate. Surface
