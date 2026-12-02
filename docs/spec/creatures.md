@@ -355,17 +355,18 @@
       the size of their range, and at most about 30% where the tank is too
       small for the species: goldfish in 160 x 90 or 240 x 120 cells, over
       900 s on ten seeds). The corydoras, kuhli loach, otocinclus,
-      shrimp, snails, frogs, axolotl, crabs, blinker and live food have no
+      shrimp, snails, frogs, axolotl, crabs and live food have no
       Space: a bottom walker's reach is set by bed steps, rocks, its
       cover search and its hops, which a long trip fights, and the rest
-      stay near a surface, a plant or a home by design.
+      stay near a surface, a plant or a home by design. The cheat-only
+      blinker has it, as a goldfish does (55, 110 cm: a 15 cm swimmer).
   - Adults of the species that breed in a tank weigh a Breeding need
     against their others (#437): angelfish, African dwarf frogs,
     axolotls, bettas, bristlenose plecos, cherry shrimp, common and fancy
     goldfish, corydoras, guppies, harlequin rasboras, honey gouramis,
     kuhli loaches, neon tetras, otocinclus, pea puffers and ramshorn snails
-    (every species with a `[breeding]` table but the blinker, the crabs and
-    live food, which the last layer decides). The weight is accepted only
+    (every species with a `[breeding]` table; the blinker, the crabs and
+    live food never breed, so have none). The weight is accepted only
     for a species with that table. Inspect lists it last, after Space (a
     card shows up to five needs). The bar is how little the creature wants
     a mate: full when it has no urge, emptying as the urge builds.
@@ -479,6 +480,56 @@
       species file. A hungry (appetite over 50), exposed or rival-pressed
       fish doesn't court at all (it isn't calm), and a meal, a breath, a
       hiding place and a claim each outweigh the weight at any real need.
+  - The cheat-only species have needs too (#437), and their specialities
+    are untouched. The blinker lives like a goldfish: a lone mutant that
+    never breeds, so it weighs Hunger (180) against Space (55, a 110 cm
+    range), with no Social, Shelter or Breeding; its night glow is its own
+    `[glow]` table and has nothing to do with its needs. The medical crab
+    is a scavenger that dances along the bottom and keeps no home, so it
+    weighs Hunger (165) against a light Shelter (60, under the amano
+    shrimp's 90): a 6-cell crab tucks in under a stem plant when it has
+    been out in the open a long while, but spends most of its time out. It
+    has no Home (that is the home owning crab's), no Space and no Breeding.
+  - **Needs by species (#437).** Every species in `assets/species` has a
+    `[needs]` table, checked by a test that fails for a species with none
+    (its allow-list of intended omissions is empty) and pins which needs
+    each species has. Weights, in the species files with a comment each:
+
+    | Species | Needs (weight) |
+    |---|---|
+    | Neon tetra | Hunger 180, Social 100, Space 20, Breeding 30 |
+    | Harlequin rasbora | Hunger 180, Social 100, Space 20, Breeding 30 |
+    | Guppy | Hunger 175, Social 80, Space 35, Breeding 45 |
+    | Common goldfish | Hunger 180, Social 90, Space 55, Breeding 35 |
+    | Fancy goldfish | Hunger 180, Space 35, Breeding 35 |
+    | Corydoras | Hunger 170, Social 95, Breeding 35 |
+    | Otocinclus | Hunger 190, Social 85, Breeding 25 |
+    | Kuhli loach | Hunger 175, Social 85, Shelter 145, Breeding 25 |
+    | Betta | Hunger 125, Territory 170, Air 140, Space 20, Breeding 45 |
+    | Angelfish | Hunger 145, Territory 175, Space 35, Breeding 40 |
+    | Flowerhorn | Hunger 140, Territory 225, Space 35 |
+    | Pea puffer | Hunger 175, Territory 185, Space 25, Breeding 30 |
+    | Honey gourami | Hunger 150, Shelter 120, Air 130, Space 25, Breeding 40 |
+    | Bristlenose pleco | Hunger 185, Shelter 145, Breeding 30 |
+    | Cherry shrimp | Hunger 160, Shelter 155, Breeding 35 |
+    | Amano shrimp | Hunger 175, Shelter 90 |
+    | Thai micro crab | Hunger 155, Shelter 150 |
+    | Nerite | Hunger 175 |
+    | Mystery snail | Hunger 165 |
+    | Ramshorn snail | Hunger 165, Breeding 20 |
+    | African dwarf frog | Hunger 140, Air 150, Breeding 30 |
+    | Common frog | Hunger 150, Air 130 |
+    | Axolotl | Hunger 180, Shelter 110, Air 100, Breeding 25 |
+    | Live bloodworm | Shelter 175 |
+    | Live brine shrimp | Shelter 190 |
+    | Home owning crab (cheat) | Hunger 150, Home 100 |
+    | Medical crab (cheat) | Hunger 165, Shelter 60 |
+    | Blinker (cheat) | Hunger 180, Space 55 |
+
+    Left out on purpose: live food has no Hunger (worms burrow and brine
+    shrimp flee to cover), corydoras and kuhli loaches have no Space, and
+    only schoolers and shoalers have Social (the fancy goldfish is
+    peaceful, so it has none).
   - shoaling for shoalers: each wanders on its own and often picks a
     target near a mate of its own stage (young with young, adults with
     adults). A straggler aims near its closest such mate. Surface
