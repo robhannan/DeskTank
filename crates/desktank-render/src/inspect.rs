@@ -1418,12 +1418,13 @@ mod tests {
         let (w, [a, ..]) = school();
         let tetra = live(&w, Inspected::Creature(a)).unwrap();
         let labels: Vec<_> = tetra.needs.iter().map(|b| b.label).collect();
-        assert_eq!(labels, ["Hunger", "Social", "Space"]);
-        // A new tetra has all the room it wants, so its Space bar is full.
-        assert_eq!(bars_of(&tetra)[2], needs::LEVELS);
+        assert_eq!(labels, ["Hunger", "Social", "Space", "Breeding"]);
+        // A new tetra has all the room it wants and no urge to breed, so
+        // its Space and Breeding bars are full.
+        assert_eq!(bars_of(&tetra)[2..], [needs::LEVELS, needs::LEVELS]);
         // The bars are the simulation's own per-creature readings.
         let readings = w.creature_needs(w.creature(a).unwrap());
-        assert_eq!(readings.len(), 3);
+        assert_eq!(readings.len(), 4);
         for (bar, reading) in tetra.needs.iter().zip(&readings) {
             assert_eq!(*bar, NeedBar::of(*reading));
         }
@@ -1438,7 +1439,7 @@ mod tests {
         let loach = w.add_creature(kuhli, 100, 40).unwrap();
         let loach = live(&w, Inspected::Creature(loach)).unwrap();
         let labels: Vec<_> = loach.needs.iter().map(|b| b.label).collect();
-        assert_eq!(labels, ["Hunger", "Social", "Shelter"]);
+        assert_eq!(labels, ["Hunger", "Social", "Shelter", "Breeding"]);
         assert!(!build_live(&loach, true).0.clipped);
 
         // A species without supported needs and an inspected cell have no
@@ -1447,7 +1448,7 @@ mod tests {
         let territorial = w.add_creature(betta, 60, 40).unwrap();
         let territorial = live(&w, Inspected::Creature(territorial)).unwrap();
         let labels: Vec<_> = territorial.needs.iter().map(|b| b.label).collect();
-        assert_eq!(labels, ["Hunger", "Territory", "Air", "Space"]);
+        assert_eq!(labels, ["Hunger", "Territory", "Air", "Space", "Breeding"]);
         // A home owning crab weighs Hunger against Home, and its Home bar
         // is full before it has claimed a home.
         let owner = w.species().id("home_owning_crab").unwrap();
@@ -1561,17 +1562,31 @@ mod tests {
         let (mut w, id) = gourami(false);
         let card = live(&w, Inspected::Creature(id)).unwrap();
         let labels: Vec<_> = card.needs.iter().map(|b| b.label).collect();
-        assert_eq!(labels, ["Hunger", "Shelter", "Air", "Space"]);
+        assert_eq!(labels, ["Hunger", "Shelter", "Air", "Space", "Breeding"]);
         let readings = w.creature_needs(w.creature(id).unwrap());
         for (bar, reading) in card.needs.iter().zip(&readings) {
             assert_eq!(*bar, NeedBar::of(*reading));
         }
-        // Hunger starts comfortable and Shelter, Air and Space start full: a
-        // new gourami's first breath is a whole time between breaths away.
+        // Hunger starts comfortable and Shelter, Air, Space and Breeding
+        // start full: a new gourami's first breath is a whole time between
+        // breaths away.
         assert_eq!(
             bars_of(&card),
-            [38, needs::LEVELS, needs::LEVELS, needs::LEVELS]
+            [
+                38,
+                needs::LEVELS,
+                needs::LEVELS,
+                needs::LEVELS,
+                needs::LEVELS
+            ]
         );
+
+        // Five bars are three rows, and the card still fits, wide or narrow.
+        for narrow in [false, true] {
+            let mut card = card.clone();
+            card.narrow = narrow;
+            assert!(!build_live(&card, true).0.clipped, "narrow: {narrow}");
+        }
 
         // With no cover in the tank the shelter bar only falls, and shows
         // the decline.
@@ -1586,7 +1601,7 @@ mod tests {
         let (w, [a, ..]) = school();
         let tetra = live(&w, Inspected::Creature(a)).unwrap();
         let labels: Vec<_> = tetra.needs.iter().map(|b| b.label).collect();
-        assert_eq!(labels, ["Hunger", "Social", "Space"]);
+        assert_eq!(labels, ["Hunger", "Social", "Space", "Breeding"]);
     }
 
     #[test]
@@ -1749,7 +1764,7 @@ mod tests {
         assert!(card.set_name_edit(&w, Some("Neo")));
         let editing = card.image.as_ref().unwrap();
         assert!(!editing.clipped);
-        assert_eq!(bars(&card).len(), 3);
+        assert_eq!(bars(&card).len(), 4);
     }
 
     #[test]

@@ -31,7 +31,7 @@ use crate::hud::{ICON_BG, PANEL};
 use crate::inspect::Inspected;
 
 /// The most needs a card shows; a species with more draws the first few.
-pub(crate) const MAX_NEEDS: usize = 4;
+pub(crate) const MAX_NEEDS: usize = 5;
 
 /// Distinct fill lengths a meter can show: half a percent point per step,
 /// so a card is rebuilt at most every other percent, never per frame.
@@ -439,6 +439,7 @@ pub(crate) mod tests {
             Need::Air,
             Need::Home,
             Need::Space,
+            Need::Breeding,
             Need::Light,
             Need::Co2,
             Need::Nutrients,

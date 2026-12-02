@@ -622,7 +622,7 @@ fn creatures_are_added_inspected_netted_and_lifted_out() {
     t.pointer_up(PRIMARY);
     assert_eq!(
         t.take_inspection(),
-        "creature neon_tetra 1 water 60 40 adult 180 100 100 male - - Hunger:75:comfortable,Social:75:comfortable,Space:100:comfortable "
+        "creature neon_tetra 1 water 60 40 adult 180 100 100 male - - Hunger:75:comfortable,Social:75:comfortable,Space:100:comfortable,Breeding:100:comfortable "
     );
     // Naming it is kept (cleaned) and marks the tank for saving.
     let _ = t.save();
@@ -729,7 +729,7 @@ fn inspecting_pins_a_two_page_card_that_clicks_turn() {
     assert_eq!(t.inspect_page(), 2);
     assert_eq!(
         t.take_inspection(),
-        "creature neon_tetra 1 water 30 20 adult 180 100 100 male - - Hunger:75:comfortable,Social:75:comfortable,Space:100:comfortable "
+        "creature neon_tetra 1 water 30 20 adult 180 100 100 male - - Hunger:75:comfortable,Social:75:comfortable,Space:100:comfortable,Breeding:100:comfortable "
     );
     t.pointer_down(PRIMARY, x, y);
     t.pointer_up(PRIMARY);
