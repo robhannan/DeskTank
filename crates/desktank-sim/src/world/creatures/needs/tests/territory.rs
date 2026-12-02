@@ -620,7 +620,7 @@ fn a_curious_fish_on_a_rival_free_patrol_goes_to_the_cursor() {
         // Aim the wander target away from the cursor.
         (c.tx, c.ty, c.retarget) = (c.x - 3 * ONE, c.y, 9);
         let mut rng = chunk_stream(world.seed, world.tick, 99);
-        let (x, y, speed) = world.steering_target(&k, &mut c, None, &mut rng);
+        let (x, y, speed) = world.steering_target(&k, &mut c, &mut None, &mut rng);
         assert_eq!(c.needs.action, Action::Patrol, "{name}");
         assert_eq!(c.quarry, None, "{name}");
         let (px, py) = (c.x, c.y);
@@ -662,7 +662,7 @@ fn a_curious_fish_outside_its_claim_does_not_hover_there() {
             c.needs.territory_pressure = 90;
             (c.tx, c.ty, c.retarget) = (c.x - 3 * ONE, c.y, 9);
             let mut rng = chunk_stream(world.seed, world.tick, 99);
-            let (x, y, speed) = world.steering_target(&k, &mut c, None, &mut rng);
+            let (x, y, speed) = world.steering_target(&k, &mut c, &mut None, &mut rng);
             assert_eq!(c.needs.action, Action::Patrol, "{name}");
             ((c.x, c.y), (x, y), speed)
         };
