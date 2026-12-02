@@ -22,6 +22,7 @@ mod hob_filter;
 mod lifecycle;
 mod live_food;
 mod marimo_lotus;
+mod mixed_tank;
 mod movement;
 mod names;
 mod night;

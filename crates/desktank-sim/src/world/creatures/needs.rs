@@ -2130,6 +2130,7 @@ mod tests {
     mod air;
     mod breeding;
     mod home;
+    mod mixed;
     mod shelter;
     mod space;
     mod territory;
