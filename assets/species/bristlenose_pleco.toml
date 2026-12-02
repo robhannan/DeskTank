@@ -26,6 +26,11 @@ grazing = { diatoms = 90, green_film = 100, green_spot = 0, green_dust = 20 }
 [needs]
 hunger = 185
 shelter = 145
+# Breeding (30) weighs below Hunger (185) and Shelter (145): an exposed or
+# hungry pleco does not court. The urge builds as the 28-day rest between
+# broods does, full in a quarter of it (70 minutes); courting eases it and
+# spawning clears it.
+breeding = 30
 
 [breeding]
 mode = "eggs"

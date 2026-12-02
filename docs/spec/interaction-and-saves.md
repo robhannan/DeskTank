@@ -452,9 +452,8 @@
       rules. Versions 20–23 use one byte for either social satisfaction or
       shelter exposure (#436). Version 24 gives those observations separate
       slots and migrates the old byte to the species' applicable need. It
-      reserves readings for Territory, Air, Breeding, Home and Space, with
-      four coarse cell bounds for Space. Reserved fields (Breeding) must be
-      zero until used. The top bit of the exposure byte (which only reaches 100) marks
+      has slots for Territory, Air, Breeding, Home and Space, with four
+      coarse cell bounds for Space. The top bit of the exposure byte (which only reaches 100) marks
       a walker or crawler whose last walk for cover found none it could
       reach. Territory keeps its pressure (#437). Air keeps a facultative
       gulper's staleness; an obligate air-breather's Air bar is read from
@@ -465,17 +464,30 @@
       recent roaming extent in the four bounds (min x, max x, min y, max y
       in coarse cells of four cells, counted from 1; all zero until a
       creature has made its first look) and two flags in its byte (slot 6,
-      which holds no other value): bit 0 marks a roam underway and bit 1 a
+      which holds only these four flags): bit 0 marks a roam underway and bit 1 a
       roam given up until its next try. A roam is saved as the wander action
       (code 3) with bit 0 set, so the three action bits need no fourth
       code; its target and patience are the creature's saved target and
-      retarget countdown. A saved action or observation for a need the
+      retarget countdown. Breeding keeps the creature's urge to breed in
+      its slot (slot 4, 0 to 100, zero for a creature with none: the bar
+      reads 100 minus it) and a courtship in two more bits of the Space
+      byte: bit 2 marks a courtship underway and bit 3 one given up until
+      its next window. A courtship is saved as the wander action (code 3)
+      with bit 2 set, as a roam is with bit 0, so it needs no code of its
+      own; its target is the creature's saved target, which it looks for
+      again at every look, and it keeps no patience (a window of 90 s in
+      every 150 s, from the tick and the creature's id, bounds it). A bit
+      for an action not saved, or a courtship that is also a roam or also
+      given up, is refused. A saved action or observation for a need the
       species lacks is refused, and so is Home pressure or a walk home for
-      a creature that hasn't claimed a home, and a roaming extent, a roam
-      or a given-up roam for a species without Space. A box must have
-      min ≤ max on each axis, start at 1 and lie inside the tank, or be all
-      zeros; the flags never both set. Saves before v24 start every
-      creature with no extent, comfortable until its first look;
+      a creature that hasn't claimed a home, a roaming extent, a roam or a
+      given-up roam for a species without Space, and an urge, a courtship
+      or a given-up courtship for a species without Breeding. A box must
+      have min ≤ max on each axis, start at 1 and lie inside the tank, or
+      be all zeros; the roam and court bits never both set. Saves before
+      v24 start every creature with no extent, comfortable until its first
+      look, and with no urge. Breeding changed no format: the slot and the
+      bits were reserved and zero;
     - the ecosystem state.
   - **Writes are atomic**: write to a temporary file, fsync, then rename.
     The last 3 saves are kept.

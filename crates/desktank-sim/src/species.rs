@@ -663,6 +663,10 @@ pub struct NeedWeights {
     /// Zero leaves the need out.
     #[serde(default)]
     pub space: u8,
+    /// Influence of an unmet urge to breed (an adult of a species with a
+    /// `[breeding]` table). Zero leaves the need out.
+    #[serde(default)]
+    pub breeding: u8,
 }
 
 impl NeedWeights {
@@ -677,6 +681,7 @@ impl NeedWeights {
             crate::Need::Air => self.air > 0,
             crate::Need::Home => self.home > 0,
             crate::Need::Space => self.space > 0,
+            crate::Need::Breeding => self.breeding > 0,
             crate::Need::Light | crate::Need::Co2 | crate::Need::Nutrients => false,
         }
     }
@@ -1103,8 +1108,12 @@ fn validate(
             && w.air == 0
             && w.home == 0
             && w.space == 0
+            && w.breeding == 0
         {
             return Err(invalid("needs must weight at least one need"));
+        }
+        if w.breeding > 0 && d.breeding.is_none() {
+            return Err(invalid("breeding needs a [breeding] table"));
         }
         if w.space > 0 && d.space_cm.is_none() {
             return Err(invalid("space needs space_cm"));

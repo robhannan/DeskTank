@@ -208,6 +208,7 @@ impl World {
     ) -> Option<(i32, i32)> {
         let weights = k.needs?;
         self.observe_shelter(k, c);
+        self.observe_breeding(k, c);
         if c.fear > 0 {
             c.needs.interrupt();
             return None;
@@ -220,6 +221,10 @@ impl World {
             super::needs::Action::Forage => food.map(|(x, y, _)| (x, y)),
             super::needs::Action::School => shoal?.approach.map(|(_, x, y)| (x, y)),
             super::needs::Action::Cover => Some((c.tx, c.ty)),
+            super::needs::Action::Court => {
+                let (x, y, _) = self.court_target(k, c);
+                Some((x, y))
+            }
             _ => None,
         }
     }
@@ -580,6 +585,7 @@ impl World {
         self.observe_air(k, c);
         self.observe_home(k, c);
         self.observe_space(k, c);
+        self.observe_breeding(k, c);
         let intruder = self.observe_territory(k, c);
         if let Some(target) = super::pursuit::flee_target(k, c) {
             c.needs.interrupt();
@@ -594,6 +600,7 @@ impl World {
             super::needs::Action::Cover
                 | super::needs::Action::ReturnHome
                 | super::needs::Action::Roam
+                | super::needs::Action::Court
         );
         if !holding && (c.retarget == 0 || dist(c.tx - c.x, c.ty - c.y) <= REACHED) {
             self.pick_target(k, c, rng);
@@ -739,6 +746,7 @@ impl World {
                 .curious_cursor_target(k, c)
                 .filter(|_| k.curious)
                 .or_else(|| Some(self.wander_target(k, c))),
+            super::needs::Action::Court => Some(self.court_target(k, c)),
             super::needs::Action::Patrol => {
                 if let Some(target) = self.chase_target(k, c) {
                     self.steer_to_quarry_band(k, c);

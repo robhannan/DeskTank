@@ -17,6 +17,11 @@ diet = ["algae", "detritus"]
 # Hunger favours accessible algae and detritus as it crawls.
 [needs]
 hunger = 165
+# Breeding (20) weighs below Hunger (165): the weakest pull, a snail courts
+# only when it has nothing to graze. The urge builds as the 28-day rest
+# between broods does, full in a quarter of it (70 minutes); courting eases
+# it and spawning clears it.
+breeding = 20
 
 
 [breeding]

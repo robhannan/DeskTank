@@ -32,6 +32,10 @@ grazing = { diatoms = 100, green_film = 70, green_spot = 0, green_dust = 0 }
 [needs]
 hunger = 190
 social = 85
+# Breeding (25) weighs below Hunger (190): a rare spawner in a tank, so a
+# weak pull. The urge builds as the 30-day rest between broods does, full in
+# a quarter of it (75 minutes); courting eases it and spawning clears it.
+breeding = 25
 
 # Rarely spawns in a tank; eggs on leaves hatch in 2–3 days.
 # Broods are scaled down for a desktop tank; days are on the life clock.

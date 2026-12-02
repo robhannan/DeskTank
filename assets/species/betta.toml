@@ -55,6 +55,12 @@ air = 140
 # (Air 140): a roam is worth at most 20, so defending the patch, a meal
 # and a breath all come first. It roams within its claim.
 space = 20
+# Breeding (45) weighs below Territory (170), Air (140) and Hunger (125),
+# and above Space (20): a betta with an urge courts only with its patch
+# clear and its belly full. The urge builds as the 14-day rest between
+# broods does, full in a quarter of it (35 minutes); courting eases it and
+# spawning clears it.
+breeding = 45
 
 # The male guards a bubble nest; eggs hatch in 1–2 days.
 # Broods are scaled down for a desktop tank; days are on the life clock.

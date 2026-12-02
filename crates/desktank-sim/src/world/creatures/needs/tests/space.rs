@@ -552,7 +552,16 @@ fn space_species_start_comfortable_and_show_the_bar_last() {
                 Some(age) => world.add_creature_aged(species, 200, 120, age).unwrap(),
             };
             let who = format!("{name} {age:?}");
-            assert_eq!(labels(&world, id).last(), Some(&"Space"), "{who}");
+            // Space is listed before Breeding, which all but the flowerhorn
+            // (which doesn't breed in a tank) have.
+            let labels = labels(&world, id);
+            let space = labels.iter().position(|&l| l == "Space").unwrap();
+            let after: &[&str] = if name == "flowerhorn" {
+                &[]
+            } else {
+                &["Breeding"]
+            };
+            assert_eq!(labels[space + 1..], *after, "{who}");
             // Before it has looked, and after it has, the bar is full.
             assert_eq!(space_reading(&world, id), 100, "{who}");
             for _ in 0..2 * TPS {
@@ -824,8 +833,20 @@ fn only_a_species_with_space_can_save_a_roaming_extent_and_it_must_be_in_order()
     assert!(load(&bounds([3, 9, 5, 8]), crab).is_err());
     assert!(load(&flags(GAVE_UP_ROAM_BIT), crab).is_err());
     assert!(load(&roaming, crab).is_err());
-    // The Breeding slot is still reserved.
-    assert!(load(&|s| s.observations[4] = 1, goldfish).is_err());
+    // Observation 4 is the urge to breed, which only a species with the
+    // Breeding need may hold, and which can't pass 100; a court is saved as
+    // a wander with its own bit, and not in the same state as a roam.
+    assert!(load(&|s| s.observations[4] = 101, goldfish).is_err());
+    assert!(
+        load(
+            &|s| {
+                (s.action, s.remaining) = (Action::Wander as u8, 5);
+                s.observations[6] = COURTING_BIT;
+            },
+            crab
+        )
+        .is_err()
+    );
 }
 
 #[test]

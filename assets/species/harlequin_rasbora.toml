@@ -34,6 +34,11 @@ social = 100
 # Space (20), as for the neon tetra: only the school's lead roams, and
 # only when the school has covered under about half of its range.
 space = 20
+# Breeding (30) weighs below Hunger (180) and Social (100), and above Space
+# (20): a fed rasbora with an urge courts a mate in its school. The urge
+# builds as the 14-day rest between broods does, full in a quarter of it (35
+# minutes); courting eases it and spawning clears it.
+breeding = 30
 
 # Lays its eggs under broad leaves; they hatch in about a day.
 # Broods are scaled down for a desktop tank; days are on the life clock.
