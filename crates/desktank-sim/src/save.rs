@@ -442,6 +442,8 @@ mod tests {
         for _ in 0..12 {
             world.tick();
         }
+        // Saves before v24 held no roaming extents: they start anew.
+        world.forget_roaming();
         let before = world.to_v24().needs;
         assert!(before[0].observations[0] > 0);
         assert!(before[2].observations[1] > 0);

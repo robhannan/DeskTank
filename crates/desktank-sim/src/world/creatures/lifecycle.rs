@@ -381,6 +381,8 @@ impl World {
             let percent = grown_percent(c.growth, k.maturity);
             k.w = grown_side(k.w, percent);
             k.h = grown_side(k.h, percent);
+            // A young creature wants the range its body does.
+            k.space = k.space * i32::try_from(percent).unwrap_or(100) / 100;
             k.pane = k
                 .pane
                 .map(|(w, h)| (grown_side(w, percent), grown_side(h, percent)));

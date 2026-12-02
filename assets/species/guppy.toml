@@ -32,10 +32,19 @@ speed = 4.5
 max_speed = 9.0
 diet = ["flake_food", "bloodworm", "brine_shrimp", "floating_leaf"]
 
+# How far it wants to range (cm of recent extent). A 3 cm shoaler is
+# content in a small tank.
+space_cm = 30
+
 # Roams in a loose shoal with a light pull back to company between meals.
 [needs]
 hunger = 175
 social = 80
+# Space (35) has to beat its mates' company (20, as the Social weight's
+# shoaling pull is) to take a guppy away from them, so it roams only when it
+# has covered less than about a sixth of its range: a tank too small for it,
+# not an open one. The shoal keeps its cohesion.
+space = 35
 
 # A livebearer: about 4 weeks' gestation (real broods of 20–50 fry).
 # Broods are scaled down for a desktop tank; days are on the life clock.
