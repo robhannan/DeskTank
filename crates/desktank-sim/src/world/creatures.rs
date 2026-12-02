@@ -1849,12 +1849,12 @@ impl World {
         self.pursue(&k, c);
         self.startle(&k, c);
         self.choose_food(&k, c, hungry);
-        let sponge = self.sponge_graze_target(&k, c, hungry);
+        let mut sponge = self.sponge_graze_target(&k, c, hungry);
         if sponge.is_none() && self.forage_climb(&k, c, hungry) {
             c.pitch = 0;
             return (c.x, c.y, c.facing_left, c.turn) != before;
         }
-        let (tx, ty, speed) = self.steering_target(&k, c, sponge, &mut rng);
+        let (tx, ty, speed) = self.steering_target(&k, c, &mut sponge, &mut rng);
         // Hovering at the cursor (curious): it holds station, even
         // against the current, but still eats what is under its mouth.
         if speed == 0 {
@@ -3758,7 +3758,7 @@ mod tests {
             world.set_creature_cursor(Some((40 + i64::from(4 * kind.w), 25)));
             (fish.tx, fish.ty, fish.retarget) = (centre_of(60), fish.y, 10);
             let mut rng = chunk_stream(world.seed, world.tick, CREATURE_STREAM);
-            let (target, _, speed) = world.steering_target(&kind, &mut fish, None, &mut rng);
+            let (target, _, speed) = world.steering_target(&kind, &mut fish, &mut None, &mut rng);
             assert_eq!(target < fish.x && speed == kind.top, shy);
         }
     }
@@ -3792,12 +3792,12 @@ mod tests {
             let px = 40 + separation * length;
             world.set_creature_cursor(Some((px, 25)));
             (fish.tx, fish.ty, fish.retarget) = (centre_of(20), fish.y, 10);
-            let (tx, ty, speed) = world.steering_target(&kind, &mut fish, None, &mut rng);
+            let (tx, ty, speed) = world.steering_target(&kind, &mut fish, &mut None, &mut rng);
             let stop = i32::try_from(length).unwrap() * ONE * 3 / 2;
             assert_eq!((tx, ty, speed), (centre_of(px) - stop, fish.y, kind.cruise));
         }
         kind.curious = false;
-        let (tx, _, speed) = world.steering_target(&kind, &mut fish, None, &mut rng);
+        let (tx, _, speed) = world.steering_target(&kind, &mut fish, &mut None, &mut rng);
         assert!(tx < fish.x);
         assert_eq!(speed, kind.top);
     }
@@ -4550,7 +4550,7 @@ mod tests {
         let mut c = w.creature(id).unwrap().clone();
         c.food = Some(u32::try_from((surf - 1) * w.width + 30).unwrap());
         let mut rng = chunk_stream(w.seed, w.tick, CREATURE_STREAM + u64::from(id.0));
-        let (tx, ty, _) = w.steering_target(&k, &mut c, None, &mut rng);
+        let (tx, ty, _) = w.steering_target(&k, &mut c, &mut None, &mut rng);
         assert!(w.fits(&k, c.turn, tx, ty, c.band()));
         (c.x, c.y) = (tx, ty);
         assert!(w.eat(&k, &mut c));

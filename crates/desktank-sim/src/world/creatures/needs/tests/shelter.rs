@@ -670,3 +670,81 @@ fn what_a_blocked_walker_saw_in_reach_is_saved_with_it() {
     world.creature_mut(id).unwrap().needs.seen = 0b0010_0110;
     assert_ne!(loaded.state_hash(), world.state_hash());
 }
+
+/// A shrimp in a tank with a sponge filter 28 cells away and a plant by the
+/// bed, as hungry as `satiety` and as exposed as `exposure`.
+fn sponge_tank(satiety: u16, exposure: u8) -> (World, CreatureId) {
+    let (mut world, id) = cover_tank("cherry_shrimp");
+    shelter_by_the_bed(&mut world, id);
+    world
+        .add_device(crate::DeviceKind::SpongeFilter, 60, 60, false)
+        .unwrap()
+        .expect("the sponge filter drops onto the bed");
+    let creature = world.creature_mut(id).unwrap();
+    creature.satiety = satiety;
+    creature.needs.exposure = exposure;
+    creature.needs.action = Action::Wander;
+    (world, id)
+}
+
+/// One steering decision: what the shrimp chose, and whether it still
+/// grazes the sponge.
+fn steer(world: &World, id: CreatureId, seed: u64) -> (Action, bool) {
+    let mut creature = world.creature(id).unwrap().clone();
+    let kind = world.grown_kind(&creature).unwrap();
+    let mut sponge = world.sponge_graze_target(&kind, &creature, creature.hungry());
+    let had_sponge = sponge.is_some();
+    let mut rng = crate::rng::chunk_stream(seed, world.tick, 99);
+    world.steering_target(&kind, &mut creature, &mut sponge, &mut rng);
+    assert!(had_sponge, "the sponge is in reach of a hungry shrimp");
+    (creature.needs.action, sponge.is_some())
+}
+
+#[test]
+fn a_fully_exposed_shrimp_that_is_only_a_little_hungry_takes_cover_over_a_sponge() {
+    let (world, id) = sponge_tank(FULL - BITE, 100);
+    assert!(!in_cover(&world, id));
+    for seed in 0..8 {
+        assert_eq!(steer(&world, id, seed), (Action::Cover, false), "{seed}");
+    }
+}
+
+#[test]
+fn a_starving_shrimp_goes_to_the_sponge_and_eats_there() {
+    let (mut world, id) = sponge_tank(0, 100);
+    for seed in 0..8 {
+        assert_eq!(steer(&world, id, seed), (Action::Forage, true), "{seed}");
+    }
+    let start = world.creature(id).unwrap().satiety;
+    let ate = (0..1_200).any(|_| {
+        world.tick();
+        world.creature(id).unwrap().satiety > start
+    });
+    assert!(ate, "a hungry shrimp still grazes the sponge");
+}
+
+#[test]
+fn a_cover_commitment_is_not_overridden_by_a_sponge() {
+    let (mut world, id) = sponge_tank(FULL - BITE, 100);
+    let creature = world.creature_mut(id).unwrap();
+    creature.needs.action = Action::Cover;
+    creature.needs.remaining = 30;
+    creature.satiety = 0;
+    for seed in 0..8 {
+        assert_eq!(steer(&world, id, seed), (Action::Cover, false), "{seed}");
+    }
+}
+
+#[test]
+fn a_species_without_needs_still_goes_straight_to_the_sponge() {
+    let (world, id) = sponge_tank(FULL - BITE, 100);
+    let mut creature = world.creature(id).unwrap().clone();
+    let mut kind = world.grown_kind(&creature).unwrap();
+    kind.needs = None;
+    let mut sponge = world.sponge_graze_target(&kind, &creature, creature.hungry());
+    let (gx, gy, _) = sponge.expect("the sponge is in reach");
+    let mut rng = crate::rng::chunk_stream(1, world.tick, 99);
+    let (tx, ty, _) = world.steering_target(&kind, &mut creature, &mut sponge, &mut rng);
+    assert_eq!((tx, ty), (gx, gy));
+    assert!(sponge.is_some());
+}

@@ -573,7 +573,7 @@ impl World {
         &self,
         k: &Kind,
         c: &mut Creature,
-        sponge: Option<(i32, i32, i32)>,
+        sponge: &mut Option<(i32, i32, i32)>,
         rng: &mut Pcg32,
     ) -> (i32, i32, i32) {
         self.observe_shelter(k, c);
@@ -608,57 +608,31 @@ impl World {
         {
             return target;
         }
-        if let Some((gx, gy, _)) = sponge {
+        // A sponge perch is a place to graze. A species with needs weighs it
+        // as a Forage target below; any other goes straight to it.
+        let graze = sponge.map(|(gx, gy, _)| {
             let speed = if dist(gx - c.x, gy - c.y) > i64::from(6 * ONE) {
                 k.top
             } else {
                 k.cruise
             };
-            return (gx, gy, speed);
+            (gx, gy, speed)
+        });
+        if k.needs.is_none()
+            && let Some(target) = graze
+        {
+            return target;
         }
         // The foot of a climb is the route to the food above it. Scoring
         // it as Forage also lets a shrimp give up a blocked approach.
-        let food = c.food.map(|i| match self.climb_spot(k, c) {
-            Some(x) => (x, c.y, k.top),
-            None => self.food_steering_target(k, c, i),
+        let food = graze.or_else(|| {
+            c.food.map(|i| match self.climb_spot(k, c) {
+                Some(x) => (x, c.y, k.top),
+                None => self.food_steering_target(k, c, i),
+            })
         });
         if let Some(weights) = k.needs {
-            let food = food.or_else(|| self.chase_target(k, c));
-            // Only a decision, or keeping up with mates, needs the company: a
-            // shoaler busy with something else skips the scan of its mates.
-            let shoal = (k.shoaling && weights.social > 0 && c.needs.wants_company(food.is_some()))
-                .then(|| self.shoal_company(k, c));
-            let action = self.choose_need_action(k, c, food, shoal.as_ref(), rng);
-            let straying = c.stray > 0;
-            c.stray = c.stray.saturating_sub(1);
-            let target = match action {
-                super::needs::Action::Forage => {
-                    if c.food.is_none() {
-                        self.steer_to_quarry_band(k, c);
-                    }
-                    food
-                }
-                super::needs::Action::School if !straying => match shoal {
-                    Some(shoal) => shoal.approach.map(|(_, x, y)| {
-                        let (x, y) = self.clamp_to_swim_zone(k, c, x, y);
-                        (x, y, k.cruise)
-                    }),
-                    None => self.school_target(k, c),
-                },
-                super::needs::Action::Cover => Some(self.cover_target(k, c)),
-                _ => None,
-            };
-            if let Some(target) = target {
-                return target;
-            }
-            // Nothing in particular to do: it wanders as any species does,
-            // with its curiosity about the cursor.
-            if k.curious
-                && let Some(target) = self.curious_cursor_target(k, c)
-            {
-                return target;
-            }
-            return self.wander_target(k, c);
+            return self.needs_target(k, c, weights, (food, graze.is_some()), sponge, rng);
         }
         if let Some(target) = food {
             return target;
@@ -678,6 +652,61 @@ impl World {
             } else if let Some(target) = self.school_target(k, c) {
                 return target;
             }
+        }
+        self.wander_target(k, c)
+    }
+
+    /// Target for a species with needs: what its decision (see
+    /// [`World::choose_need_action`]) says to do. A sponge perch competes as
+    /// a Forage target like any food; when another need wins, `sponge` is
+    /// cleared so the caller moves and faces as for any other target.
+    fn needs_target(
+        &self,
+        k: &Kind,
+        c: &mut Creature,
+        weights: crate::species::NeedWeights,
+        (food, grazing): (Option<(i32, i32, i32)>, bool),
+        sponge: &mut Option<(i32, i32, i32)>,
+        rng: &mut Pcg32,
+    ) -> (i32, i32, i32) {
+        let food = food.or_else(|| self.chase_target(k, c));
+        // Only a decision, or keeping up with mates, needs the company: a
+        // shoaler busy with something else skips the scan of its mates.
+        let shoal = (k.shoaling && weights.social > 0 && c.needs.wants_company(food.is_some()))
+            .then(|| self.shoal_company(k, c));
+        let action = self.choose_need_action(k, c, food, shoal.as_ref(), rng);
+        let straying = c.stray > 0;
+        c.stray = c.stray.saturating_sub(1);
+        if action != super::needs::Action::Forage {
+            // Not grazing: the caller walks and faces as for any target.
+            *sponge = None;
+        }
+        let target = match action {
+            super::needs::Action::Forage => {
+                if c.food.is_none() && !grazing {
+                    self.steer_to_quarry_band(k, c);
+                }
+                food
+            }
+            super::needs::Action::School if !straying => match shoal {
+                Some(shoal) => shoal.approach.map(|(_, x, y)| {
+                    let (x, y) = self.clamp_to_swim_zone(k, c, x, y);
+                    (x, y, k.cruise)
+                }),
+                None => self.school_target(k, c),
+            },
+            super::needs::Action::Cover => Some(self.cover_target(k, c)),
+            _ => None,
+        };
+        if let Some(target) = target {
+            return target;
+        }
+        // Nothing in particular to do: it wanders as any species does,
+        // with its curiosity about the cursor.
+        if k.curious
+            && let Some(target) = self.curious_cursor_target(k, c)
+        {
+            return target;
         }
         self.wander_target(k, c)
     }
