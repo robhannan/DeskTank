@@ -102,9 +102,10 @@
     has settled. Hunger competes on the same scale, so a starving fish with
     food in reach still feeds, and a fed one hides. With no cover in
     reach, or in a tank without plants, the bar only empties and the fish
-    wanders as before. Fright, cursor avoidance and breathing air still
-    interrupt a cover commitment at once, and a fish returns to its cover
-    after a breath.
+    wanders as before. Fright and cursor avoidance still interrupt a cover
+    commitment at once, and a breath that is thirty seconds overdue does
+    too (a breath that has only just fallen due is weighed against hiding;
+    see Air below). A fish returns to its cover after a breath.
   - Cherry and amano shrimp, bristlenose plecos, Thai micro crabs and
     axolotls weigh Hunger against Shelter (#437). Cherry shrimp put more
     weight on hiding than amano shrimp. A pleco seeks shelter sooner in
@@ -154,6 +155,53 @@
     feeding. A starving fish with no food about patrols. A curious fish
     on such a patrol still goes to a nearby cursor and hovers by it, but
     only inside its claim: outside, it swims back first.
+  - Bettas, honey gouramis, African dwarf frogs and common frogs weigh Air
+    against Hunger and their other needs, and axolotls weigh it with
+    Hunger and Shelter (#437). Inspect lists Air last.
+    - **Obligate air-breathers** (`breathes_air`) read the existing breath
+      timer as the bar, with no second timer and nothing new saved. It is
+      full just after a breath, falls evenly to 50% when the next breath
+      falls due (20 s, 80–125% by individual) and then evenly to empty
+      over the 45 s grace and `air_tolerance_seconds`, where the fish
+      would suffocate. A breath is wanted once it is due. Surfacing is
+      then a Surface action: its score is the Air deficit (at least 50)
+      times the species' weight and the individual's (85–115%), without a
+      distance discount, against the same scores for food, cover and
+      driving off a rival. A fed fish with a breath due goes up, a starving
+      one beside food finishes its meal, and a betta drives off a rival
+      first. Surfacing still needs a gap in the surface (a covered tank has
+      none) and searches in the usual windows. A fish at the surface when a
+      breath falls due takes it at once, and after a breath it skims the
+      surface for floating food for a few seconds unless a chase is on.
+      Once a breath is 30 s overdue, short of the 45 s that starts
+      suffocation, the emergency surfacing takes over and goes up whatever
+      else the fish wants, so a mixed tank with a gap never drowns its
+      air-breathers. A species that weights no Air surfaces the moment a
+      breath is due, as before. A newly placed fish's first breath falls
+      due a whole time between breaths away, as after a breath, so its bar
+      starts full like its other needs.
+    - **Facultative gulpers** (`gulps_air`, the axolotl) breathe through
+      their gills and swim up for air now and then. The flag is separate
+      from `breathes_air`, which keeps meaning "must reach air or die", and
+      needs an `air` weight. The Air observation is saved and rises a point
+      every 3 s (80–125% by individual, so five to six minutes from a gulp
+      to a wholly stale observation) and a gulp at the surface clears it.
+      The bar reads 100% minus it. A gulper ignores the first 40 points
+      (70–130% by individual) and then wants a gulp, scored as the stale
+      part times its weight (100, so at most about 60), below hunger and
+      full exposure, so a hungry or exposed axolotl finishes first. A trip
+      is only chosen once it scores more than wandering does with its
+      jitter, so a gulper just past its tolerance doesn't flip between
+      rising and wandering, and a trip it has set out on carries on to the
+      gulp past the end of its 60 s search window, for up to 40 s more (the
+      window is when it sets out, not when it turns back). Its windows
+      come every 150 s, so a surface it can't reach (walled off, or
+      lidded where it is) costs one bounded trip of at most 100 s and then
+      a break in which it wanders and feeds. It swims up at top speed and doesn't
+      sink back while rising, gulps where the water meets the air, then
+      sinks back to the bed and walks as before. An empty bar only makes the trip more urgent: it never
+      costs health, and the axolotl never drowns. With the surface covered
+      it stays on the bed with an empty bar.
   - shoaling for shoalers: each wanders on its own and often picks a
     target near a mate of its own stage (young with young, adults with
     adults). A straggler aims near its closest such mate. Surface

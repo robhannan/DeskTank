@@ -40,8 +40,13 @@ diet = ["flake_food", "bloodworm", "brine_shrimp", "sinking_pellet"]
 
 [needs]
 # Puts defence of its surface patch ahead of a meal when both are pressing.
+# A breath that has just fallen due (an Air deficit of 50) is worth about
+# 70: it comes after a drive-off and after a meal within about 40 cells,
+# but before a farther one. Once it is 30 s overdue it goes up whatever
+# else it wants.
 hunger = 125
 territory = 170
+air = 140
 
 # The male guards a bubble nest; eggs hatch in 1–2 days.
 # Broods are scaled down for a desktop tank; days are on the life clock.

@@ -577,6 +577,7 @@ impl World {
         rng: &mut Pcg32,
     ) -> (i32, i32, i32) {
         self.observe_shelter(k, c);
+        self.observe_air(k, c);
         let intruder = self.observe_territory(k, c);
         if let Some(target) = super::pursuit::flee_target(k, c) {
             c.needs.interrupt();
@@ -604,8 +605,16 @@ impl World {
             }
         }
 
+        // A due breath goes up at once, or, for a species with the Air
+        // need, once it is overdue enough that nothing else outweighs it.
+        // Until then surfacing is a choice among its needs.
         if k.breathes_air
-            && let Some(target) = self.air_target(k, c, intruder.is_some() && c.pursuit == 0)
+            && let Some(target) = self.air_target(
+                k,
+                c,
+                intruder.is_some() && c.pursuit == 0,
+                self.must_surface(k, c),
+            )
         {
             if c.needs.action == super::needs::Action::Patrol {
                 c.needs.interrupt();
@@ -710,6 +719,7 @@ impl World {
                 None => self.school_target(k, c),
             },
             super::needs::Action::Cover => Some(self.cover_target(k, c)),
+            super::needs::Action::Surface => self.gap_target(k, c),
             super::needs::Action::Patrol => {
                 if let Some(target) = self.chase_target(k, c) {
                     self.steer_to_quarry_band(k, c);

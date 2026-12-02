@@ -250,6 +250,11 @@ pub struct Species {
     /// suffocation at the end. Short for obligate air-breathers (frogs),
     /// long for labyrinth fish, whose gills still take some oxygen.
     pub air_tolerance_seconds: u32,
+    /// Whether it is a facultative air-breather: it breathes through its
+    /// gills but swims up for a gulp now and then (an axolotl). Unlike
+    /// `breathes_air`, a gulper never suffocates, and an empty Air bar only
+    /// makes the trip more urgent. It needs an `air` need weight.
+    pub gulps_air: bool,
     /// Temperament.
     pub temperament: Temperament,
     /// Optional weights for needs-based steering.
@@ -639,6 +644,10 @@ pub struct NeedWeights {
     /// Influence of intrusions into a claimed territory. Zero leaves the need out.
     #[serde(default)]
     pub territory: u8,
+    /// Influence of the time since a breath (an air-breather) or a gulp (a
+    /// facultative gulper, `gulps_air`). Zero leaves the need out.
+    #[serde(default)]
+    pub air: u8,
 }
 
 impl NeedWeights {
@@ -650,6 +659,7 @@ impl NeedWeights {
             crate::Need::Social => self.social > 0,
             crate::Need::Shelter => self.shelter > 0,
             crate::Need::Territory => self.territory > 0,
+            crate::Need::Air => self.air > 0,
             crate::Need::Light | crate::Need::Co2 | crate::Need::Nutrients => false,
         }
     }
@@ -672,6 +682,8 @@ struct SpeciesDef {
     breathes_air: bool,
     #[serde(default)]
     air_tolerance_seconds: Option<u32>,
+    #[serde(default)]
+    gulps_air: bool,
     temperament: Temperament,
     needs: Option<NeedWeights>,
     #[serde(default)]
@@ -1057,9 +1069,19 @@ fn validate(
             ));
         }
     }
+    if d.gulps_air
+        && (d.breathes_air || d.zone == Zone::Surfaces || d.needs.is_none_or(|w| w.air == 0))
+    {
+        return Err(invalid(
+            "gulps_air is for a swimmer or walker that doesn't need air to breathe and weights air",
+        ));
+    }
     if let Some(w) = d.needs {
-        if w.hunger == 0 && w.social == 0 && w.shelter == 0 && w.territory == 0 {
+        if w.hunger == 0 && w.social == 0 && w.shelter == 0 && w.territory == 0 && w.air == 0 {
             return Err(invalid("needs must weight at least one need"));
+        }
+        if w.air > 0 && !(d.breathes_air || d.gulps_air) {
+            return Err(invalid("air needs breathes_air or gulps_air"));
         }
         if w.hunger == 0
             && (!d.diet.is_empty()
@@ -1215,6 +1237,7 @@ fn validate(
         min_depth: d.min_depth,
         breathes_air: d.breathes_air,
         air_tolerance_seconds: d.air_tolerance_seconds.unwrap_or(0),
+        gulps_air: d.gulps_air,
         temperament: d.temperament,
         needs: d.needs,
         shy: d.shy,

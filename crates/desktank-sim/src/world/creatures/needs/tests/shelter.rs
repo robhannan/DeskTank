@@ -55,6 +55,18 @@ fn tank(name: &str, column: usize) -> (World, CreatureId) {
     (world, id)
 }
 
+/// Shelter's bar, wherever the species lists it.
+fn shelter_reading(world: &World, id: CreatureId) -> u8 {
+    world
+        .creature_card(id)
+        .unwrap()
+        .needs
+        .iter()
+        .find(|r| r.need == Need::Shelter)
+        .unwrap()
+        .satisfaction
+}
+
 fn fill(world: &mut World, material: &str, x: std::ops::Range<usize>, y: std::ops::Range<usize>) {
     let material = world.materials().id(material).unwrap();
     world
@@ -119,7 +131,9 @@ fn all_new_hunger_species_find_food_and_their_readings_rise_when_they_feed() {
         let creature = creature.clone();
         let kind = world.grown_kind(&creature).unwrap();
         assert_eq!(choose(&world, &creature, None, 1), Action::Idle, "{name}");
-        let expected = if FED_AND_SHY.contains(&name) {
+        let expected = if name == "axolotl" || name == "honey_gourami" {
+            &["Hunger", "Shelter", "Air"][..]
+        } else if FED_AND_SHY.contains(&name) {
             &["Hunger", "Shelter"][..]
         } else {
             &["Hunger"][..]
@@ -185,6 +199,8 @@ fn shelter_species_reach_cover_and_settle_when_cover_is_available() {
             labels(&world, id),
             if LIVE.contains(&name) {
                 &["Shelter"][..]
+            } else if name == "axolotl" || name == "honey_gourami" {
+                &["Hunger", "Shelter", "Air"][..]
             } else {
                 &["Hunger", "Shelter"][..]
             },
@@ -196,7 +212,7 @@ fn shelter_species_reach_cover_and_settle_when_cover_is_available() {
         assert_eq!(choose(&world, creature, None, 1), Action::Cover, "{name}");
         let kind = world.grown_kind(creature).unwrap();
         let band = creature.band();
-        let before = *readings(&world, id).last().unwrap();
+        let before = shelter_reading(&world, id);
         let settled = (0..480).any(|_| {
             world.tick();
             let creature = world.creature(id).unwrap();
@@ -207,7 +223,7 @@ fn shelter_species_reach_cover_and_settle_when_cover_is_available() {
             if kind.zone == Zone::Bottom {
                 assert!(world.in_zone(creature), "{name} stays in its bottom zone");
             }
-            in_cover(&world, id) && *readings(&world, id).last().unwrap() >= before + 10
+            in_cover(&world, id) && shelter_reading(&world, id) >= before + 10
         });
         assert!(settled, "{name} reaches cover and restores Shelter");
     }
@@ -320,7 +336,7 @@ fn surface_shelter_species_follow_the_contour_to_cover() {
             let creature = world.creature(id).unwrap();
             assert!(world.in_zone(creature), "{name} holds onto the contour");
             went_up |= world.creature_body(creature).y1 <= 65;
-            in_cover(&world, id) && *readings(&world, id).last().unwrap() >= 15
+            in_cover(&world, id) && shelter_reading(&world, id) >= 15
         });
         assert!(
             went_up && settled,
