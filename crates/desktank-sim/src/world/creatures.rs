@@ -1206,9 +1206,11 @@ impl World {
         if (fx, fy) == (c.x, c.y) || !self.fits(&k, c.turn, fx, fy, c.band()) {
             return false;
         }
-        let tick = self.tick;
+        let (tick, limits) = (self.tick, self.coarse_limits());
         if let Some(c) = self.creature_mut(id) {
             c.face_along(fx - c.x, fy - c.y);
+            // Carried, not swum: its roaming extent goes with it.
+            c.needs.carry_extent((c.x, c.y), (fx, fy), limits);
             (c.x, c.y, c.vx, c.vy) = (fx, fy, 0, 0);
             c.held_until = c.held_until.max(tick + HOLD_TICKS);
         }

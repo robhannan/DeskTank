@@ -864,3 +864,88 @@ fn a_space_weight_needs_a_range_and_a_range_a_weight() {
     }
     assert!(load(&goldfish.replace(range, "space_cm = 400")).is_ok());
 }
+
+/// How a fed `name` alone in a tank spends `seconds`: the share of them
+/// roaming, in per cent, and its mean Space reading.
+fn roaming_and_bar(name: &str, tank: (usize, usize), seed: u64, seconds: u64) -> (usize, u64) {
+    let (mut world, id) = open_tank(name, tank, seed, 40, 40);
+    let run = fed_run(&mut world, id, seconds);
+    let roaming = run.iter().filter(|r| r.1 == Action::Roam).count();
+    (roaming * 100 / run.len(), mean(run.iter().map(|r| r.0)))
+}
+
+#[test]
+fn a_fish_that_cannot_keep_up_its_range_roams_only_now_and_then() {
+    // A goldfish wants 70 or 100 cm of range, and a 640 x 360 window gives
+    // it a tank of 160 x 90 cells (80 x 45 cm). The fancy one swims too
+    // slowly to hold what it wants even in 240 x 120, and the common one has
+    // not the room for it in 160 x 90. Neither can fill its bar, and neither
+    // is on the move for ever for trying: it settles for less.
+    for name in ["fancy_goldfish", "common_goldfish"] {
+        for tank in [(160, 90), (240, 120)] {
+            for seed in 1..=4 {
+                let (roaming, bar) = roaming_and_bar(name, tank, seed, 900);
+                assert!(
+                    roaming <= 30,
+                    "{name} in {tank:?}, seed {seed}: roaming {roaming}%"
+                );
+                // Still honest: the tank is too small for it.
+                if tank == (160, 90) {
+                    assert!(bar <= 65, "{name}, seed {seed}: bar {bar}");
+                }
+            }
+        }
+    }
+    // A free swimmer in a roomy tank barely roams at all.
+    for name in ["fancy_goldfish", "common_goldfish"] {
+        for seed in 1..=3 {
+            let (roaming, bar) = roaming_and_bar(name, (640, 360), seed, 900);
+            assert!(roaming <= 10, "{name}, seed {seed}: roaming {roaming}%");
+            assert!(bar >= 80, "{name}, seed {seed}: bar {bar}");
+        }
+    }
+}
+
+#[test]
+fn a_slow_swimmer_keeps_its_extent_longer_than_a_quick_one() {
+    // The extent draws in a coarse cell for every 40 cells a fish swims at
+    // cruise (5 cells/s: 8 s) and no faster than that.
+    let step = |speed: f32| space_decay(super::super::super::speed_per_tick(speed));
+    assert_eq!(step(5.0), 8 * TPS);
+    assert_eq!(step(9.0), 8 * TPS);
+    assert_eq!(step(4.0), 10 * TPS);
+    // A whole number of looks, so that a step falls on one.
+    assert_eq!(step(2.8) % SPACE_SAMPLE, 0);
+    assert!(
+        step(2.8) > 14 * TPS && step(2.8) < 16 * TPS,
+        "{}",
+        step(2.8)
+    );
+}
+
+#[test]
+fn being_carried_does_not_fill_the_bar() {
+    let (mut world, id) = open_tank("common_goldfish", (640, 360), 7, 60, 150);
+    set_extent(&mut world, id, 40, 0);
+    let before = space_reading(&world, id);
+    assert!((15..=25).contains(&before), "{before}");
+    // Netted, carried 200 cells and set down.
+    assert!(world.move_creature(id, 260, 150));
+    for tick in 0..20 {
+        world.creature_mut(id).unwrap().satiety = FULL;
+        world.hold_creature(id);
+        world.tick();
+        assert!(space_reading(&world, id) <= before, "held, tick {tick}");
+    }
+    world.release_creature(id);
+    for _ in 0..2 * TPS {
+        world.creature_mut(id).unwrap().satiety = FULL;
+        world.tick();
+    }
+    let after = space_reading(&world, id);
+    assert!(after < 50, "{after} after being carried from {before}");
+    // The box went with it: it holds the fish still.
+    let c = world.creature(id).unwrap();
+    let [x0, x1, ..] = c.needs.space;
+    assert!(x0 <= coarse(c.x) && coarse(c.x) <= x1, "{x0}..{x1}");
+}

@@ -252,12 +252,19 @@
       has visited lately, in coarse cells (four cells, 2 cm, counted from
       1 so that a box of zeros means none has begun), saved as min x, max x,
       min y and max y. A look every half second (the usual sense cadence, at
-      a tick of its own) widens the box to take in where it is, and every
-      8 s each of its four edges draws in a coarse cell towards the
-      creature, never past it. A fish that stays put loses its extent in a
-      few minutes (a 100 cm box in about three), and one that swims about
-      a small area never adds to it however fast it goes: the box counts
-      the area covered, not the distance travelled.
+      a tick of its own) widens the box to take in where it is, and each of
+      its four edges draws in a coarse cell towards the creature, never
+      past it, for every 40 cells the fish would swim at its own cruising
+      pace: every 8 s at 5 cells/s (the quickest, and never faster), every
+      15 s for a fancy goldfish (2.8), rounded up to a look. A slow
+      swimmer can only add to its extent so fast, so it keeps it longer;
+      the box a fish can hold is the one its pace allows. A fish that
+      stays put loses its extent in a few minutes (a 100 cm box in about
+      three at 5 cells/s), and one that swims about a small area never adds
+      to it however fast it goes: the box counts the area covered, not the
+      distance travelled. Being carried in the net is not roaming: the box
+      moves with the fish (as far as the tank lets it), so a fish netted
+      across the tank reads what it did before, not a full bar.
     - **The bar.** The box's diagonal over the species' `space_cm` (the
       range it wants, in cm of diagonal, at two cells to the cm), capped at
       100%. The tank's size is not taken off: a fish in a tank it cannot
@@ -289,6 +296,17 @@
       room (a vertical side counts half), in the far half of that room, and
       across the rest of the region as a wander target is. It goes at
       cruise.
+    - **Settling for less.** Decay takes room back as fast as a roam wins
+      it, so a fish that wants more than it can keep up would otherwise
+      hover at the edge of roaming, paced wall to wall in roam after roam
+      (a fancy goldfish in 160 x 90 cells did so 95% of the time). A roam
+      that reaches its target, or has no room left to grow the extent, and
+      leaves the deficit still worth more than wandering (a score of 4)
+      got all it could from the trip: it is given up like one that fails,
+      and the fish wanders and feeds until its next try, which comes at a
+      phase of its own every 90 s, so it roams at most once in that time.
+      A roam that does leave it content is simply over. Its bar in a tank
+      too small for it stays low, which is honest.
     - **Bounded.** A roam's patience is one and a half times the time its
       target takes at cruise, and six seconds more, kept in the retarget
       countdown. A tick it moves towards its target slower than a quarter
@@ -296,10 +314,10 @@
       it) takes five more ticks off, and one that can't move at all is
       given up at once, so a swimmer wedged among plants frees itself by
       trying other aims, as a wanderer does, not by pressing on at one. A
-      roam that reaches its target, or is dropped (the fish is picked up,
-      woken or freed), ends and may begin again; one given up or out of
-      patience short of its target is left alone: the fish wanders and
-      feeds until its next try, which comes at a phase of its own every
+      roam that reaches its target content, or is dropped (the fish is
+      picked up, woken or freed), ends and may begin again; one given up
+      (see *Settling for less*) or out of patience short of its target is
+      left alone: the fish wanders and feeds until its next try, which comes at a phase of its own every
       90 s (as a crab's walk home does). A fish in a pocket it cannot leave
       tries for a few seconds in every minute and a half, not for ever.
     - **Against its other needs.** A roam is worth at most the species'
@@ -327,7 +345,9 @@
       its claim and Space is how well it patrols it, not a reason to
       leave. Free swimmers in an open tank fill the bar by wandering and
       roam a few per cent of the time (up to about a fifth in a tank near
-      the size of their range). The corydoras, kuhli loach, otocinclus,
+      the size of their range, and at most about 30% where the tank is too
+      small for the species: goldfish in 160 x 90 or 240 x 120 cells, over
+      900 s on ten seeds). The corydoras, kuhli loach, otocinclus,
       shrimp, snails, frogs, axolotl, crabs, blinker and live food have no
       Space: a bottom walker's reach is set by bed steps, rocks, its
       cover search and its hops, which a long trip fights, and the rest

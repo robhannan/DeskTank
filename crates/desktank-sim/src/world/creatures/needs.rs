@@ -228,10 +228,15 @@ const SPACE_CELL: i64 = 4;
 /// Ticks between looks at where a creature is, for its roaming extent, at
 /// a tick of its own (the pursuit sense cadence).
 const SPACE_SAMPLE: u64 = super::pursuit::SENSE_EVERY;
-/// Ticks between steps of the extent's decay, at a look: every edge of the
-/// box moves a coarse cell towards the creature, so an extent left alone
-/// has shrunk to nothing in a few minutes.
+/// The quickest the extent decays, in ticks between steps, at a look: every
+/// edge of the box moves a coarse cell towards the creature, so an extent
+/// left alone has shrunk to nothing in a few minutes. This is the step of a
+/// species cruising at 5 cells/s or more; a slower one takes longer (see
+/// [`space_decay`]).
 const SPACE_DECAY: u64 = 8 * TICKS_PER_SECOND as u64;
+/// The distance in cells a creature swims at cruise between steps of its
+/// extent's decay: [`SPACE_DECAY`] at 5 cells/s.
+const SPACE_DECAY_REACH: i64 = 40;
 /// The least room, in cells, a roam must be able to add to the box on one
 /// side for the creature to set out: a trip for less isn't worth the name.
 const ROAM_MIN_ROOM: i64 = 3 * SPACE_CELL;
@@ -240,6 +245,8 @@ const ROAM_MIN_ROOM: i64 = 3 * SPACE_CELL;
 /// the alternatives, so a deficit just past what a creature puts up with
 /// does not flip a decision every second.
 const ROAM_STICK: u64 = CHOICE_JITTER as u64;
+/// The score a new roam must reach to be a choice at all.
+const ROAM_START: u64 = WANDER_SCORE + CHOICE_JITTER as u64;
 /// A roam trip may take this many percent of the time the creature needs to
 /// swim to its target at its cruising pace, and [`ROAM_SLACK`] more. Each
 /// tick it makes no headway (see [`tire_roam`]) takes [`ROAM_STALL_COST`]
@@ -598,6 +605,38 @@ impl State {
         !self.has_extent() || (self.space[1] <= columns && self.space[3] <= rows)
     }
 
+    /// Takes the extent along with a creature carried (not swimming) from
+    /// cell `(x, y)` to `(to_x, to_y)`, by the same coarse cells and as far
+    /// as the tank lets it, `(columns, rows)` being its last coarse column
+    /// and row: being carried is not roaming, so it adds no room to the box
+    /// the creature has made of its own accord.
+    pub(super) fn carry_extent(
+        &mut self,
+        (x, y): (i32, i32),
+        (to_x, to_y): (i32, i32),
+        (columns, rows): (u16, u16),
+    ) {
+        if !self.has_extent() {
+            return;
+        }
+        let shift = |lo: u16, hi: u16, by: i32, last: u16| {
+            let by = by
+                .max(1 - i32::from(lo))
+                .min(i32::from(last) - i32::from(hi));
+            let moved = |edge: u16| u16::try_from(i32::from(edge) + by).unwrap_or(edge);
+            (moved(lo), moved(hi))
+        };
+        let [x0, x1, y0, y1] = self.space;
+        let (x0, x1) = shift(
+            x0,
+            x1,
+            i32::from(coarse(to_x)) - i32::from(coarse(x)),
+            columns,
+        );
+        let (y0, y1) = shift(y0, y1, i32::from(coarse(to_y)) - i32::from(coarse(y)), rows);
+        self.space = [x0, x1, y0, y1];
+    }
+
     /// The diagonal of the roaming extent in cells.
     fn extent(self) -> i64 {
         let [x0, x1, y0, y1] = self.space.map(i64::from);
@@ -738,6 +777,17 @@ fn space_satisfaction(k: &Kind, c: &Creature) -> u8 {
     u8::try_from(reached.min(i64::from(PERCENT))).unwrap_or(PERCENT)
 }
 
+/// Ticks between steps of the extent's decay for a species that cruises at
+/// `cruise` (1/256 cells a tick): the time it takes to swim
+/// [`SPACE_DECAY_REACH`] cells, not under [`SPACE_DECAY`], and a whole number
+/// of looks so that a step falls on one. A slow swimmer holds an extent
+/// longer, since it can only add to it so fast, so what it can keep up is
+/// what its pace allows and not more than it can ever swim.
+fn space_decay(cruise: i32) -> u64 {
+    let swim = (SPACE_DECAY_REACH * i64::from(ONE) / i64::from(cruise.max(1))).cast_unsigned();
+    swim.max(SPACE_DECAY).next_multiple_of(SPACE_SAMPLE)
+}
+
 /// Takes patience off a roam that isn't getting anywhere: pressed against
 /// something and sliding along it, or held up some other way, it moves
 /// towards its target slower than a quarter of its cruising pace. (One that
@@ -763,18 +813,6 @@ fn forage_score(c: &Creature, weights: NeedWeights, hunger: u64, distance: i64) 
         score.max(WANDER_SCORE + u64::from(CHOICE_JITTER))
     } else {
         score
-    }
-}
-
-/// Ends a roam that is over: reached, dropped, or out of patience short of
-/// its target, which is given up.
-fn end_roam(c: &mut Creature) {
-    if c.needs.action == Action::Roam && !roam_underway(c) {
-        if c.retarget == 0 && dist(c.tx - c.x, c.ty - c.y) > REACHED {
-            c.needs.give_up_roam();
-        } else {
-            c.needs.interrupt();
-        }
     }
 }
 
@@ -904,7 +942,7 @@ impl World {
     }
 
     /// The last coarse column and row of the tank.
-    fn coarse_limits(&self) -> (u16, u16) {
+    pub(super) fn coarse_limits(&self) -> (u16, u16) {
         let last = |side: usize| coarse(i32::try_from(side.saturating_sub(1) << 8).unwrap_or(0));
         (last(self.width), last(self.height))
     }
@@ -933,7 +971,12 @@ impl World {
             c.needs.space = [hi.saturating_sub(width).max(1), hi, y, y];
             return;
         }
-        let draw_in = (self.tick + u64::from(c.id.0)).is_multiple_of(SPACE_DECAY);
+        // Its own pace, not its mood's: the step must not drift.
+        let pace = self.kind(c.species).map_or(k.cruise, |base| {
+            let own = self.quirks(c).percent(salt::SPEED, 85, 115);
+            base.cruise * i32::try_from(own).unwrap_or(100) / 100
+        });
+        let draw_in = (self.tick + u64::from(c.id.0)).is_multiple_of(space_decay(pace));
         let edges = |lo: u16, hi: u16, at: u16| {
             if draw_in {
                 ((lo + 1).min(at), hi.saturating_sub(1).max(at))
@@ -944,6 +987,36 @@ impl World {
         let [x0, x1, y0, y1] = c.needs.space;
         let ((x0, x1), (y0, y1)) = (edges(x0, x1, x), edges(y0, y1, y));
         c.needs.space = [x0, x1, y0, y1];
+    }
+
+    /// Ends a roam that is over: reached, boxed in (nowhere left to grow
+    /// the extent), dropped, or out of patience short of its target, which
+    /// is given up. A roam that reached its target, or ran out of room, and
+    /// left the fish less than content (its deficit still worth more than
+    /// wandering) got all it could from the trip: more of them one after
+    /// another would only hold the bar at the edge of roaming, with the fish
+    /// never off the move. So that is given up too, and the fish settles
+    /// for less and roams now and then, at its next try (see
+    /// [`ROAM_RETRY`]); a roam that did satisfy it is simply over.
+    fn end_roam(&self, k: &Kind, c: &mut Creature) {
+        if c.needs.action != Action::Roam {
+            return;
+        }
+        let reached = dist(c.tx - c.x, c.ty - c.y) <= REACHED;
+        let spent = c.retarget == 0 && !reached;
+        let finished = reached || !self.has_roam_room(k, c);
+        if spent || (finished && self.roam_score(k, c) >= WANDER_SCORE) {
+            c.needs.give_up_roam();
+        } else if finished || !roam_underway(c) {
+            c.needs.interrupt();
+        }
+    }
+
+    /// Whether some side of `c`'s extent has room enough to roam out to.
+    fn has_roam_room(&self, k: &Kind, c: &Creature) -> bool {
+        self.roam_room(k, c)
+            .iter()
+            .any(|&room| room >= ROAM_MIN_ROOM)
     }
 
     /// A creature that gave up a roam leaves it alone until its next try.
@@ -977,19 +1050,10 @@ impl World {
         ]
     }
 
-    /// What a roam is worth to `c`: the deficit in its Space, by its
-    /// species' weight and its own (85–115%), if there is room to grow its
-    /// extent and it isn't leaving one it gave up. Like a trip to the
-    /// surface it is made whatever its length, so there is no distance
-    /// discount. A new roam is a choice only once it is worth more than
-    /// wandering by more than the jitter, and one underway keeps a lead
-    /// over the alternatives, so a deficit near the threshold doesn't flip
-    /// the decision every second.
-    fn roam_option(&self, k: &Kind, c: &Creature) -> Option<u64> {
-        let weights = k.needs.filter(|w| w.space > 0)?;
-        if c.needs.gave_up_roam || !c.needs.has_extent() {
-            return None;
-        }
+    /// What the deficit in `c`'s Space is worth, by its species' weight and
+    /// its own (85–115%).
+    fn roam_score(&self, k: &Kind, c: &Creature) -> u64 {
+        let Some(weights) = k.needs else { return 0 };
         let weight = self
             .quirks(c)
             .scale(salt::SPACE_WEIGHT, 85, 115, u64::from(weights.space));
@@ -999,13 +1063,27 @@ impl World {
         if k.shoaling && weights.social > 0 {
             score = score.saturating_sub(SHOAL_COMPANY);
         }
-        let underway = roam_underway(c);
-        if !underway && score < WANDER_SCORE + u64::from(CHOICE_JITTER) {
+        score
+    }
+
+    /// What a roam is worth to `c`: the deficit in its Space, by its
+    /// species' weight and its own (85–115%), if there is room to grow its
+    /// extent and it isn't leaving one it gave up. Like a trip to the
+    /// surface it is made whatever its length, so there is no distance
+    /// discount. A new roam is a choice only once it is worth more than
+    /// wandering by more than the jitter, and one underway keeps a lead
+    /// over the alternatives, so a deficit near the threshold doesn't flip
+    /// the decision every second.
+    fn roam_option(&self, k: &Kind, c: &Creature) -> Option<u64> {
+        if k.needs.is_none_or(|w| w.space == 0) || c.needs.gave_up_roam || !c.needs.has_extent() {
             return None;
         }
-        self.roam_room(k, c)
-            .iter()
-            .any(|&room| room >= ROAM_MIN_ROOM)
+        let score = self.roam_score(k, c);
+        let underway = roam_underway(c);
+        if !underway && score < ROAM_START {
+            return None;
+        }
+        self.has_roam_room(k, c)
             .then_some(if underway { score + ROAM_STICK } else { score })
     }
 
@@ -1187,7 +1265,7 @@ impl World {
         }
         self.retry_home(k, c);
         self.retry_roam(c);
-        end_roam(c);
+        self.end_roam(k, c);
         let food = food.filter(|_| weights.hunger > 0);
         let drive = intruder.filter(|_| c.quarry.is_some() || c.pursuit == 0);
         let patrol = weights.territory > 0 && Self::browses_claim(c);
