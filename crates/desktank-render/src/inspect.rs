@@ -1442,8 +1442,6 @@ mod tests {
         assert_eq!(labels, ["Hunger", "Social", "Shelter", "Breeding"]);
         assert!(!build_live(&loach, true).0.clipped);
 
-        // A species without supported needs and an inspected cell have no
-        // Needs section.
         let betta = w.species().id("betta").unwrap();
         let territorial = w.add_creature(betta, 60, 40).unwrap();
         let territorial = live(&w, Inspected::Creature(territorial)).unwrap();
@@ -1457,17 +1455,23 @@ mod tests {
         let labels: Vec<_> = owner.needs.iter().map(|b| b.label).collect();
         assert_eq!(labels, ["Hunger", "Home"]);
         assert_eq!(bars_of(&owner)[1], needs::LEVELS);
+        // The cheat-only blinker weighs Hunger against Space, like a goldfish.
         let blinker = w.species().id("blinker").unwrap();
         let fish = w.add_creature(blinker, 80, 40).unwrap();
-        assert_eq!(live(&w, Inspected::Creature(fish)).unwrap().needs, []);
+        let glowing = live(&w, Inspected::Creature(fish)).unwrap();
+        let labels: Vec<_> = glowing.needs.iter().map(|b| b.label).collect();
+        assert_eq!(labels, ["Hunger", "Space"]);
+        // Every species has needs; an inspected cell has none.
         assert_eq!(
             live(&w, Inspected::Cell { x: 10, y: 60 }).unwrap().needs,
             []
         );
         // The Needs heading is the section's only mark when it is empty:
         // no bars, no heading.
-        let (plain_page, _) = build_live(&live(&w, Inspected::Creature(fish)).unwrap(), true);
-        assert!(plain_page.size.1 < with.size.1);
+        let mut bare = glowing.clone();
+        bare.needs.clear();
+        let (plain_page, _) = build_live(&bare, true);
+        assert!(plain_page.size.1 < build_live(&glowing, true).0.size.1);
     }
 
     #[test]

@@ -2028,9 +2028,10 @@ mod tests {
     #[test]
     fn naming_edits_the_name_row_and_rebuilds_the_card_only_when_the_text_changes() {
         let mut tank = settled_planted_tank();
-        // A species with no needs, whose card stays still between ticks.
-        let blinker = tank.world().species().id("blinker").unwrap();
-        let id = tank.world_mut().add_creature(blinker, 16, 20).unwrap();
+        // A species with one slow need, whose card hardly moves between
+        // ticks (every species has needs now, so none is still).
+        let nerite = tank.world().species().id("nerite").unwrap();
+        let id = tank.world_mut().add_creature(nerite, 16, 20).unwrap();
         let target = (1280, 720);
         tank.set_inspected(Some(Inspected::Creature(id)));
         // Naming is off until the host allows it: no prompt, nothing to
@@ -2069,12 +2070,13 @@ mod tests {
         assert!(!tank.inspect.dirty, "the same text rebuilds nothing");
         tank.set_inspect_name_edit(Some("Bub"));
         assert!(tank.inspect.dirty);
-        let typed = tank.inspect.image.clone();
-        tank.inspect.dirty = false;
-        // Ticks with the text unchanged rebuild nothing either.
+        // The creature's own bars may move over a few ticks and rebuild the
+        // card then; setting the same text again rebuilds nothing more.
         for _ in 0..5 {
             tank.step();
         }
+        let typed = tank.inspect.image.clone();
+        tank.inspect.dirty = false;
         tank.set_inspect_name_edit(Some("Bub"));
         assert!(!tank.inspect.dirty);
         assert_eq!(tank.inspect.image, typed);
@@ -2119,7 +2121,7 @@ mod tests {
         assert!(tank.world_mut().remove_creature(id));
         tank.step();
         assert_eq!(tank.inspected(), None);
-        let other = tank.world_mut().add_creature(blinker, 40, 20).unwrap();
+        let other = tank.world_mut().add_creature(nerite, 40, 20).unwrap();
         tank.set_inspected(Some(Inspected::Creature(other)));
         assert!(tank.inspect_name_rect(target).is_some());
     }

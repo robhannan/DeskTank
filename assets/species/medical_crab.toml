@@ -36,6 +36,18 @@ waste_every = 4.0
 # stocking, and it never breeds.
 cheat_only = true
 
+# A scavenger that is bold more than shy: it eats anything that isn't alive,
+# so Hunger (165) is the main pull, and a meal in sight always wins. Shelter
+# is a light one (60, under the amano shrimp's 90): a 6-cell crab can tuck
+# in under a stem plant, and does when it has been out in the open a long
+# while, but it spends most of its time out dancing. No Home: it keeps none
+# (that is what the home owning crab is for). No Space: a walker on its row
+# is no roamer, and the home owning crab has none either. No Social or
+# Breeding: it is a loner, and it never breeds.
+[needs]
+hunger = 165
+shelter = 60
+
 [sprite]
 # Facing right, though the dance is roughly symmetric; two texels per cell
 # side. A squat 12x14-texel (6x7-cell) crab in a pale coat: four frames of

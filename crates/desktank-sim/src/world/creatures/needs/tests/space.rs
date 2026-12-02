@@ -1202,3 +1202,31 @@ fn roam_underway_after(c: &Creature) -> bool {
     c.needs.action = Action::Roam;
     roam_underway(&c)
 }
+
+#[test]
+fn a_blinker_roams_for_room_like_a_goldfish_but_a_meal_comes_first() {
+    // The cheat-only blinker has Hunger and Space, and nothing else: it is a
+    // lone mutant, so no Social, Shelter or Breeding.
+    let (world, id) = open_tank("blinker", (640, 360), 9, 320, 150);
+    assert_eq!(labels(&world, id), ["Hunger", "Space"]);
+    // A 15 cm mutant wants more room than a 13 cm goldfish.
+    let (gold, goldfish) = open_tank("common_goldfish", (640, 360), 9, 320, 150);
+    assert!(wanted(&world, id) > wanted(&gold, goldfish));
+    // Short of room it roams; with all it wants it does not.
+    let range = wanted(&world, id);
+    for who in 1..=24 {
+        assert_eq!(choose(&world, id, (0, FULL), None, who), Action::Roam);
+        assert_ne!(choose(&world, id, (range, FULL), None, who), Action::Roam);
+        // Hungry with a meal near, it eats, however spent its extent.
+        assert_eq!(choose(&world, id, (0, 0), Some(8), who), Action::Forage);
+    }
+    // Individuals differ in what a roam is worth.
+    let scores: std::collections::BTreeSet<_> = (1..=24)
+        .map(|who| roam_score(&world, id, (0, 0), who).unwrap())
+        .collect();
+    assert!(scores.len() >= 4, "{scores:?}");
+    // Its night glow is the species' own and untouched by its needs.
+    let species = world.species().id("blinker").unwrap();
+    let blinker = world.species().get(species).unwrap();
+    assert!(blinker.glow.is_some() && blinker.cheat_only);
+}
