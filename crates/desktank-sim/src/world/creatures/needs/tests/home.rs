@@ -704,3 +704,23 @@ fn giving_up_the_walk_home_is_saved_and_cleared_at_home() {
     world.choose_need_action(&k, &mut c, None, None, None, &mut rng);
     assert!(!c.needs.gave_up_home);
 }
+
+#[test]
+fn a_crab_that_stops_walking_home_draws_a_fresh_wander_target_at_once() {
+    let (mut world, crab) = homed_tank(3, 40);
+    let c = world.creature_mut(crab).unwrap();
+    // Walking home, with the walk's patience still running and the wander
+    // target left over from before it.
+    c.needs.action = Action::ReturnHome;
+    c.retarget = HOME_PATIENCE - 5 * TICKS_PER_SECOND;
+    c.tx = 190;
+    // Deciding to wander instead wipes the countdown, so the next step
+    // draws a target rather than steering to the old one for seconds.
+    commit_home(c, Action::Wander);
+    assert_eq!(c.retarget, 0);
+    // Staying on the walk keeps the countdown.
+    c.needs.action = Action::ReturnHome;
+    c.retarget = 77;
+    commit_home(c, Action::ReturnHome);
+    assert_eq!(c.retarget, 77);
+}

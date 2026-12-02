@@ -543,6 +543,11 @@ fn commit_forage(k: &Kind, c: &mut Creature, action: Action) {
 fn commit_home(c: &mut Creature, action: Action) {
     if action == Action::ReturnHome && c.needs.action != Action::ReturnHome {
         c.retarget = HOME_PATIENCE;
+    } else if action != Action::ReturnHome && c.needs.action == Action::ReturnHome {
+        // The walk home never redraws the wander target, so a crab that
+        // changes its mind would head for a stale spot until the patience
+        // ran out: wander draws a fresh target at once.
+        c.retarget = 0;
     }
 }
 
