@@ -202,6 +202,47 @@
       sinks back to the bed and walks as before. An empty bar only makes the trip more urgent: it never
       costs health, and the axolotl never drowns. With the surface covered
       it stays on the bed with an empty bar.
+  - The home owning crab (cheat-only) weighs Hunger against Home (#437).
+    It has no Shelter: dwarf hairgrass is far too low to hide a 7-cell
+    crab, and seeking cover would take it out of its home range.
+    - Home reads 100% minus an away pressure that builds while the crab is
+      outside its home span (12 cells either side of the home it claimed)
+      and settles inside it. A look every half second (the usual sense
+      cadence, at a tick of the creature's own) adds 4 points outside and
+      takes off 8 inside, so the bar empties in 12 s away and refills in
+      about 6 s at home. The pressure is saved; nothing else is.
+    - Before the crab has claimed a home (half a minute at most) it has
+      nothing to be away from, and the bar reads 100% (comfortable). It
+      stays on the card rather than appearing at the claim, so the card
+      doesn't change shape under the viewer, as Territory shows 100% before
+      a claim. A new crab never starts low.
+    - Walking home is a ReturnHome action, available only while the crab is
+      outside its span with at least 15 points of pressure (a couple of
+      seconds out for a meal costs nothing). Its score is the pressure
+      times the species' weight (100) and the individual's (85–115%),
+      with no distance discount, and it walks the bed back towards its
+      home column. Once it has set out it carries on until the pressure has
+      settled (a few looks inside the span), not only to the span's edge,
+      so food just past the edge isn't paced before. It competes with
+      Forage, scored as for any hungry fish (weight 150): a starving crab
+      beside food (about 144) goes on eating however long it has been out,
+      and one that has fed up to 75% (an appetite of about 10) heads
+      home. With Home empty, food 24 cells away is worth the same as home,
+      and individuals differ either side of it. Wandering, foraging
+      within 24 cells of home, fleeing and bottom walking are unchanged.
+    - A walk home that can't make progress is bounded. A crab that is
+      blocked (stepping against something in the way, such as an edge
+      that spans every depth band) for 12 s in all during one walk gives
+      it up: it wanders and feeds as usual and its Home bar stays low
+      meanwhile. It tries again at a phase of its own every 45 s (as a
+      gulper's rise does), or as soon as it is back inside its span. The
+      patience is for being blocked, not for the walk's length, so a crab
+      far from a reachable home still walks the whole way in one go. It
+      is kept in the walk's retarget countdown, which a walk home doesn't
+      otherwise use, and a give-up in the top bit of the saved Home byte
+      (see *Saves*): no new saved state. In a mixed Dutch bed the crab
+      that had pressed against an edge for most of half an hour now walks
+      home for about a fifth of it, in walks of 12 s or so.
   - shoaling for shoalers: each wanders on its own and often picks a
     target near a mate of its own stage (young with young, adults with
     adults). A straggler aims near its closest such mate. Surface

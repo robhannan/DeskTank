@@ -437,6 +437,7 @@ pub(crate) mod tests {
             Need::Shelter,
             Need::Territory,
             Need::Air,
+            Need::Home,
             Need::Light,
             Need::Co2,
             Need::Nutrients,

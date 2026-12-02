@@ -1446,6 +1446,14 @@ mod tests {
         let territorial = live(&w, Inspected::Creature(territorial)).unwrap();
         let labels: Vec<_> = territorial.needs.iter().map(|b| b.label).collect();
         assert_eq!(labels, ["Hunger", "Territory", "Air"]);
+        // A home owning crab weighs Hunger against Home, and its Home bar
+        // is full before it has claimed a home.
+        let owner = w.species().id("home_owning_crab").unwrap();
+        let owner = w.add_creature(owner, 120, 40).unwrap();
+        let owner = live(&w, Inspected::Creature(owner)).unwrap();
+        let labels: Vec<_> = owner.needs.iter().map(|b| b.label).collect();
+        assert_eq!(labels, ["Hunger", "Home"]);
+        assert_eq!(bars_of(&owner)[1], needs::LEVELS);
         let blinker = w.species().id("blinker").unwrap();
         let fish = w.add_creature(blinker, 80, 40).unwrap();
         assert_eq!(live(&w, Inspected::Creature(fish)).unwrap().needs, []);

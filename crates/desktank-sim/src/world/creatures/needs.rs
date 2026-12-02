@@ -8,9 +8,10 @@ use rand_pcg::Pcg32;
 
 use super::pursuit::Intruder;
 use super::{
-    BITE, Creature, FULL, Kind, ONE, Pane, REACHED, RestSpot, SaveError, World, Zone, dist, extent,
-    salt, z_of,
+    BITE, Creature, FULL, Kind, ONE, Pane, REACHED, RestSpot, SaveError, World, Zone, centre_of,
+    dist, extent, home_span, salt, z_of,
 };
+use crate::TICKS_PER_SECOND;
 use crate::hash::Fnv64;
 use crate::save::v24::NeedState;
 use crate::species::NeedWeights;
@@ -30,6 +31,9 @@ pub enum Need {
     /// How recently the creature breathed: full just after a breath or a
     /// gulp of air at the surface, emptying with the time since.
     Air,
+    /// How near home the creature has kept: full at home, emptying with the
+    /// time spent away from its home span.
+    Home,
     /// How well the light where a plant grows suits its species (a plant's
     /// care factor, [`World::plant_needs`]): full at the species' optimum,
     /// less above and below it.
@@ -52,6 +56,7 @@ impl Need {
             Self::Shelter => "Shelter",
             Self::Territory => "Territory",
             Self::Air => "Air",
+            Self::Home => "Home",
             Self::Light => "Light",
             Self::Co2 => "CO₂",
             Self::Nutrients => "Nutrients",
@@ -129,8 +134,11 @@ impl NeedLevel {
 pub(super) const PERCENT: u8 = 100;
 /// The top bit of a saved exposure: see [`State::blocked`].
 const BLOCKED_BIT: u8 = 0x80;
+/// The top bit of a saved Home pressure (which only reaches [`PERCENT`]):
+/// see [`State::gave_up_home`].
+const GAVE_UP_HOME_BIT: u8 = 0x80;
 /// Where [`State::seen`] rides in the saved action byte (whose value is at
-/// most 4: its low three bits) and the saved remaining ticks (at most
+/// most 7, `ReturnHome`: its low three bits) and the saved remaining ticks (at most
 /// [`MAX_COMMITMENT`]: its low five): five bits above the action, three
 /// above the remaining ticks.
 const ACTION_BITS: u8 = 3;
@@ -189,6 +197,24 @@ const PATROL_RECOVERY: u8 = 8;
 const PATROL_PRESSURE: u8 = 50;
 /// A newly sighted intruder is worth a response even in a secure claim.
 const INTRUDER_URGENCY: u8 = 60;
+/// Away pressure a look outside the home span adds (8% a second, so twelve
+/// and a half seconds from at home to wholly away) and a look inside takes
+/// off (twice as fast, so a crab home again is settled in about six).
+const AWAY_STEP: u8 = 4;
+const HOME_STEP: u8 = 8;
+/// Away pressure a crab puts up with before it heads back: a couple of
+/// seconds out for a meal costs nothing.
+const HOME_TOLERANCE: u8 = 15;
+/// Ticks a crab on its way home is blocked (stepping against something in
+/// the way) before it gives the walk up: 12 s, a trip's worth of patience
+/// whatever the distance. It rides in the crab's retarget countdown, which
+/// a walk home otherwise doesn't use.
+pub(super) const HOME_PATIENCE: u32 = 12 * TICKS_PER_SECOND;
+/// A crab that gave up the walk home tries again at a phase of its own
+/// every 45 s, in a window of two looks, as a gulper's rise does (see
+/// `breathing::GULP_RETRY`): the phase needs no state.
+const HOME_RETRY: u64 = 45 * TICKS_PER_SECOND as u64;
+const HOME_RETRY_WINDOW: u64 = 2 * super::pursuit::SENSE_EVERY;
 
 // Searches for cover begun on this thread: walks along a bed or surface,
 // and scans of open water (tests bound their cost).
@@ -210,6 +236,8 @@ pub(super) enum Action {
     Patrol = 5,
     /// Swims up to breathe or gulp air at the surface.
     Surface = 6,
+    /// Walks back along the bed to the home span.
+    ReturnHome = 7,
 }
 
 pub(super) struct ShoalCompany {
@@ -242,6 +270,13 @@ pub(super) struct State {
     /// 100. An obligate breather keeps no such state (its Air bar follows
     /// its breath timer).
     pub air: u8,
+    /// Pressure built up while away from a claimed home: 0 at home, up to 100.
+    home: u8,
+    /// A crab that was blocked on its way home for [`HOME_PATIENCE`] and
+    /// gave the walk up: it wanders and feeds until its next try (see
+    /// [`HOME_RETRY`]) or until it is back inside its span. It rides in the
+    /// top bit of the saved Home byte, which only reaches [`PERCENT`].
+    gave_up_home: bool,
 }
 
 impl State {
@@ -266,6 +301,13 @@ impl State {
             || (self.action == Action::Forage && !food)
     }
 
+    /// Gives up the walk home: drops the decision and keeps off the walk
+    /// until the next try (see [`HOME_RETRY`]).
+    pub(super) fn give_up_home(&mut self) {
+        self.interrupt();
+        self.gave_up_home = true;
+    }
+
     /// Drop the old decision while keeping the observations.
     pub(super) fn interrupt(&mut self) {
         self.remaining = 0;
@@ -282,7 +324,12 @@ impl State {
                 self.territory_pressure,
                 self.air,
                 0,
-                0,
+                self.home
+                    | if self.gave_up_home {
+                        GAVE_UP_HOME_BIT
+                    } else {
+                        0
+                    },
                 0,
             ],
             space_bounds: [0; 4],
@@ -295,7 +342,7 @@ impl State {
         let NeedState {
             action,
             remaining,
-            observations: [social, exposure, territory_pressure, air, 0, 0, 0],
+            observations: [social, exposure, territory_pressure, air, 0, home, 0],
             space_bounds: [0, 0, 0, 0],
         } = saved
         else {
@@ -305,18 +352,26 @@ impl State {
         Self::build(
             action & ((1 << ACTION_BITS) - 1),
             remaining & ((1 << REMAINING_BITS) - 1),
-            [social, exposure & !BLOCKED_BIT, territory_pressure, air],
+            [
+                social,
+                exposure & !BLOCKED_BIT,
+                territory_pressure,
+                air,
+                home & !GAVE_UP_HOME_BIT,
+            ],
             exposure & BLOCKED_BIT != 0,
             seen,
+            home & GAVE_UP_HOME_BIT != 0,
         )
     }
 
     fn build(
         action: u8,
         remaining: u8,
-        [social, exposure, territory_pressure, air]: [u8; 4],
+        [social, exposure, territory_pressure, air, home]: [u8; 5],
         blocked: bool,
         seen: u8,
+        gave_up_home: bool,
     ) -> Option<Self> {
         let action = match action {
             0 => Action::Idle,
@@ -326,12 +381,14 @@ impl State {
             4 => Action::Cover,
             5 => Action::Patrol,
             6 => Action::Surface,
+            7 => Action::ReturnHome,
             _ => return None,
         };
         (social <= PERCENT
             && exposure <= PERCENT
             && territory_pressure <= PERCENT
             && air <= PERCENT
+            && home <= PERCENT
             && remaining <= MAX_COMMITMENT
             && (remaining != 0 || action == Action::Idle)
             && (blocked || seen == 0))
@@ -344,6 +401,8 @@ impl State {
                 seen,
                 territory_pressure,
                 air,
+                home,
+                gave_up_home,
             })
     }
 
@@ -365,7 +424,14 @@ impl State {
             Some(w) if w.shelter > 0 => (0, observed),
             _ => (0, 0),
         };
-        Self::build(action, remaining, [social, exposure, 0, 0], false, 0)
+        Self::build(
+            action,
+            remaining,
+            [social, exposure, 0, 0, 0],
+            false,
+            0,
+            false,
+        )
     }
 
     #[cfg(test)]
@@ -399,6 +465,12 @@ impl State {
         if weights.is_some_and(|w| w.air > 0) {
             h.write(&[self.air]);
         }
+        if weights.is_some_and(|w| w.home > 0) {
+            h.write(&[self.home]);
+            if self.gave_up_home {
+                h.write(b"g");
+            }
+        }
     }
 }
 
@@ -406,7 +478,14 @@ impl State {
 /// or not, and is a `gulper` or not) could have made `state`: only the
 /// actions and observations of the needs it supports. Only a gulper keeps
 /// an Air observation: an obligate breather's follows its breath timer.
-fn allowed(weights: Option<NeedWeights>, walks: bool, gulper: bool, state: State) -> bool {
+/// Home pressure and walking home need a home to be away from.
+fn allowed(
+    weights: Option<NeedWeights>,
+    walks: bool,
+    gulper: bool,
+    homed: bool,
+    state: State,
+) -> bool {
     let Some(w) = weights else {
         return state == State::default();
     };
@@ -417,6 +496,9 @@ fn allowed(weights: Option<NeedWeights>, walks: bool, gulper: bool, state: State
         && (w.territory > 0 || (state.action != Action::Patrol && state.territory_pressure == 0))
         && (w.air > 0 || state.action != Action::Surface)
         && (gulper || state.air == 0)
+        && (w.home > 0 || (state.action != Action::ReturnHome && state.home == 0))
+        && (homed || (state.action != Action::ReturnHome && state.home == 0))
+        && (!state.gave_up_home || (w.home > 0 && homed))
 }
 
 /// Points `c` at the cover it chose, or drops the aim of one it has left.
@@ -456,6 +538,50 @@ fn commit_forage(k: &Kind, c: &mut Creature, action: Action) {
     }
 }
 
+/// Gives a crab setting out for home its patience (see
+/// `World::blocked_steering`); one already on its way keeps what it has left.
+fn commit_home(c: &mut Creature, action: Action) {
+    if action == Action::ReturnHome && c.needs.action != Action::ReturnHome {
+        c.retarget = HOME_PATIENCE;
+    } else if action != Action::ReturnHome && c.needs.action == Action::ReturnHome {
+        // The walk home never redraws the wander target, so a crab that
+        // changes its mind would head for a stale spot until the patience
+        // ran out: wander draws a fresh target at once.
+        c.retarget = 0;
+    }
+}
+
+/// Whether `c` has a home and its body's centre is outside the span it
+/// keeps to round it.
+fn away_from_home(k: &Kind, c: &Creature) -> bool {
+    let column = i64::from(c.x >> 8);
+    home_span(k, c).is_some_and(|(lo, hi)| column < lo || column >= hi)
+}
+
+/// Whether walking home is a choice for `c` now: it is away from its home
+/// and has been for longer than it puts up with.
+fn home_available(k: &Kind, c: &Creature) -> bool {
+    k.needs.is_some_and(|w| w.home > 0) && c.needs.home >= HOME_TOLERANCE && away_from_home(k, c)
+}
+
+/// Whether `c`, already walking home, carries on: until its away pressure has
+/// settled (a few looks inside the span), not only until it crosses the
+/// span's edge. Otherwise a crab with food just past the span would turn
+/// for the food the moment it stepped in and pace on the edge, the pressure
+/// never settling.
+fn home_underway(k: &Kind, c: &Creature) -> bool {
+    c.needs.action == Action::ReturnHome
+        && c.home.is_some()
+        && k.needs.is_some_and(|w| w.home > 0)
+        && c.needs.home > 0
+}
+
+/// Where a crab walking home heads: its home column, along the bed.
+pub(super) fn home_target(k: &Kind, c: &Creature) -> Option<(i32, i32, i32)> {
+    let (hx, _) = c.home?;
+    Some((centre_of(i64::from(hx)), c.y, k.cruise))
+}
+
 fn satiety_percent(c: &Creature) -> u8 {
     u8::try_from(u32::from(c.satiety.min(FULL)) * u32::from(PERCENT) / u32::from(FULL))
         .unwrap_or(PERCENT)
@@ -484,7 +610,7 @@ fn benefit(score: u64, distance: i64) -> u64 {
     score * 48 / (48 + distance.unsigned_abs() / u64::from(ONE.unsigned_abs()))
 }
 
-fn pick_action(candidates: [(Action, Option<u64>); 5], rng: &mut Pcg32) -> Action {
+fn pick_action(candidates: [(Action, Option<u64>); 6], rng: &mut Pcg32) -> Action {
     // Idle uses the wander steering too, but reconsiders as soon as an
     // opportunity appears.
     let jitter = |rng: &mut Pcg32| u64::from(rng.next_u32() % CHOICE_JITTER);
@@ -515,6 +641,7 @@ impl World {
             Need::Shelter,
             Need::Territory,
             Need::Air,
+            Need::Home,
         ]
         .into_iter()
         .filter(|&need| weights.supports(need))
@@ -528,6 +655,7 @@ impl World {
                 Need::Air => self
                     .kind(c.species)
                     .map_or(PERCENT, |k| self.air_satisfaction(k, c)),
+                Need::Home => PERCENT.saturating_sub(c.needs.home),
                 Need::Light | Need::Co2 | Need::Nutrients => 0,
             },
         })
@@ -550,6 +678,45 @@ impl World {
         } else {
             (c.needs.exposure + EXPOSE_STEP).min(PERCENT)
         };
+    }
+
+    /// A look at where the crab is, on the pursuit sense cadence at a tick of
+    /// its own: pressure builds outside the span it keeps to round its home
+    /// and settles inside it. A creature that hasn't claimed a home has
+    /// nothing to be away from, so its pressure stays at nothing.
+    pub(super) fn observe_home(&self, k: &Kind, c: &mut Creature) {
+        if k.needs.is_none_or(|w| w.home == 0)
+            || !(self.tick + u64::from(c.id.0)).is_multiple_of(super::pursuit::SENSE_EVERY)
+        {
+            return;
+        }
+        c.needs.home = if away_from_home(k, c) {
+            (c.needs.home + AWAY_STEP).min(PERCENT)
+        } else {
+            c.needs.home.saturating_sub(HOME_STEP)
+        };
+    }
+
+    /// A crab that gave up the walk home leaves it alone until its next
+    /// try, or until it is back inside its span.
+    fn retry_home(&self, k: &Kind, c: &mut Creature) {
+        if c.needs.gave_up_home
+            && (!away_from_home(k, c)
+                || (self.tick + u64::from(c.id.0)) % HOME_RETRY < HOME_RETRY_WINDOW)
+        {
+            c.needs.gave_up_home = false;
+        }
+    }
+
+    /// What getting home is worth to a crab that is away: its pressure, by
+    /// its species' weight and its own (85–115%). Like surfacing for air,
+    /// it is a trip made whatever its length, so there is no distance
+    /// discount.
+    fn home_score(&self, c: &Creature, weight: u8) -> u64 {
+        let weight = self
+            .quirks(c)
+            .scale(salt::HOME_WEIGHT, 85, 115, u64::from(weight));
+        u64::from(c.needs.home) * weight / 100
     }
 
     /// Sample on the pursuit sense cadence, sharing the sighting with the
@@ -609,6 +776,18 @@ impl World {
         }
     }
 
+    /// Whether `c` has mates to school or shoal with: a shoaler's are the
+    /// ones too far away, a schooler's any other of its species.
+    fn company_to_keep(&self, k: &Kind, c: &Creature, shoal: Option<&ShoalCompany>) -> bool {
+        c.stray == 0
+            && if let Some(shoal) = shoal {
+                shoal.approach.is_some()
+            } else {
+                let mates = &self.creatures.school[usize::from(c.species.0)];
+                k.schooling && (mates.len() > 1 || mates.first().is_some_and(|m| m.id != c.id))
+            }
+    }
+
     pub(super) fn choose_need_action(
         &self,
         k: &Kind,
@@ -628,34 +807,35 @@ impl World {
             c.needs.remaining = 1;
             return Action::Patrol;
         }
+        self.retry_home(k, c);
         let food = food.filter(|_| weights.hunger > 0);
         let drive = intruder.filter(|_| c.quarry.is_some() || c.pursuit == 0);
         let patrol = weights.territory > 0 && Self::browses_claim(c);
-        let school_available = weights.social > 0
-            && c.stray == 0
-            && if let Some(shoal) = shoal {
-                shoal.approach.is_some()
-            } else {
-                let mates = &self.creatures.school[usize::from(c.species.0)];
-                k.schooling && (mates.len() > 1 || mates.first().is_some_and(|m| m.id != c.id))
-            };
+        let school_available = weights.social > 0 && self.company_to_keep(k, c, shoal);
         let cover_due = || {
             self.tired_of_open_water(k, c)
                 && (self.tick + u64::from(c.id.0)).is_multiple_of(SHELTER_SAMPLE)
         };
         let air = self.surface_option(k, c, weights.air);
         let surface = air.is_some();
+        let homeward = !c.needs.gave_up_home && (home_available(k, c) || home_underway(k, c));
         let feasible = match c.needs.action {
             // An idle fish that has had enough of open water looks for cover
             // on its shelter-sample cadence rather than carrying on.
             Action::Idle => {
-                !(food.is_some() || school_available || patrol || surface || cover_due())
+                !(food.is_some()
+                    || school_available
+                    || patrol
+                    || surface
+                    || homeward
+                    || cover_due())
             }
             Action::Wander | Action::Cover => true,
             Action::Forage => food.is_some(),
             Action::School => school_available,
             Action::Patrol => patrol && c.quarry.is_none(),
             Action::Surface => surface,
+            Action::ReturnHome => homeward,
         };
         if drive.is_none() && feasible && c.needs.remaining > 1 {
             c.needs.remaining -= 1;
@@ -695,6 +875,7 @@ impl World {
         let cover = self.cover_option(k, c);
         let territory =
             self.territory_score(c, weights.territory, drive.as_ref(), patrol, food.is_some());
+        let home = homeward.then(|| self.home_score(c, weights.home));
         let action = pick_action(
             [
                 (Action::Forage, forage),
@@ -702,12 +883,14 @@ impl World {
                 (Action::Cover, cover.map(|(score, ..)| score)),
                 (Action::Patrol, territory),
                 (Action::Surface, air),
+                (Action::ReturnHome, home),
             ],
             rng,
         );
         let remaining = MAX_COMMITMENT - u8::try_from(rng.next_u32() % 8).unwrap_or(0);
         commit_cover(k, c, action, cover, remaining);
         commit_forage(k, c, action);
+        commit_home(c, action);
         if action == Action::Patrol {
             if c.quarry.is_some() || drive.is_some() {
                 c.pursuit = 0;
@@ -997,8 +1180,9 @@ impl World {
             let weights = kind.and_then(|k| k.needs);
             let walks = kind.is_some_and(|k| matches!(k.zone, Zone::Bottom | Zone::Surfaces));
             let gulper = kind.is_some_and(|k| k.gulps_air);
+            let homed = c.home.is_some();
             let state = decode(encoded, weights)
-                .filter(|&state| allowed(weights, walks, gulper, state))
+                .filter(|&state| allowed(weights, walks, gulper, homed, state))
                 .ok_or_else(|| SaveError::Invalid("invalid creature need state".into()))?;
             c.needs = state;
         }
@@ -1009,6 +1193,7 @@ impl World {
 #[cfg(test)]
 mod tests {
     mod air;
+    mod home;
     mod shelter;
     mod territory;
 
@@ -1967,6 +2152,7 @@ mod tests {
             shelter: 100,
             territory: 0,
             air: 0,
+            home: 0,
         });
         guppy
     }

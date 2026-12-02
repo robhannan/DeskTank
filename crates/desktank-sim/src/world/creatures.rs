@@ -343,6 +343,14 @@ pub struct Traits {
 }
 
 impl Creature {
+    /// Drops its wander target so it picks a new one at once. A walk home
+    /// keeps the counter, which holds that walk's patience instead.
+    pub(super) fn drop_wander_target(&mut self) {
+        if self.needs.action != needs::Action::ReturnHome {
+            self.retarget = 0;
+        }
+    }
+
     /// Its handle.
     #[must_use]
     pub fn id(&self) -> CreatureId {
@@ -1900,7 +1908,7 @@ impl World {
                 && c.fear == 0
                 && !matches!(
                     c.needs.action,
-                    needs::Action::Cover | needs::Action::Surface
+                    needs::Action::Cover | needs::Action::Surface | needs::Action::ReturnHome
                 )
         }) {
             self.swim_step(&k, c, swim);
@@ -2047,7 +2055,24 @@ impl World {
         if k.zone == Zone::Bottom && c.needs.action == needs::Action::Cover {
             c.needs.interrupt();
         }
-        self.pick_target(k, c, rng);
+        // A walk home is aimed at the home column, not at the wander target,
+        // and keeps its depth. Drawing a target (and, every other draw, a
+        // band) on each blocked tick sent a crab against a hard edge up the
+        // step of the band behind and back down it, over and over.
+        //
+        // A walk home that is blocked for too long (its patience, in the
+        // retarget countdown, runs out) is given up: the crab wanders and
+        // feeds until its next try, as one that can't find a way to a
+        // surface does (see `breathing::CARRY`).
+        if c.needs.action == needs::Action::ReturnHome {
+            c.retarget = c.retarget.saturating_sub(1);
+            if c.retarget == 0 {
+                c.needs.give_up_home();
+            }
+        }
+        if c.needs.action != needs::Action::ReturnHome {
+            self.pick_target(k, c, rng);
+        }
         // Draw a short, downward escape from the underside before returning
         // to the normal swim target. Keep the target inside the tank.
         if retreat && self.fits(k, c.turn, c.x, c.y + ONE, c.band()) {
@@ -2108,12 +2133,16 @@ impl World {
         let mut moved = self.try_move_with_slide(k, c, foraging);
         if moved == Move::Blocked
             && bottom_walking
-            && matches!(c.needs.action, needs::Action::Forage | needs::Action::Cover)
+            && matches!(
+                c.needs.action,
+                needs::Action::Forage | needs::Action::Cover | needs::Action::ReturnHome
+            )
             && c.vx == 0
             && (tx - c.x).abs() >= ONE
         {
-            // Settled on the bed, possibly reversing towards food or cover. The
-            // downward bias alone hitting ground is not a blocked route.
+            // Settled on the bed, possibly reversing towards food, cover or
+            // home. The downward bias alone hitting ground is not a blocked
+            // route.
             c.vy = 0;
             moved = Move::Moved;
         }
@@ -2158,7 +2187,7 @@ impl World {
         } else if let Some((x, y)) = self.nearest_fit(k, c.turn, c.x, c.y, c.band(), UNSTUCK_RADIUS)
         {
             (c.x, c.y, c.vx, c.vy) = (x, y, 0, 0);
-            c.retarget = 0;
+            c.drop_wander_target();
         }
         true
     }
