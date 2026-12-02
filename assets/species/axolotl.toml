@@ -30,6 +30,11 @@ gulps_air = true
 hunger = 180
 shelter = 110
 air = 100
+# Breeding (25) weighs below Air (100), Shelter (110) and Hunger (180): a
+# slow, solitary courter that goes to a mate only when nothing else is
+# calling. The urge builds as the 28-day rest between broods does, full in a
+# quarter of it (70 minutes); courting eases it and spawning clears it.
+breeding = 25
 
 [breeding]
 mode = "eggs"

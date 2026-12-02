@@ -32,6 +32,11 @@ prey_cm = 0.8
 [needs]
 hunger = 140
 air = 150
+# Breeding (30) weighs below Air (150) and Hunger (140): a due breath or a
+# meal comes first. The urge builds as the 28-day rest between broods does,
+# full in a quarter of it (70 minutes); courting eases it and spawning
+# clears it.
+breeding = 30
 
 [breeding]
 mode = "eggs"

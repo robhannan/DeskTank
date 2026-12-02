@@ -29,6 +29,11 @@ hunger = 180
 # so a fancy goldfish sets out once it has covered under three quarters
 # of its range, and a meal within about 30 cells comes first.
 space = 35
+# Breeding (35) weighs below Hunger (180) and about level with Space (35): a
+# meal always comes first. The urge builds as the 28-day rest between broods
+# does, full in a quarter of it (70 minutes); courting eases it and spawning
+# clears it.
+breeding = 35
 
 [breeding]
 mode = "eggs"

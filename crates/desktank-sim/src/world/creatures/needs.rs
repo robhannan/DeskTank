@@ -6,10 +6,11 @@
 use rand_core::Rng as _;
 use rand_pcg::Pcg32;
 
+use super::breeding::Mate;
 use super::pursuit::Intruder;
 use super::{
-    BITE, Creature, FULL, Kind, ONE, Pane, REACHED, RestSpot, SaveError, World, Zone, centre_of,
-    dist, extent, home_span, salt, z_of,
+    BITE, Creature, ENERGY_RESERVE, FULL, Kind, LifeStage, ONE, Pane, REACHED, RestSpot, SaveError,
+    World, Zone, centre_of, dist, extent, home_span, salt, z_of,
 };
 use crate::TICKS_PER_SECOND;
 use crate::hash::Fnv64;
@@ -38,6 +39,11 @@ pub enum Need {
     /// it has visited spans the range its species wants, emptying as that
     /// extent decays.
     Space,
+    /// How little an adult of a breeding species wants a mate: full while
+    /// it has no urge (young, resting or just bred), emptying as the urge
+    /// builds in a creature that is mature, healthy and fed, and filling
+    /// again as it courts or spawns.
+    Breeding,
     /// How well the light where a plant grows suits its species (a plant's
     /// care factor, [`World::plant_needs`]): full at the species' optimum,
     /// less above and below it.
@@ -62,6 +68,7 @@ impl Need {
             Self::Air => "Air",
             Self::Home => "Home",
             Self::Space => "Space",
+            Self::Breeding => "Breeding",
             Self::Light => "Light",
             Self::Co2 => "CO₂",
             Self::Nutrients => "Nutrients",
@@ -263,6 +270,39 @@ const ROAM_RETRY_WINDOW: u64 = 2 * SPACE_SAMPLE;
 /// a roam was given up.
 const ROAMING_BIT: u8 = 1;
 const GAVE_UP_ROAM_BIT: u8 = 2;
+/// A courtship is saved the same way: the action is a court (saved as a
+/// wander) and a court was given up.
+const COURTING_BIT: u8 = 4;
+const GAVE_UP_COURT_BIT: u8 = 8;
+/// Where the urge to breed rises: one point at every hundredth part of a
+/// quarter of the species' rest between broods, so it is full by the time
+/// the rest is a quarter over (a rest of 14 days is 2.3 hours, so the urge
+/// fills in 35 minutes) and a female that is ready again is also eager.
+const URGE_REST_SHARE: u32 = 4;
+/// The most a fed creature may want to eat, in the units of
+/// [`appetite`], and still have a mind to breed.
+const COURT_FED: u64 = 50;
+/// How close a courting creature must keep to its mate to count as
+/// courting, in body lengths of its own (at least [`COURT_MIN_REACH`] cells).
+const COURT_LENGTHS: i32 = 3;
+const COURT_MIN_REACH: i32 = 8;
+/// Ticks between a point of relief while courting within reach of a mate
+/// (a second), so a courtship that begins at the fullest urge lasts about
+/// a minute and a half before the urge no longer outweighs wandering.
+const COURT_RELIEF_EVERY: u64 = TICKS_PER_SECOND as u64;
+/// A creature may court only in a window of [`COURT_WINDOW`] ticks in every
+/// [`COURT_CYCLE`], at a phase of its own, so no courtship runs for ever
+/// and a mate that can't be reached is tried again later. A courtship that
+/// is blocked is given up at once and tried again at the start of a window.
+const COURT_CYCLE: u64 = 150 * TICKS_PER_SECOND as u64;
+const COURT_WINDOW: u64 = 90 * TICKS_PER_SECOND as u64;
+const COURT_RETRY_WINDOW: u64 = 2 * super::pursuit::SENSE_EVERY;
+/// A new courtship is a choice only once it is worth more than wandering by
+/// more than the jitter, and one underway is kept (with a lead of one jitter
+/// over the alternatives) until its worth falls to wandering, so a creature
+/// whose urge is near that does not flip a decision every second.
+const COURT_START: u64 = WANDER_SCORE + CHOICE_JITTER as u64;
+const COURT_STICK: u64 = CHOICE_JITTER as u64;
 
 // Searches for cover begun on this thread: walks along a bed or surface,
 // and scans of open water (tests bound their cost).
@@ -290,14 +330,17 @@ pub(super) enum Action {
     /// the roaming extent. Saved as a wander with a bit set in the Space
     /// byte, as the action's three saved bits are all used.
     Roam = 8,
+    /// Swims to the nearest willing mate and keeps near it, easing the
+    /// urge to breed. Saved as a wander with a bit set in the Space byte.
+    Court = 9,
 }
 
 impl Action {
-    /// The action's saved code, of three bits: a roam is a wander (see
-    /// [`ROAMING_BIT`]).
+    /// The action's saved code, of three bits: a roam or a court is a
+    /// wander (see [`ROAMING_BIT`], [`COURTING_BIT`]).
     const fn code(self) -> u8 {
         match self {
-            Self::Roam => Self::Wander as u8,
+            Self::Roam | Self::Court => Self::Wander as u8,
             action => action as u8,
         }
     }
@@ -310,6 +353,7 @@ pub(super) struct ShoalCompany {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // independent saved bits
 pub(super) struct State {
     pub action: Action,
     remaining: u8,
@@ -349,6 +393,15 @@ pub(super) struct State {
     /// gave the trip up: it wanders and does the rest until its next try
     /// (see [`ROAM_RETRY`]). It rides in the Space byte.
     gave_up_roam: bool,
+    /// How much an adult wants a mate, from 0 (not at all: the Breeding bar
+    /// is full) to 100: it builds in a mature, healthy, fed creature with
+    /// the species' breeding cadence (see [`URGE_REST_SHARE`]) and eases as
+    /// it courts or spawns. Zero for a creature that isn't an adult.
+    pub urge: u8,
+    /// A creature that was blocked on its way to a mate and gave the
+    /// courtship up: it does the rest until its next window (see
+    /// [`COURT_CYCLE`]). It rides in the Space byte.
+    gave_up_court: bool,
 }
 
 /// The bits of a saved state that ride in spare bits of other bytes, and the
@@ -361,6 +414,8 @@ struct Spare {
     gave_up_home: bool,
     roaming: bool,
     gave_up_roam: bool,
+    courting: bool,
+    gave_up_court: bool,
     space: [u16; 4],
 }
 
@@ -408,7 +463,7 @@ impl State {
                 self.exposure | if self.blocked { BLOCKED_BIT } else { 0 },
                 self.territory_pressure,
                 self.air,
-                0,
+                self.urge,
                 self.home
                     | if self.gave_up_home {
                         GAVE_UP_HOME_BIT
@@ -423,6 +478,14 @@ impl State {
                     GAVE_UP_ROAM_BIT
                 } else {
                     0
+                } | if self.action == Action::Court {
+                    COURTING_BIT
+                } else {
+                    0
+                } | if self.gave_up_court {
+                    GAVE_UP_COURT_BIT
+                } else {
+                    0
                 },
             ],
             space_bounds: self.space,
@@ -430,18 +493,16 @@ impl State {
     }
 
     /// A state saved by v24, which may be `blocked` (and have `seen` the
-    /// plants then) in the spare bits of its bytes, or be roaming.
+    /// plants then) in the spare bits of its bytes, or be roaming or
+    /// courting.
     fn decode(saved: NeedState) -> Option<Self> {
         let NeedState {
             action,
             remaining,
-            observations: [social, exposure, territory_pressure, air, 0, home, space],
+            observations: [social, exposure, territory_pressure, air, urge, home, space],
             space_bounds,
-        } = saved
-        else {
-            return None;
-        };
-        if space & !(ROAMING_BIT | GAVE_UP_ROAM_BIT) != 0 {
+        } = saved;
+        if space & !(ROAMING_BIT | GAVE_UP_ROAM_BIT | COURTING_BIT | GAVE_UP_COURT_BIT) != 0 {
             return None;
         }
         let seen = action >> ACTION_BITS | (remaining >> REMAINING_BITS) << 5;
@@ -453,6 +514,7 @@ impl State {
                 exposure & !BLOCKED_BIT,
                 territory_pressure,
                 air,
+                urge,
                 home & !GAVE_UP_HOME_BIT,
             ],
             Spare {
@@ -461,6 +523,8 @@ impl State {
                 gave_up_home: home & GAVE_UP_HOME_BIT != 0,
                 roaming: space & ROAMING_BIT != 0,
                 gave_up_roam: space & GAVE_UP_ROAM_BIT != 0,
+                courting: space & COURTING_BIT != 0,
+                gave_up_court: space & GAVE_UP_COURT_BIT != 0,
                 space: space_bounds,
             },
         )
@@ -469,7 +533,7 @@ impl State {
     fn build(
         action: u8,
         remaining: u8,
-        [social, exposure, territory_pressure, air, home]: [u8; 5],
+        [social, exposure, territory_pressure, air, urge, home]: [u8; 6],
         spare: Spare,
     ) -> Option<Self> {
         let Spare {
@@ -478,6 +542,8 @@ impl State {
             gave_up_home,
             roaming,
             gave_up_roam,
+            courting,
+            gave_up_court,
             space,
         } = spare;
         let action = match action {
@@ -485,6 +551,7 @@ impl State {
             1 => Action::Forage,
             2 => Action::School,
             3 if roaming => Action::Roam,
+            3 if courting => Action::Court,
             3 => Action::Wander,
             4 => Action::Cover,
             5 => Action::Patrol,
@@ -500,11 +567,13 @@ impl State {
             && exposure <= PERCENT
             && territory_pressure <= PERCENT
             && air <= PERCENT
+            && urge <= PERCENT
             && home <= PERCENT
             && remaining <= MAX_COMMITMENT
             && (remaining != 0 || action == Action::Idle)
             && (blocked || seen == 0)
-            && (!roaming || (action == Action::Roam && !gave_up_roam)))
+            && (!roaming || (action == Action::Roam && !gave_up_roam))
+            && (!courting || (action == Action::Court && !gave_up_court)))
             .then_some(Self {
                 action,
                 remaining,
@@ -518,6 +587,8 @@ impl State {
                 gave_up_home,
                 space,
                 gave_up_roam,
+                urge,
+                gave_up_court,
             })
     }
 
@@ -542,7 +613,7 @@ impl State {
         Self::build(
             action,
             remaining,
-            [social, exposure, 0, 0, 0],
+            [social, exposure, 0, 0, 0, 0],
             Spare::default(),
         )
     }
@@ -590,6 +661,12 @@ impl State {
             }
             if self.gave_up_roam {
                 h.write(b"r");
+            }
+        }
+        if weights.is_some_and(|w| w.breeding > 0) {
+            h.write(&[b'u', self.urge]);
+            if self.gave_up_court {
+                h.write(b"c");
             }
         }
     }
@@ -644,6 +721,13 @@ impl State {
         (w * w + h * h).isqrt()
     }
 
+    /// Gives up the courtship: drops the decision and keeps off courting
+    /// until the next window (see [`COURT_CYCLE`]).
+    pub(super) fn give_up_court(&mut self) {
+        self.interrupt();
+        self.gave_up_court = true;
+    }
+
     /// Gives up the roam: drops the decision and keeps off roaming until the
     /// next try (see [`ROAM_RETRY`]).
     pub(super) fn give_up_roam(&mut self) {
@@ -679,6 +763,8 @@ fn allowed(
         && (!state.gave_up_home || (w.home > 0 && homed))
         && (w.space > 0
             || (state.action != Action::Roam && !state.has_extent() && !state.gave_up_roam))
+        && (w.breeding > 0
+            || (state.action != Action::Court && state.urge == 0 && !state.gave_up_court))
 }
 
 /// Points `c` at the cover it chose, or drops the aim of one it has left.
@@ -816,6 +902,12 @@ fn forage_score(c: &Creature, weights: NeedWeights, hunger: u64, distance: i64) 
     }
 }
 
+/// How close a courting creature of kind `k` must keep to its mate, in
+/// 1/256 cells.
+pub(super) fn court_reach(k: &Kind) -> i64 {
+    i64::from((COURT_LENGTHS * k.w).max(COURT_MIN_REACH)) * i64::from(ONE)
+}
+
 /// Whether `c`'s roam still has a trip to make: its target is not reached
 /// and its patience (in its retarget counter) is not spent.
 fn roam_underway(c: &Creature) -> bool {
@@ -850,7 +942,7 @@ fn benefit(score: u64, distance: i64) -> u64 {
     score * 48 / (48 + distance.unsigned_abs() / u64::from(ONE.unsigned_abs()))
 }
 
-fn pick_action(candidates: [(Action, Option<u64>); 7], rng: &mut Pcg32) -> Action {
+fn pick_action(candidates: [(Action, Option<u64>); 8], rng: &mut Pcg32) -> Action {
     // Idle uses the wander steering too, but reconsiders as soon as an
     // opportunity appears.
     let jitter = |rng: &mut Pcg32| u64::from(rng.next_u32() % CHOICE_JITTER);
@@ -883,6 +975,7 @@ impl World {
             Need::Air,
             Need::Home,
             Need::Space,
+            Need::Breeding,
         ]
         .into_iter()
         .filter(|&need| weights.supports(need))
@@ -900,10 +993,183 @@ impl World {
                 Need::Space => self
                     .grown_kind(c)
                     .map_or(PERCENT, |k| space_satisfaction(&k, c)),
+                Need::Breeding => PERCENT.saturating_sub(c.needs.urge),
                 Need::Light | Need::Co2 | Need::Nutrients => 0,
             },
         })
         .collect()
+    }
+
+    /// Whether `c` is fit to breed: healthy and well fed (the conditions a
+    /// female needs to conceive, and that it isn't hungry), free, and awake.
+    /// Maturity and rest are asked separately.
+    pub(super) fn fit_to_breed(&self, c: &Creature) -> bool {
+        c.stress == 0
+            && c.energy >= ENERGY_RESERVE / 2
+            && c.held_until < self.tick
+            && !c.asleep
+            && appetite(c) <= COURT_FED
+    }
+
+    /// Ticks of life between points of urge for a species that rests `rest`
+    /// ticks between broods: [`URGE_REST_SHARE`]th of the rest in a hundred,
+    /// not under a look.
+    fn urge_period(rest: u32) -> u32 {
+        (rest / (URGE_REST_SHARE * u32::from(PERCENT)))
+            .max(1)
+            .next_multiple_of(u32::try_from(super::pursuit::SENSE_EVERY).unwrap_or(10))
+    }
+
+    /// Builds the urge to breed over `ticks` of life (the breeding clocks'
+    /// own steps, so it keeps pace with the time ratio and with time away):
+    /// a point at each period of the creature's age that passed, while it is
+    /// an adult, healthy and fed and not carrying; a creature that isn't an
+    /// adult has none. A female's builds through her rest, so she is eager
+    /// as soon as she is ready.
+    pub(super) fn build_urge(&self, k: &Kind, c: &mut Creature, ticks: u32) {
+        if k.needs.is_none_or(|w| w.breeding == 0) {
+            return;
+        }
+        let Some(b) = k.breeding else { return };
+        if self.life_stage(c) != LifeStage::Adult {
+            c.needs.urge = 0;
+            return;
+        }
+        if c.carrying > 0 || !self.fit_to_breed(c) {
+            return;
+        }
+        let period = Self::urge_period(b.rest);
+        let crossed = c.age / period - c.age.saturating_sub(ticks) / period;
+        let urge = u32::from(c.needs.urge) + crossed;
+        c.needs.urge = u8::try_from(urge.min(u32::from(PERCENT))).unwrap_or(PERCENT);
+    }
+
+    /// A look at a courting creature, at a tick of its own: it eases its
+    /// urge a point every [`COURT_RELIEF_EVERY`] ticks while it keeps within
+    /// reach of the mate it is swimming to.
+    pub(super) fn observe_breeding(&self, k: &Kind, c: &mut Creature) {
+        if c.needs.action != Action::Court
+            || !(self.tick + u64::from(c.id.0)).is_multiple_of(COURT_RELIEF_EVERY)
+            || dist(c.tx - c.x, c.ty - c.y) > court_reach(k)
+        {
+            return;
+        }
+        c.needs.urge = c.needs.urge.saturating_sub(1);
+    }
+
+    /// Whether `c`'s window for courting is open (see [`COURT_CYCLE`]).
+    fn court_open(&self, c: &Creature) -> bool {
+        (self.tick + u64::from(c.id.0)) % COURT_CYCLE < COURT_WINDOW
+    }
+
+    /// A creature that gave up a courtship leaves it alone until its next
+    /// window opens.
+    fn retry_court(&self, c: &mut Creature) {
+        if c.needs.gave_up_court
+            && (self.tick + u64::from(c.id.0)) % COURT_CYCLE < COURT_RETRY_WINDOW
+        {
+            c.needs.gave_up_court = false;
+        }
+    }
+
+    /// What the urge in `c` is worth, by its species' weight and its own
+    /// (85–115%).
+    fn court_score(&self, c: &Creature, weight: u8) -> u64 {
+        let weight = self
+            .quirks(c)
+            .scale(salt::BREEDING_WEIGHT, 85, 115, u64::from(weight));
+        u64::from(c.needs.urge) * weight / 100
+    }
+
+    /// Whether a mate is to be had for `c` this tick (from the tick's
+    /// snapshot, so asking is cheap): a female that is ready wants a male,
+    /// and a male wants a female that is ready.
+    fn mate_to_court(&self, k: &Kind, c: &Creature) -> bool {
+        let mates = &self.creatures.mates[usize::from(c.species.0)];
+        k.breeding.is_some()
+            && if c.female {
+                mates.males > 0
+            } else {
+                mates.ready_females > 0
+            }
+    }
+
+    /// The nearest mate for `c`: of the other sex, and for a male a female
+    /// that is ready.
+    fn nearest_mate(&self, c: &Creature) -> Option<Mate> {
+        self.creatures.mates[usize::from(c.species.0)]
+            .list
+            .iter()
+            .filter(|m| m.female != c.female && (c.female || m.ready))
+            .min_by_key(|m| {
+                let (dx, dy) = (i64::from(m.x - c.x), i64::from(m.y - c.y));
+                (dx * dx + dy * dy, m.id)
+            })
+            .copied()
+    }
+
+    /// Whether a courtship is a choice for `c` now, and what it is worth:
+    /// `calm` says nothing more pressing (a meal, a breath, cover, its
+    /// claim) is calling it; an adult fit and ready to breed, with an urge
+    /// that is worth more than wandering, in its window, with a mate to be
+    /// had. One underway is kept until its worth falls to wandering.
+    fn court_option(&self, k: &Kind, c: &Creature, calm: bool) -> Option<u64> {
+        let weights = k.needs.filter(|w| w.breeding > 0)?;
+        if !calm
+            || c.needs.gave_up_court
+            || c.pane != Pane::Off
+            || (c.female && (c.rest > 0 || c.carrying > 0))
+            || !self.court_open(c)
+            || self.life_stage(c) != LifeStage::Adult
+            || !self.fit_to_breed(c)
+        {
+            return None;
+        }
+        let score = self.court_score(c, weights.breeding);
+        let underway = c.needs.action == Action::Court;
+        let wanted = if underway {
+            score >= WANDER_SCORE
+        } else {
+            score >= COURT_START
+        };
+        (wanted && self.mate_to_court(k, c)).then_some(if underway {
+            score + COURT_STICK
+        } else {
+            score
+        })
+    }
+
+    /// Points `c` at the nearest mate. Returns whether it found one.
+    fn aim_court(&self, c: &mut Creature) -> bool {
+        let Some(mate) = self.nearest_mate(c) else {
+            return false;
+        };
+        (c.tx, c.ty) = (mate.x, mate.y);
+        true
+    }
+
+    /// A courtship already underway keeps its aim; a new one draws it, and
+    /// a courtship with nobody to go to is a wander.
+    fn begin_court(&self, c: &mut Creature, action: Action) -> Action {
+        if action == Action::Court && c.needs.action != Action::Court && !self.aim_court(c) {
+            Action::Wander
+        } else {
+            action
+        }
+    }
+
+    /// Where a courting creature heads: its mate (found again at every look)
+    /// and, once within a body length or two, hovering beside it.
+    pub(super) fn court_target(&self, k: &Kind, c: &mut Creature) -> (i32, i32, i32) {
+        if (self.tick + u64::from(c.id.0)).is_multiple_of(super::pursuit::SENSE_EVERY) {
+            self.aim_court(c);
+        }
+        let near = dist(c.tx - c.x, c.ty - c.y) <= court_reach(k) / 2;
+        (
+            c.tx,
+            if k.zone == Zone::Bottom { c.y } else { c.ty },
+            if near { 0 } else { k.cruise },
+        )
     }
 
     /// A look for cover, every [`SHELTER_SAMPLE`] ticks at a tick of the
@@ -1244,6 +1510,7 @@ impl World {
             }
     }
 
+    #[allow(clippy::too_many_lines)] // one option per need
     pub(super) fn choose_need_action(
         &self,
         k: &Kind,
@@ -1266,6 +1533,7 @@ impl World {
         self.retry_home(k, c);
         self.retry_roam(c);
         self.end_roam(k, c);
+        self.retry_court(c);
         let food = food.filter(|_| weights.hunger > 0);
         let drive = intruder.filter(|_| c.quarry.is_some() || c.pursuit == 0);
         let patrol = weights.territory > 0 && Self::browses_claim(c);
@@ -1278,6 +1546,14 @@ impl World {
         let surface = air.is_some();
         let homeward = !c.needs.gave_up_home && (home_available(k, c) || home_underway(k, c));
         let roam = self.roam_option(k, c);
+        // Nothing pressing calls it: it isn't hungry, wanting a breath or
+        // cover, or pressed in its claim.
+        let calm = !surface
+            && drive.is_none()
+            && !patrol
+            && c.needs.territory_pressure < PATROL_PRESSURE
+            && !self.tired_of_open_water(k, c);
+        let court = self.court_option(k, c, calm);
         let feasible = match c.needs.action {
             // An idle fish that has had enough of open water looks for cover
             // on its shelter-sample cadence rather than carrying on.
@@ -1296,6 +1572,7 @@ impl World {
             Action::Surface => surface,
             Action::ReturnHome => homeward,
             Action::Roam => roam.is_some(),
+            Action::Court => court.is_some(),
         };
         if drive.is_none() && feasible && c.needs.remaining > 1 {
             c.needs.remaining -= 1;
@@ -1316,7 +1593,11 @@ impl World {
         let sociability = q.scale(salt::SOCIAL_WEIGHT, 85, 115, u64::from(weights.social));
         let forage = food.map(|(x, y, _)| forage_score(c, weights, hunger, dist(c.x - x, c.y - y)));
         // The school follows its lead wherever it roams.
-        let kept = school_available && !(roam.is_some() && k.schooling && self.leads_school(c));
+        // The mate it courts is of its own school or shoal, so a creature
+        // with an urge to breed does not give it up for company.
+        let kept = school_available
+            && court.is_none()
+            && !(roam.is_some() && k.schooling && self.leads_school(c));
         let school = nearest.filter(|_| kept).map(|distance| {
             // Even a satisfied fish can maintain contact with its school.
             let company = if k.shoaling { SHOAL_COMPANY } else { COMPANY };
@@ -1338,14 +1619,21 @@ impl World {
                 (Action::Surface, air),
                 (Action::ReturnHome, home),
                 (Action::Roam, roam),
+                (Action::Court, court),
             ],
             rng,
         );
         let remaining = MAX_COMMITMENT - u8::try_from(rng.next_u32() % 8).unwrap_or(0);
         let action = self.begin_roam(k, c, action, rng);
+        let action = self.begin_court(c, action);
         commit_cover(k, c, action, cover, remaining);
         commit_forage(k, c, action);
         commit_home(c, action);
+        if action != Action::Court && c.needs.action == Action::Court {
+            // A court aims at its mate, not a wander target: the next wander
+            // draws a fresh one at once.
+            c.retarget = 0;
+        }
         if action == Action::Patrol {
             if c.quarry.is_some() || drive.is_some() {
                 c.pursuit = 0;
@@ -2114,6 +2402,8 @@ mod tests {
             if !matches!(name, "corydoras" | "otocinclus" | "kuhli_loach") {
                 expected.push("Space");
             }
+            // All of these species breed.
+            expected.push("Breeding");
             assert_eq!(labels, expected, "{name}");
         }
     }
@@ -2227,13 +2517,13 @@ mod tests {
         let (mut world, ids) = tank(&[(40, 160), (45, 160), (50, 160), (300, 160)]);
         world.creature_mut(ids[0]).unwrap().satiety = FULL / 2;
         world.tick();
-        assert_eq!(readings(&world, ids[0]), [49, 100, 100]);
-        assert_eq!(readings(&world, ids[3]), [74, 0, 100]);
+        assert_eq!(readings(&world, ids[0]), [49, 100, 100, 100]);
+        assert_eq!(readings(&world, ids[3]), [74, 0, 100, 100]);
         let betta = world.species().id("betta").unwrap();
         let betta = world.add_creature(betta, 40, 170).unwrap();
         // A new betta's first breath is a whole time between breaths away,
         // so its Air bar starts full.
-        assert_eq!(readings(&world, betta), [75, 100, 100, 100]);
+        assert_eq!(readings(&world, betta), [75, 100, 100, 100, 100]);
     }
 
     #[test]
@@ -2417,7 +2707,7 @@ mod tests {
         let materials = world.materials().clone();
         let older = World::from_v19(world.to_v19(), materials.clone()).unwrap();
         assert_eq!(older.creature(ids[0]).unwrap().needs, State::default());
-        assert_eq!(readings(&older, ids[0]), [74, 0, 100]);
+        assert_eq!(readings(&older, ids[0]), [74, 0, 100, 100]);
 
         // A tetra has no cover to take, so it can't save the action either.
         for invalid in [[5, 0, 0], [1, 0, 0], [0, 24, 0], [0, 0, 101], [4, 3, 0]] {
@@ -2549,14 +2839,17 @@ mod tests {
         // A solitary fish has no social need and a schooler has no shelter.
         assert_eq!(
             labels(&world, gourami),
-            ["Hunger", "Shelter", "Air", "Space"]
+            ["Hunger", "Shelter", "Air", "Space", "Breeding"]
         );
-        assert_eq!(labels(&world, tetra), ["Hunger", "Social", "Space"]);
+        assert_eq!(
+            labels(&world, tetra),
+            ["Hunger", "Social", "Space", "Breeding"]
+        );
         let betta = world.species().id("betta").unwrap();
         let betta = world.add_creature(betta, 80, 20).unwrap();
         assert_eq!(
             labels(&world, betta),
-            ["Hunger", "Territory", "Air", "Space"]
+            ["Hunger", "Territory", "Air", "Space", "Breeding"]
         );
     }
 
@@ -2570,10 +2863,11 @@ mod tests {
         // The breathers' Air bars read their breath timers: a new fish's
         // first breath is a whole time between breaths away, so they start
         // full like the rest.
+        // Breeding is full too: a new fish has no urge.
         let expected = [
-            vec![75, 75, 100],
-            vec![75, 100, 100, 100],
-            vec![75, 100, 100, 100],
+            vec![75, 75, 100, 100],
+            vec![75, 100, 100, 100, 100],
+            vec![75, 100, 100, 100, 100],
         ];
         for (c, values) in world.creatures().iter().zip(expected) {
             assert_eq!(readings(&world, c.id()), values);
@@ -2636,6 +2930,7 @@ mod tests {
             air: 0,
             home: 0,
             space: 0,
+            breeding: 0,
         });
         guppy
     }
@@ -2941,10 +3236,11 @@ mod tests {
         // Older saves, before any gourami had needs, start it sheltered.
         let older = World::from_v19(a.to_v19(), materials).unwrap();
         assert_eq!(state(&older, id), State::default());
-        let [hunger, _, air, _] = readings(&a, id)[..] else {
-            panic!("a gourami has Hunger, Shelter, Air and Space");
+        let [hunger, _, air, _, _] = readings(&a, id)[..] else {
+            panic!("a gourami has Hunger, Shelter, Air, Space and Breeding");
         };
-        // ...and with a roaming extent not yet begun, comfortable in Space.
-        assert_eq!(readings(&older, id), [hunger, 100, air, 100]);
+        // ...and with a roaming extent not yet begun, comfortable in Space,
+        // and with no urge, in Breeding.
+        assert_eq!(readings(&older, id), [hunger, 100, air, 100, 100]);
     }
 }

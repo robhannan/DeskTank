@@ -32,6 +32,12 @@ social = 90
 # it has covered under about half of its range, then goes back to its
 # shoal as Social draws it when it is more than four body lengths off.
 space = 55
+# Breeding (35) weighs below Hunger (180) and Space (55): a fed goldfish
+# with a range to cover roams first, then courts. Courting does not break up
+# its shoal (Social 90): the mate is in it. The urge builds as the 28-day
+# rest between broods does, full in a quarter of it (70 minutes); courting
+# eases it and spawning clears it.
+breeding = 35
 
 [breeding]
 mode = "eggs"

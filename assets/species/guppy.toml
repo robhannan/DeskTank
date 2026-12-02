@@ -45,6 +45,11 @@ social = 80
 # has covered less than about a sixth of its range: a tank too small for it,
 # not an open one. The shoal keeps its cohesion.
 space = 35
+# Breeding (45) weighs below Hunger (175) and Social (80), and above Space
+# (35): a prolific livebearer that courts as soon as it is fed and its mate
+# is ready. The urge builds as the 7-day rest between broods does, full in a
+# quarter of it (17.5 minutes); courting eases it and spawning clears it.
+breeding = 45
 
 # A livebearer: about 4 weeks' gestation (real broods of 20–50 fry).
 # Broods are scaled down for a desktop tank; days are on the life clock.
