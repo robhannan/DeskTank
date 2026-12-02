@@ -24,9 +24,19 @@ speed = 5.0
 max_speed = 10.0
 diet = ["flake_food", "bloodworm", "brine_shrimp"]
 
+# The diagonal of the box it has swum in lately that fills its Space (see
+# `space` below), in cm: a 3.5 cm schooler is content in a small tank, so
+# little. The school's lead roams for all of it and the rest follow, so
+# this is a nudge for a school that has stayed put.
+space_cm = 20
+
 [needs]
 hunger = 180
 social = 100
+# Space (20) is the weakest pull of any: a roam by itself is worth at most
+# 20, below the 50 a follower's school is worth, so only the lead sets out,
+# and only once the school has covered under about half of its range.
+space = 20
 
 # Egg scatterer: eggs hatch in about a day (real clutches of 60–130).
 # Broods are scaled down for a desktop tank; days are on the life clock.

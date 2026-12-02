@@ -346,8 +346,14 @@ impl Creature {
     /// Drops its wander target so it picks a new one at once. A walk home
     /// keeps the counter, which holds that walk's patience instead.
     pub(super) fn drop_wander_target(&mut self) {
-        if self.needs.action != needs::Action::ReturnHome {
-            self.retarget = 0;
+        match self.needs.action {
+            needs::Action::ReturnHome => {}
+            // A roam dropped is not a roam given up: it starts over.
+            needs::Action::Roam => {
+                self.needs.interrupt();
+                self.retarget = 0;
+            }
+            _ => self.retarget = 0,
         }
     }
 
@@ -580,6 +586,9 @@ struct Kind {
     homebody: bool,
     /// Its territory's radius in cells (0: it keeps none).
     territory: i32,
+    /// How far it wants to roam, in cells of recent extent (0: it has no
+    /// Space need). A young creature's is scaled with its body.
+    space: i32,
     /// Ticks between a bottom dweller's chances to swim (0: it can't), and
     /// to burrow (0: it doesn't); see [`bottom`].
     swim_every: u64,
@@ -786,6 +795,11 @@ impl Creatures {
                 territory: s
                     .territory_cm
                     .map_or(0, |t| (t * crate::species::CELLS_PER_CM).round() as i32),
+                // Validated to 4..=400 cm.
+                #[allow(clippy::cast_possible_truncation)]
+                space: s
+                    .space_cm
+                    .map_or(0, |cm| (cm * crate::species::CELLS_PER_CM).round() as i32),
                 swim_every: every_ticks(s.swim_every),
                 burrow_every: every_ticks(s.burrow_every),
                 live: s.live_food,
@@ -1908,7 +1922,10 @@ impl World {
                 && c.fear == 0
                 && !matches!(
                     c.needs.action,
-                    needs::Action::Cover | needs::Action::Surface | needs::Action::ReturnHome
+                    needs::Action::Cover
+                        | needs::Action::Surface
+                        | needs::Action::ReturnHome
+                        | needs::Action::Roam
                 )
         }) {
             self.swim_step(&k, c, swim);
@@ -2069,6 +2086,12 @@ impl World {
             if c.retarget == 0 {
                 c.needs.give_up_home();
             }
+        }
+        // A roam that is blocked is given up, and the creature wanders on
+        // from a fresh target (a blocked swimmer frees itself by trying
+        // other aims, not by pressing on at one) until its next try.
+        if c.needs.action == needs::Action::Roam {
+            c.needs.give_up_roam();
         }
         if c.needs.action != needs::Action::ReturnHome {
             self.pick_target(k, c, rng);
@@ -2814,27 +2837,19 @@ impl World {
         }
     }
 
-    /// A random wander target inside the zone, and how long to keep it.
-    #[allow(clippy::many_single_char_names)] // cell maths
-    fn draw_target(&self, k: &Kind, c: &mut Creature, rng: &mut Pcg32) {
+    /// The columns and rows `[lo, hi)` of the body centres a wander target
+    /// may take: the whole zone inside the walls, or for a home owner the
+    /// span round its home, and for a territorial fish its territory's rows.
+    fn wander_bounds(&self, k: &Kind, c: &Creature) -> ((i64, i64), (i64, i64)) {
         let (top, bottom) = zone(k, self.surface_row, self.height);
         let w = to_i64(self.width);
-        let span = |lo: i64, hi: i64, rng: &mut Pcg32| {
-            if hi <= lo {
-                return i64::midpoint(lo, hi);
-            }
-            let n = u64::try_from(hi - lo).unwrap_or(1);
-            lo + i64::try_from(u64::from(rng.next_u32()) % n).unwrap_or(0)
-        };
         // Body centres that keep the whole body inside the zone and walls.
         let (hw, hh) = (i64::from(k.w / 2 + 1), i64::from(k.h / 2));
         // A home owner wanders only near its home.
-        let (x0, x1) =
-            home_span(k, c).map_or((hw, w - hw), |(lo, hi)| (lo.max(hw), hi.min(w - hw)));
-        let x = span(x0, x1, rng);
+        let columns = home_span(k, c).map_or((hw, w - hw), |(lo, hi)| (lo.max(hw), hi.min(w - hw)));
         // A territorial fish keeps to rows within its territory, too.
         let (y0, y1) = (to_i64(top) + hh, to_i64(bottom) - hh);
-        let (y0, y1) = match c.home {
+        let rows = match c.home {
             Some((_, hy)) if k.territory > 0 => {
                 let r = i64::from(k.territory);
                 let (lo, hi) = (y0.max(i64::from(hy) - r), y1.min(i64::from(hy) + r + 1));
@@ -2842,6 +2857,21 @@ impl World {
             }
             _ => (y0, y1),
         };
+        (columns, rows)
+    }
+
+    /// A random wander target inside the zone, and how long to keep it.
+    #[allow(clippy::many_single_char_names)] // cell maths
+    fn draw_target(&self, k: &Kind, c: &mut Creature, rng: &mut Pcg32) {
+        let span = |lo: i64, hi: i64, rng: &mut Pcg32| {
+            if hi <= lo {
+                return i64::midpoint(lo, hi);
+            }
+            let n = u64::try_from(hi - lo).unwrap_or(1);
+            lo + i64::try_from(u64::from(rng.next_u32()) % n).unwrap_or(0)
+        };
+        let ((x0, x1), (y0, y1)) = self.wander_bounds(k, c);
+        let x = span(x0, x1, rng);
         let zone_rows = (y0, y1);
         // Every other swimmer's target is near its favourite depth: a
         // fifth of the rows either side of its own spot in the range.

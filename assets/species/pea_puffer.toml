@@ -17,10 +17,18 @@ diet = ["bloodworm", "brine_shrimp"]
 prey_cm = 1.0
 territory_cm = 5
 
+# How far it wants to range (cm of recent extent): the least of any fish
+# here, as a 3 cm fish that hovers in a 5 cm claim.
+space_cm = 5
+
 [needs]
 # Values hunting nearly as much as defending its small claim.
 hunger = 175
 territory = 185
+# Space (25) weighs below Territory (185) and Hunger (175): a roam is
+# worth at most 25, so defending its claim and a meal both come first.
+# A roam stays inside its claim.
+space = 25
 
 [breeding]
 mode = "eggs"

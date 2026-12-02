@@ -19,9 +19,19 @@ waste_every = 45
 
 # Browses freely across mid-water and regroups across the wider gaps of a
 # large-bodied shoal when fed.
+# How far it wants to range (cm of recent extent): the most of any fish
+# here, as a 13 cm swimmer that makes use of a whole tank. In a tank
+# under about a metre across it stays short of it, which Inspect shows.
+space_cm = 100
+
 [needs]
 hunger = 180
 social = 90
+# Space (55) is the largest pull of any, and still below a meal and above
+# its mates' company (20): a roam must beat that, so a goldfish roams once
+# it has covered under about half of its range, then goes back to its
+# shoal as Social draws it when it is more than four body lengths off.
+space = 55
 
 [breeding]
 mode = "eggs"

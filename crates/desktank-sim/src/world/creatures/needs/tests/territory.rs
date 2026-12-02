@@ -196,6 +196,11 @@ fn inspect_and_save_follow_an_intrusion_and_recovery() {
                 need: Need::Air,
                 satisfaction: card.needs[2].satisfaction,
             }))
+            // Every territorial species wants room to roam, and it starts full.
+            .chain([NeedReading {
+                need: Need::Space,
+                satisfaction: 100,
+            }])
             .collect::<Vec<_>>(),
             "{name}"
         );

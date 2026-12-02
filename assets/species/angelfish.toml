@@ -16,10 +16,20 @@ diet = ["flake_food", "sinking_pellet", "bloodworm", "brine_shrimp"]
 prey_cm = 2.0
 territory_cm = 12
 
+# How far it wants to range (cm of recent extent). An adult keeps to the
+# 12 cm radius of its claim, whose extent is at most about 34 cm and a
+# fish that crosses it twice a minute holds about 12, so this is how well
+# it patrols its claim. (A young one with no claim has the whole tank.)
+space_cm = 12
+
 [needs]
 # Eats readily, but puts more weight on defending its patch.
 hunger = 145
 territory = 175
+# Space (35) weighs against Territory (175) and Hunger (145): a roam
+# is worth at most 35, so a rival in the claim or a meal still comes first.
+# A roam stays inside the claim.
+space = 35
 
 [breeding]
 mode = "eggs"

@@ -314,8 +314,12 @@ fn individuals_differ_at_each_species_food_and_air_crossover() {
 #[test]
 fn inspect_lists_the_air_bar_last_and_it_refills_after_a_breath() {
     let order = [
-        ("betta", 20, &["Hunger", "Territory", "Air"][..]),
-        ("honey_gourami", 30, &["Hunger", "Shelter", "Air"][..]),
+        ("betta", 20, &["Hunger", "Territory", "Air", "Space"][..]),
+        (
+            "honey_gourami",
+            30,
+            &["Hunger", "Shelter", "Air", "Space"][..],
+        ),
         ("african_dwarf_frog", 70, &["Hunger", "Air"][..]),
         ("common_frog", 14, &["Hunger", "Air"][..]),
         ("axolotl", 96, &["Hunger", "Shelter", "Air"][..]),

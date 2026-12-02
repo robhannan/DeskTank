@@ -19,7 +19,8 @@ pub(crate) struct Save {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct NeedState {
     /// Action codes (the low three bits) are as in [`super::v20`], with 5
-    /// for Patrol, 6 for Surface and 7 for `ReturnHome`. For a blocked walker
+    /// for Patrol, 6 for Surface and 7 for `ReturnHome`. A roam is the wander
+    /// code (3) with the roaming bit set in the Space byte. For a blocked walker
     /// or crawler the five bits above them hold the low bits of what it saw
     /// of the plants in reach.
     pub action: u8,
@@ -31,13 +32,15 @@ pub(crate) struct NeedState {
     /// (how stale a facultative gulper's last gulp is; an obligate
     /// air-breather's Air bar follows its saved breath timer, so its slot
     /// is zero), Breeding (reserved), Home (the away pressure of a creature
-    /// with a home) and Space (reserved). Unused slots are zero. The
+    /// with a home) and Space (flags: bit 0, the action is a roam; bit 1, a
+    /// roam was given up until its next try). Unused slots are zero. The
     /// top bit of the exposure byte (which only reaches 100) marks a walker
     /// or crawler whose last walk in search of cover found none it could
     /// reach; the top bit of the Home byte (which only reaches 100) marks
     /// a crab that gave up a blocked walk home until its next try.
     pub observations: [u8; 7],
-    /// Reserved for Space: min x, max x, min y, max y in coarse cells.
-    /// All four are zero until used.
+    /// The roaming extent of a creature with a Space need: min x, max x,
+    /// min y, max y in coarse cells of four cells, counted from 1. All four
+    /// are zero before its first look, and for a species without Space.
     pub space_bounds: [u16; 4],
 }

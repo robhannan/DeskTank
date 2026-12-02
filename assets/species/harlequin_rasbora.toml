@@ -24,9 +24,16 @@ diet = ["flake_food", "bloodworm", "brine_shrimp"]
 
 # Like a neon tetra: keeps up with the school after a bite and breaks away
 # for food when hungry.
+# How far the school wants to range (cm of recent extent): a little more
+# than the neon tetra, as a 4.5 cm fish.
+space_cm = 25
+
 [needs]
 hunger = 180
 social = 100
+# Space (20), as for the neon tetra: only the school's lead roams, and
+# only when the school has covered under about half of its range.
+space = 20
 
 # Lays its eggs under broad leaves; they hatch in about a day.
 # Broods are scaled down for a desktop tank; days are on the life clock.

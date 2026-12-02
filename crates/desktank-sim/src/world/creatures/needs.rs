@@ -34,6 +34,10 @@ pub enum Need {
     /// How near home the creature has kept: full at home, emptying with the
     /// time spent away from its home span.
     Home,
+    /// How far the creature has roamed lately: full once the box of places
+    /// it has visited spans the range its species wants, emptying as that
+    /// extent decays.
+    Space,
     /// How well the light where a plant grows suits its species (a plant's
     /// care factor, [`World::plant_needs`]): full at the species' optimum,
     /// less above and below it.
@@ -57,6 +61,7 @@ impl Need {
             Self::Territory => "Territory",
             Self::Air => "Air",
             Self::Home => "Home",
+            Self::Space => "Space",
             Self::Light => "Light",
             Self::Co2 => "CO₂",
             Self::Nutrients => "Nutrients",
@@ -216,6 +221,42 @@ pub(super) const HOME_PATIENCE: u32 = 12 * TICKS_PER_SECOND;
 const HOME_RETRY: u64 = 45 * TICKS_PER_SECOND as u64;
 const HOME_RETRY_WINDOW: u64 = 2 * super::pursuit::SENSE_EVERY;
 
+/// A coarse cell of the roaming extent, in cells a side (2 cm): the box of
+/// places a creature has visited is kept in these, counted from 1 so that a
+/// box of zeros means none has been started.
+const SPACE_CELL: i64 = 4;
+/// Ticks between looks at where a creature is, for its roaming extent, at
+/// a tick of its own (the pursuit sense cadence).
+const SPACE_SAMPLE: u64 = super::pursuit::SENSE_EVERY;
+/// Ticks between steps of the extent's decay, at a look: every edge of the
+/// box moves a coarse cell towards the creature, so an extent left alone
+/// has shrunk to nothing in a few minutes.
+const SPACE_DECAY: u64 = 8 * TICKS_PER_SECOND as u64;
+/// The least room, in cells, a roam must be able to add to the box on one
+/// side for the creature to set out: a trip for less isn't worth the name.
+const ROAM_MIN_ROOM: i64 = 3 * SPACE_CELL;
+/// A new roam is a choice only once it is worth more than wandering by more
+/// than the jitter, and once underway it keeps a lead of one jitter over
+/// the alternatives, so a deficit just past what a creature puts up with
+/// does not flip a decision every second.
+const ROAM_STICK: u64 = CHOICE_JITTER as u64;
+/// A roam trip may take this many percent of the time the creature needs to
+/// swim to its target at its cruising pace, and [`ROAM_SLACK`] more. Each
+/// tick it makes no headway (see [`tire_roam`]) takes [`ROAM_STALL_COST`]
+/// more ticks off, and one blocked outright is given up at once.
+const ROAM_PATIENCE: u32 = 150;
+const ROAM_SLACK: u32 = 6 * TICKS_PER_SECOND;
+const ROAM_STALL_COST: u32 = 5;
+/// A creature that gave up a roam tries again at a phase of its own every
+/// minute and a half, in a window of two looks, as a crab does its walk home.
+const ROAM_RETRY: u64 = 90 * TICKS_PER_SECOND as u64;
+const ROAM_RETRY_WINDOW: u64 = 2 * SPACE_SAMPLE;
+/// Where the bits of a saved Space byte are: the action is a roam (saved as
+/// a wander, as the action's three bits have no room for another code) and
+/// a roam was given up.
+const ROAMING_BIT: u8 = 1;
+const GAVE_UP_ROAM_BIT: u8 = 2;
+
 // Searches for cover begun on this thread: walks along a bed or surface,
 // and scans of open water (tests bound their cost).
 #[cfg(test)]
@@ -238,6 +279,21 @@ pub(super) enum Action {
     Surface = 6,
     /// Walks back along the bed to the home span.
     ReturnHome = 7,
+    /// Swims a long way to a distant target on the side that adds most to
+    /// the roaming extent. Saved as a wander with a bit set in the Space
+    /// byte, as the action's three saved bits are all used.
+    Roam = 8,
+}
+
+impl Action {
+    /// The action's saved code, of three bits: a roam is a wander (see
+    /// [`ROAMING_BIT`]).
+    const fn code(self) -> u8 {
+        match self {
+            Self::Roam => Self::Wander as u8,
+            action => action as u8,
+        }
+    }
 }
 
 pub(super) struct ShoalCompany {
@@ -277,6 +333,28 @@ pub(super) struct State {
     /// [`HOME_RETRY`]) or until it is back inside its span. It rides in the
     /// top bit of the saved Home byte, which only reaches [`PERCENT`].
     gave_up_home: bool,
+    /// The recent roaming extent: the box of places the creature has visited
+    /// lately, as min x, max x, min y, max y in coarse cells (see
+    /// [`SPACE_CELL`]); all zero until the first look. It is drawn in at a
+    /// steady rate (see [`SPACE_DECAY`]) and out by where the creature goes.
+    space: [u16; 4],
+    /// A creature that was out on a roam too long, or blocked on it, and
+    /// gave the trip up: it wanders and does the rest until its next try
+    /// (see [`ROAM_RETRY`]). It rides in the Space byte.
+    gave_up_roam: bool,
+}
+
+/// The bits of a saved state that ride in spare bits of other bytes, and the
+/// roaming extent: what [`State::build`] takes besides the observations.
+#[derive(Clone, Copy, Default)]
+#[allow(clippy::struct_excessive_bools)] // independent saved bits
+struct Spare {
+    blocked: bool,
+    seen: u8,
+    gave_up_home: bool,
+    roaming: bool,
+    gave_up_roam: bool,
+    space: [u16; 4],
 }
 
 impl State {
@@ -316,7 +394,7 @@ impl State {
 
     fn encode(self) -> NeedState {
         NeedState {
-            action: self.action as u8 | (self.seen & 0x1F) << ACTION_BITS,
+            action: self.action.code() | (self.seen & 0x1F) << ACTION_BITS,
             remaining: self.remaining | (self.seen >> 5) << REMAINING_BITS,
             observations: [
                 self.social,
@@ -330,24 +408,35 @@ impl State {
                     } else {
                         0
                     },
-                0,
+                if self.action == Action::Roam {
+                    ROAMING_BIT
+                } else {
+                    0
+                } | if self.gave_up_roam {
+                    GAVE_UP_ROAM_BIT
+                } else {
+                    0
+                },
             ],
-            space_bounds: [0; 4],
+            space_bounds: self.space,
         }
     }
 
     /// A state saved by v24, which may be `blocked` (and have `seen` the
-    /// plants then) in the spare bits of its bytes.
+    /// plants then) in the spare bits of its bytes, or be roaming.
     fn decode(saved: NeedState) -> Option<Self> {
         let NeedState {
             action,
             remaining,
-            observations: [social, exposure, territory_pressure, air, 0, home, 0],
-            space_bounds: [0, 0, 0, 0],
+            observations: [social, exposure, territory_pressure, air, 0, home, space],
+            space_bounds,
         } = saved
         else {
             return None;
         };
+        if space & !(ROAMING_BIT | GAVE_UP_ROAM_BIT) != 0 {
+            return None;
+        }
         let seen = action >> ACTION_BITS | (remaining >> REMAINING_BITS) << 5;
         Self::build(
             action & ((1 << ACTION_BITS) - 1),
@@ -359,9 +448,14 @@ impl State {
                 air,
                 home & !GAVE_UP_HOME_BIT,
             ],
-            exposure & BLOCKED_BIT != 0,
-            seen,
-            home & GAVE_UP_HOME_BIT != 0,
+            Spare {
+                blocked: exposure & BLOCKED_BIT != 0,
+                seen,
+                gave_up_home: home & GAVE_UP_HOME_BIT != 0,
+                roaming: space & ROAMING_BIT != 0,
+                gave_up_roam: space & GAVE_UP_ROAM_BIT != 0,
+                space: space_bounds,
+            },
         )
     }
 
@@ -369,14 +463,21 @@ impl State {
         action: u8,
         remaining: u8,
         [social, exposure, territory_pressure, air, home]: [u8; 5],
-        blocked: bool,
-        seen: u8,
-        gave_up_home: bool,
+        spare: Spare,
     ) -> Option<Self> {
+        let Spare {
+            blocked,
+            seen,
+            gave_up_home,
+            roaming,
+            gave_up_roam,
+            space,
+        } = spare;
         let action = match action {
             0 => Action::Idle,
             1 => Action::Forage,
             2 => Action::School,
+            3 if roaming => Action::Roam,
             3 => Action::Wander,
             4 => Action::Cover,
             5 => Action::Patrol,
@@ -384,14 +485,19 @@ impl State {
             7 => Action::ReturnHome,
             _ => return None,
         };
-        (social <= PERCENT
+        // A box is kept in order, or not started.
+        let boxed = space == [0; 4]
+            || (space[0] >= 1 && space[0] <= space[1] && space[2] >= 1 && space[2] <= space[3]);
+        (boxed
+            && social <= PERCENT
             && exposure <= PERCENT
             && territory_pressure <= PERCENT
             && air <= PERCENT
             && home <= PERCENT
             && remaining <= MAX_COMMITMENT
             && (remaining != 0 || action == Action::Idle)
-            && (blocked || seen == 0))
+            && (blocked || seen == 0)
+            && (!roaming || (action == Action::Roam && !gave_up_roam)))
             .then_some(Self {
                 action,
                 remaining,
@@ -403,6 +509,8 @@ impl State {
                 air,
                 home,
                 gave_up_home,
+                space,
+                gave_up_roam,
             })
     }
 
@@ -428,9 +536,7 @@ impl State {
             action,
             remaining,
             [social, exposure, 0, 0, 0],
-            false,
-            0,
-            false,
+            Spare::default(),
         )
     }
 
@@ -471,6 +577,39 @@ impl State {
                 h.write(b"g");
             }
         }
+        if weights.is_some_and(|w| w.space > 0) {
+            for edge in self.space {
+                h.write(&edge.to_le_bytes());
+            }
+            if self.gave_up_roam {
+                h.write(b"r");
+            }
+        }
+    }
+
+    /// Whether a roaming extent has been started (see [`State::space`]).
+    fn has_extent(self) -> bool {
+        self.space != [0; 4]
+    }
+
+    /// Whether the roaming extent, if there is one, lies inside a tank whose
+    /// last coarse column and row are `(columns, rows)`.
+    fn space_within(self, (columns, rows): (u16, u16)) -> bool {
+        !self.has_extent() || (self.space[1] <= columns && self.space[3] <= rows)
+    }
+
+    /// The diagonal of the roaming extent in cells.
+    fn extent(self) -> i64 {
+        let [x0, x1, y0, y1] = self.space.map(i64::from);
+        let (w, h) = ((x1 - x0) * SPACE_CELL, (y1 - y0) * SPACE_CELL);
+        (w * w + h * h).isqrt()
+    }
+
+    /// Gives up the roam: drops the decision and keeps off roaming until the
+    /// next try (see [`ROAM_RETRY`]).
+    pub(super) fn give_up_roam(&mut self) {
+        self.interrupt();
+        self.gave_up_roam = true;
     }
 }
 
@@ -499,6 +638,8 @@ fn allowed(
         && (w.home > 0 || (state.action != Action::ReturnHome && state.home == 0))
         && (homed || (state.action != Action::ReturnHome && state.home == 0))
         && (!state.gave_up_home || (w.home > 0 && homed))
+        && (w.space > 0
+            || (state.action != Action::Roam && !state.has_extent() && !state.gave_up_roam))
 }
 
 /// Points `c` at the cover it chose, or drops the aim of one it has left.
@@ -582,6 +723,67 @@ pub(super) fn home_target(k: &Kind, c: &Creature) -> Option<(i32, i32, i32)> {
     Some((centre_of(i64::from(hx)), c.y, k.cruise))
 }
 
+/// The coarse cell (counted from 1) that column or row `v` (1/256 cells) is in.
+fn coarse(v: i32) -> u16 {
+    u16::try_from(i64::from(v >> 8).max(0) / SPACE_CELL + 1).unwrap_or(u16::MAX)
+}
+
+/// How far `c` has roamed lately, against how far its species wants it to,
+/// from 0 to 100. A creature that hasn't looked yet has no deficit.
+fn space_satisfaction(k: &Kind, c: &Creature) -> u8 {
+    if !c.needs.has_extent() {
+        return PERCENT;
+    }
+    let reached = c.needs.extent() * i64::from(PERCENT) / i64::from(k.space.max(1));
+    u8::try_from(reached.min(i64::from(PERCENT))).unwrap_or(PERCENT)
+}
+
+/// Takes patience off a roam that isn't getting anywhere: pressed against
+/// something and sliding along it, or held up some other way, it moves
+/// towards its target slower than a quarter of its cruising pace. (One that
+/// can't move at all is given up by `World::blocked_steering`.)
+pub(super) fn tire_roam(k: &Kind, c: &mut Creature) {
+    if c.needs.action != Action::Roam {
+        return;
+    }
+    let (dx, dy) = (c.tx - c.x, c.ty - c.y);
+    let towards =
+        (i64::from(c.vx) * i64::from(dx) + i64::from(c.vy) * i64::from(dy)) / dist(dx, dy).max(1);
+    if towards < i64::from(k.cruise) / 4 {
+        c.retarget = c.retarget.saturating_sub(ROAM_STALL_COST);
+    }
+}
+
+/// What the food `distance` away is worth to a creature of `hunger` weight.
+fn forage_score(c: &Creature, weights: NeedWeights, hunger: u64, distance: i64) -> u64 {
+    let score = benefit(appetite(c) * hunger / 100, distance);
+    // A hunt already passed the hunger and sensing checks.
+    // Keep chasing prey when the only alternative is wandering.
+    if weights.territory > 0 && c.quarry.is_some() && c.food.is_none() {
+        score.max(WANDER_SCORE + u64::from(CHOICE_JITTER))
+    } else {
+        score
+    }
+}
+
+/// Ends a roam that is over: reached, dropped, or out of patience short of
+/// its target, which is given up.
+fn end_roam(c: &mut Creature) {
+    if c.needs.action == Action::Roam && !roam_underway(c) {
+        if c.retarget == 0 && dist(c.tx - c.x, c.ty - c.y) > REACHED {
+            c.needs.give_up_roam();
+        } else {
+            c.needs.interrupt();
+        }
+    }
+}
+
+/// Whether `c`'s roam still has a trip to make: its target is not reached
+/// and its patience (in its retarget counter) is not spent.
+fn roam_underway(c: &Creature) -> bool {
+    c.needs.action == Action::Roam && c.retarget > 0 && dist(c.tx - c.x, c.ty - c.y) > REACHED
+}
+
 fn satiety_percent(c: &Creature) -> u8 {
     u8::try_from(u32::from(c.satiety.min(FULL)) * u32::from(PERCENT) / u32::from(FULL))
         .unwrap_or(PERCENT)
@@ -610,7 +812,7 @@ fn benefit(score: u64, distance: i64) -> u64 {
     score * 48 / (48 + distance.unsigned_abs() / u64::from(ONE.unsigned_abs()))
 }
 
-fn pick_action(candidates: [(Action, Option<u64>); 6], rng: &mut Pcg32) -> Action {
+fn pick_action(candidates: [(Action, Option<u64>); 7], rng: &mut Pcg32) -> Action {
     // Idle uses the wander steering too, but reconsiders as soon as an
     // opportunity appears.
     let jitter = |rng: &mut Pcg32| u64::from(rng.next_u32() % CHOICE_JITTER);
@@ -642,6 +844,7 @@ impl World {
             Need::Territory,
             Need::Air,
             Need::Home,
+            Need::Space,
         ]
         .into_iter()
         .filter(|&need| weights.supports(need))
@@ -656,6 +859,9 @@ impl World {
                     .kind(c.species)
                     .map_or(PERCENT, |k| self.air_satisfaction(k, c)),
                 Need::Home => PERCENT.saturating_sub(c.needs.home),
+                Need::Space => self
+                    .grown_kind(c)
+                    .map_or(PERCENT, |k| space_satisfaction(&k, c)),
                 Need::Light | Need::Co2 | Need::Nutrients => 0,
             },
         })
@@ -695,6 +901,178 @@ impl World {
         } else {
             c.needs.home.saturating_sub(HOME_STEP)
         };
+    }
+
+    /// The last coarse column and row of the tank.
+    fn coarse_limits(&self) -> (u16, u16) {
+        let last = |side: usize| coarse(i32::try_from(side.saturating_sub(1) << 8).unwrap_or(0));
+        (last(self.width), last(self.height))
+    }
+
+    /// A look at where the creature is, at a tick of its own: the box of
+    /// places it has visited reaches out to take it in, and every
+    /// [`SPACE_DECAY`] ticks draws in a coarse cell on each side towards it.
+    /// A creature that hasn't looked before starts with the strip of its
+    /// species' range that it is in, as full as a new creature's other
+    /// needs are, drawn in as any other (and as short as the tank is, where
+    /// the tank is too small for it).
+    pub(super) fn observe_space(&self, k: &Kind, c: &mut Creature) {
+        if k.needs.is_none_or(|w| w.space == 0)
+            || !(self.tick + u64::from(c.id.0)).is_multiple_of(SPACE_SAMPLE)
+        {
+            return;
+        }
+        let (columns, rows) = self.coarse_limits();
+        let (x, y) = (coarse(c.x).min(columns), coarse(c.y).min(rows));
+        if !c.needs.has_extent() {
+            let cells = u64::from(k.space.max(1).cast_unsigned());
+            let width =
+                u16::try_from(cells.div_ceil(SPACE_CELL.cast_unsigned())).unwrap_or(columns);
+            let lo = x.saturating_sub(width / 2).max(1);
+            let hi = (lo + width).min(columns);
+            c.needs.space = [hi.saturating_sub(width).max(1), hi, y, y];
+            return;
+        }
+        let draw_in = (self.tick + u64::from(c.id.0)).is_multiple_of(SPACE_DECAY);
+        let edges = |lo: u16, hi: u16, at: u16| {
+            if draw_in {
+                ((lo + 1).min(at), hi.saturating_sub(1).max(at))
+            } else {
+                (lo.min(at), hi.max(at))
+            }
+        };
+        let [x0, x1, y0, y1] = c.needs.space;
+        let ((x0, x1), (y0, y1)) = (edges(x0, x1, x), edges(y0, y1, y));
+        c.needs.space = [x0, x1, y0, y1];
+    }
+
+    /// A creature that gave up a roam leaves it alone until its next try.
+    fn retry_roam(&self, c: &mut Creature) {
+        if c.needs.gave_up_roam && (self.tick + u64::from(c.id.0)) % ROAM_RETRY < ROAM_RETRY_WINDOW
+        {
+            c.needs.gave_up_roam = false;
+        }
+    }
+
+    /// How much room each side of `c`'s extent has to grow, in cells: left,
+    /// right, up and down, to the edge of where its wander targets may be. A
+    /// bottom walker keeps to its row, so it has none up or down.
+    fn roam_room(&self, k: &Kind, c: &Creature) -> [i64; 4] {
+        let ((x0, x1), (y0, y1)) = self.wander_bounds(k, c);
+        let [bx0, bx1, by0, by1] = c.needs.space.map(i64::from);
+        let vertical = k.zone != Zone::Bottom;
+        [
+            ((bx0 - 1) * SPACE_CELL - x0).max(0),
+            (x1 - bx1 * SPACE_CELL).max(0),
+            if vertical {
+                ((by0 - 1) * SPACE_CELL - y0).max(0)
+            } else {
+                0
+            },
+            if vertical {
+                (y1 - by1 * SPACE_CELL).max(0)
+            } else {
+                0
+            },
+        ]
+    }
+
+    /// What a roam is worth to `c`: the deficit in its Space, by its
+    /// species' weight and its own (85–115%), if there is room to grow its
+    /// extent and it isn't leaving one it gave up. Like a trip to the
+    /// surface it is made whatever its length, so there is no distance
+    /// discount. A new roam is a choice only once it is worth more than
+    /// wandering by more than the jitter, and one underway keeps a lead
+    /// over the alternatives, so a deficit near the threshold doesn't flip
+    /// the decision every second.
+    fn roam_option(&self, k: &Kind, c: &Creature) -> Option<u64> {
+        let weights = k.needs.filter(|w| w.space > 0)?;
+        if c.needs.gave_up_roam || !c.needs.has_extent() {
+            return None;
+        }
+        let weight = self
+            .quirks(c)
+            .scale(salt::SPACE_WEIGHT, 85, 115, u64::from(weights.space));
+        let mut score = u64::from(PERCENT - space_satisfaction(k, c)) * weight / 100;
+        // A shoaler's wander targets are drawn near its mates, and a roam
+        // leaves them behind: it must be worth more than their company.
+        if k.shoaling && weights.social > 0 {
+            score = score.saturating_sub(SHOAL_COMPANY);
+        }
+        let underway = roam_underway(c);
+        if !underway && score < WANDER_SCORE + u64::from(CHOICE_JITTER) {
+            return None;
+        }
+        self.roam_room(k, c)
+            .iter()
+            .any(|&room| room >= ROAM_MIN_ROOM)
+            .then_some(if underway { score + ROAM_STICK } else { score })
+    }
+
+    /// Sets `c` out on a new roam: a target on the side with the most room
+    /// to grow its extent (a vertical side counts half, as a fish goes
+    /// along the tank more easily than up and down it), in the far half of
+    /// that room, across the rest of the range as a wander target is. Its
+    /// patience is a multiple of the time the trip takes at cruise. Returns
+    /// whether it found one.
+    fn commit_roam(&self, k: &Kind, c: &mut Creature, rng: &mut Pcg32) -> bool {
+        let room = self.roam_room(k, c);
+        let sides = if rng.next_u32().is_multiple_of(2) {
+            [0, 1, 2, 3]
+        } else {
+            [1, 0, 3, 2]
+        };
+        // The last of several equal sides: the order above is the tie-break.
+        let Some(side) = sides
+            .into_iter()
+            .max_by_key(|&i| if i < 2 { room[i] } else { room[i] / 2 })
+            .filter(|&i| room[i] >= ROAM_MIN_ROOM)
+        else {
+            return false;
+        };
+        let ((x0, x1), (y0, y1)) = self.wander_bounds(k, c);
+        let [bx0, bx1, by0, by1] = c.needs.space.map(i64::from);
+        let mut span = |lo: i64, hi: i64| {
+            let n = u64::try_from(hi - lo).unwrap_or(0).max(1);
+            lo + i64::try_from(u64::from(rng.next_u32()) % n).unwrap_or(0)
+        };
+        // How far past the edge of the extent: from half the room to all of it.
+        let reach = span(room[side] / 2, room[side]);
+        let (x, y) = match side {
+            0 => ((bx0 - 1) * SPACE_CELL - reach, span(y0, y1)),
+            1 => (bx1 * SPACE_CELL + reach, span(y0, y1)),
+            2 => (span(x0, x1), (by0 - 1) * SPACE_CELL - reach),
+            _ => (span(x0, x1), by1 * SPACE_CELL + reach),
+        };
+        (c.tx, c.ty) = (
+            centre_of(x.clamp(x0, (x1 - 1).max(x0))),
+            centre_of(y.clamp(y0, (y1 - 1).max(y0))),
+        );
+        let trip = u32::try_from(dist(c.tx - c.x, c.ty - c.y) / i64::from(k.cruise.max(1)))
+            .unwrap_or(u32::MAX);
+        c.retarget = (trip / 100)
+            .saturating_mul(ROAM_PATIENCE)
+            .saturating_add(trip % 100 * ROAM_PATIENCE / 100)
+            .saturating_add(ROAM_SLACK);
+        true
+    }
+
+    /// A roam already underway keeps its target; a new one draws it, and a
+    /// roam with nowhere to go is a wander.
+    fn begin_roam(&self, k: &Kind, c: &mut Creature, action: Action, rng: &mut Pcg32) -> Action {
+        if action == Action::Roam && !roam_underway(c) && !self.commit_roam(k, c, rng) {
+            Action::Wander
+        } else {
+            action
+        }
+    }
+
+    /// Whether `c` is the lead of its school (or of a part of it that has
+    /// divided off), which the others follow wherever it goes.
+    fn leads_school(&self, c: &Creature) -> bool {
+        let all = &self.creatures.school[usize::from(c.species.0)];
+        all.binary_search_by_key(&c.id, |m| m.id)
+            .is_ok_and(|i| all[i].head == c.id)
     }
 
     /// A crab that gave up the walk home leaves it alone until its next
@@ -808,6 +1186,8 @@ impl World {
             return Action::Patrol;
         }
         self.retry_home(k, c);
+        self.retry_roam(c);
+        end_roam(c);
         let food = food.filter(|_| weights.hunger > 0);
         let drive = intruder.filter(|_| c.quarry.is_some() || c.pursuit == 0);
         let patrol = weights.territory > 0 && Self::browses_claim(c);
@@ -819,6 +1199,7 @@ impl World {
         let air = self.surface_option(k, c, weights.air);
         let surface = air.is_some();
         let homeward = !c.needs.gave_up_home && (home_available(k, c) || home_underway(k, c));
+        let roam = self.roam_option(k, c);
         let feasible = match c.needs.action {
             // An idle fish that has had enough of open water looks for cover
             // on its shelter-sample cadence rather than carrying on.
@@ -836,6 +1217,7 @@ impl World {
             Action::Patrol => patrol && c.quarry.is_none(),
             Action::Surface => surface,
             Action::ReturnHome => homeward,
+            Action::Roam => roam.is_some(),
         };
         if drive.is_none() && feasible && c.needs.remaining > 1 {
             c.needs.remaining -= 1;
@@ -854,17 +1236,10 @@ impl World {
         let q = self.quirks(c);
         let hunger = q.scale(salt::HUNGER_WEIGHT, 85, 115, u64::from(weights.hunger));
         let sociability = q.scale(salt::SOCIAL_WEIGHT, 85, 115, u64::from(weights.social));
-        let forage = food.map(|(x, y, _)| {
-            let score = benefit(appetite(c) * hunger / 100, dist(c.x - x, c.y - y));
-            // A hunt already passed the hunger and sensing checks.
-            // Keep chasing prey when the only alternative is wandering.
-            if weights.territory > 0 && c.quarry.is_some() && c.food.is_none() {
-                score.max(WANDER_SCORE + u64::from(CHOICE_JITTER))
-            } else {
-                score
-            }
-        });
-        let school = nearest.filter(|_| school_available).map(|distance| {
+        let forage = food.map(|(x, y, _)| forage_score(c, weights, hunger, dist(c.x - x, c.y - y)));
+        // The school follows its lead wherever it roams.
+        let kept = school_available && !(roam.is_some() && k.schooling && self.leads_school(c));
+        let school = nearest.filter(|_| kept).map(|distance| {
             // Even a satisfied fish can maintain contact with its school.
             let company = if k.shoaling { SHOAL_COMPANY } else { COMPANY };
             benefit(
@@ -884,10 +1259,12 @@ impl World {
                 (Action::Patrol, territory),
                 (Action::Surface, air),
                 (Action::ReturnHome, home),
+                (Action::Roam, roam),
             ],
             rng,
         );
         let remaining = MAX_COMMITMENT - u8::try_from(rng.next_u32() % 8).unwrap_or(0);
+        let action = self.begin_roam(k, c, action, rng);
         commit_cover(k, c, action, cover, remaining);
         commit_forage(k, c, action);
         commit_home(c, action);
@@ -1145,6 +1522,15 @@ impl World {
             .collect()
     }
 
+    /// Clears every creature's roaming extent, as a save made before there
+    /// was one has none.
+    #[cfg(test)]
+    pub(crate) fn forget_roaming(&mut self) {
+        for c in &mut self.creatures.list {
+            c.needs.space = [0; 4];
+        }
+    }
+
     #[cfg(test)]
     pub(in crate::world) fn save_legacy_needs(&self) -> Vec<[u8; 3]> {
         self.creatures
@@ -1175,6 +1561,7 @@ impl World {
                 "wrong number of creature need states".into(),
             ));
         }
+        let limits = self.coarse_limits();
         for (c, &encoded) in self.creatures.list.iter_mut().zip(saved) {
             let kind = self.creatures.kinds[usize::from(c.species.0)];
             let weights = kind.and_then(|k| k.needs);
@@ -1183,6 +1570,7 @@ impl World {
             let homed = c.home.is_some();
             let state = decode(encoded, weights)
                 .filter(|&state| allowed(weights, walks, gulper, homed, state))
+                .filter(|&state| state.space_within(limits))
                 .ok_or_else(|| SaveError::Invalid("invalid creature need state".into()))?;
             c.needs = state;
         }
@@ -1195,6 +1583,7 @@ mod tests {
     mod air;
     mod home;
     mod shelter;
+    mod space;
     mod territory;
 
     use super::super::{BITE, FITS_CALLS, FORAGE_GIVE_UP, SEARCH_EVERY, to_i64};
@@ -1642,6 +2031,11 @@ mod tests {
             if name == "kuhli_loach" {
                 expected.push("Shelter");
             }
+            // Free swimmers want room to roam too, which a school or shoal
+            // that is together does not need to do.
+            if !matches!(name, "corydoras" | "otocinclus" | "kuhli_loach") {
+                expected.push("Space");
+            }
             assert_eq!(labels, expected, "{name}");
         }
     }
@@ -1755,13 +2149,13 @@ mod tests {
         let (mut world, ids) = tank(&[(40, 160), (45, 160), (50, 160), (300, 160)]);
         world.creature_mut(ids[0]).unwrap().satiety = FULL / 2;
         world.tick();
-        assert_eq!(readings(&world, ids[0]), [49, 100]);
-        assert_eq!(readings(&world, ids[3]), [74, 0]);
+        assert_eq!(readings(&world, ids[0]), [49, 100, 100]);
+        assert_eq!(readings(&world, ids[3]), [74, 0, 100]);
         let betta = world.species().id("betta").unwrap();
         let betta = world.add_creature(betta, 40, 170).unwrap();
         // A new betta's first breath is a whole time between breaths away,
         // so its Air bar starts full.
-        assert_eq!(readings(&world, betta), [75, 100, 100]);
+        assert_eq!(readings(&world, betta), [75, 100, 100, 100]);
     }
 
     #[test]
@@ -1945,7 +2339,7 @@ mod tests {
         let materials = world.materials().clone();
         let older = World::from_v19(world.to_v19(), materials.clone()).unwrap();
         assert_eq!(older.creature(ids[0]).unwrap().needs, State::default());
-        assert_eq!(readings(&older, ids[0]), [74, 0]);
+        assert_eq!(readings(&older, ids[0]), [74, 0, 100]);
 
         // A tetra has no cover to take, so it can't save the action either.
         for invalid in [[5, 0, 0], [1, 0, 0], [0, 24, 0], [0, 0, 101], [4, 3, 0]] {
@@ -2075,11 +2469,17 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         // A solitary fish has no social need and a schooler has no shelter.
-        assert_eq!(labels(&world, gourami), ["Hunger", "Shelter", "Air"]);
-        assert_eq!(labels(&world, tetra), ["Hunger", "Social"]);
+        assert_eq!(
+            labels(&world, gourami),
+            ["Hunger", "Shelter", "Air", "Space"]
+        );
+        assert_eq!(labels(&world, tetra), ["Hunger", "Social", "Space"]);
         let betta = world.species().id("betta").unwrap();
         let betta = world.add_creature(betta, 80, 20).unwrap();
-        assert_eq!(labels(&world, betta), ["Hunger", "Territory", "Air"]);
+        assert_eq!(
+            labels(&world, betta),
+            ["Hunger", "Territory", "Air", "Space"]
+        );
     }
 
     #[test]
@@ -2092,7 +2492,11 @@ mod tests {
         // The breathers' Air bars read their breath timers: a new fish's
         // first breath is a whole time between breaths away, so they start
         // full like the rest.
-        let expected = [vec![75, 75], vec![75, 100, 100], vec![75, 100, 100]];
+        let expected = [
+            vec![75, 75, 100],
+            vec![75, 100, 100, 100],
+            vec![75, 100, 100, 100],
+        ];
         for (c, values) in world.creatures().iter().zip(expected) {
             assert_eq!(readings(&world, c.id()), values);
             assert!(
@@ -2153,6 +2557,7 @@ mod tests {
             territory: 0,
             air: 0,
             home: 0,
+            space: 0,
         });
         guppy
     }
@@ -2458,9 +2863,10 @@ mod tests {
         // Older saves, before any gourami had needs, start it sheltered.
         let older = World::from_v19(a.to_v19(), materials).unwrap();
         assert_eq!(state(&older, id), State::default());
-        let [hunger, _, air] = readings(&a, id)[..] else {
-            panic!("a gourami has Hunger, Shelter and Air");
+        let [hunger, _, air, _] = readings(&a, id)[..] else {
+            panic!("a gourami has Hunger, Shelter, Air and Space");
         };
-        assert_eq!(readings(&older, id), [hunger, 100, air]);
+        // ...and with a roaming extent not yet begun, comfortable in Space.
+        assert_eq!(readings(&older, id), [hunger, 100, air, 100]);
     }
 }

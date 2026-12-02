@@ -579,6 +579,7 @@ impl World {
         self.observe_shelter(k, c);
         self.observe_air(k, c);
         self.observe_home(k, c);
+        self.observe_space(k, c);
         let intruder = self.observe_territory(k, c);
         if let Some(target) = super::pursuit::flee_target(k, c) {
             c.needs.interrupt();
@@ -590,7 +591,9 @@ impl World {
         // pick it a band at random, too).
         let holding = matches!(
             c.needs.action,
-            super::needs::Action::Cover | super::needs::Action::ReturnHome
+            super::needs::Action::Cover
+                | super::needs::Action::ReturnHome
+                | super::needs::Action::Roam
         );
         if !holding && (c.retarget == 0 || dist(c.tx - c.x, c.ty - c.y) <= REACHED) {
             self.pick_target(k, c, rng);
@@ -598,6 +601,7 @@ impl World {
             // A walk home keeps its patience in the countdown, which only
             // being blocked wears down (see `World::blocked_steering`).
             c.retarget = c.retarget.saturating_sub(1);
+            super::needs::tire_roam(k, c);
         }
 
         if !k.curious
@@ -729,6 +733,12 @@ impl World {
             super::needs::Action::Cover => Some(self.cover_target(k, c)),
             super::needs::Action::Surface => self.gap_target(k, c),
             super::needs::Action::ReturnHome => super::needs::home_target(k, c),
+            // A roam keeps a curious fish's interest in the cursor, like a
+            // rival-free patrol, but is not given up for it.
+            super::needs::Action::Roam => self
+                .curious_cursor_target(k, c)
+                .filter(|_| k.curious)
+                .or_else(|| Some(self.wander_target(k, c))),
             super::needs::Action::Patrol => {
                 if let Some(target) = self.chase_target(k, c) {
                     self.steer_to_quarry_band(k, c);

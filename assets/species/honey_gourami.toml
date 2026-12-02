@@ -41,10 +41,18 @@ diet = ["flake_food", "bloodworm", "brine_shrimp", "sinking_pellet"]
 # fish that is only a little exposed, but a hungry fish near food or one
 # hiding from full exposure finishes first. It goes up whatever else it
 # wants once the breath is 30 s overdue.
+# How far it wants to range (cm of recent extent). A shy 4.5 cm fish,
+# but one that keeps to a surface plane and crosses a tank.
+space_cm = 30
+
 [needs]
 hunger = 150
 shelter = 120
 air = 130
+# Space (25) is below Shelter (120) and Hunger (150): a roam is worth at
+# most 25, and hiding from a full 90 points of exposure is worth about 70,
+# so an exposed gourami goes for the plants first.
+space = 25
 
 # A bubble nester; eggs hatch in about a day.
 # Broods are scaled down for a desktop tank; days are on the life clock.

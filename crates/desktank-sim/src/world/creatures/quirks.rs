@@ -54,6 +54,7 @@ pub(super) mod salt {
     pub const TERRITORY_WEIGHT: u64 = 0x5703;
     pub const AIR_WEIGHT: u64 = 0x5704;
     pub const HOME_WEIGHT: u64 = 0x5705;
+    pub const SPACE_WEIGHT: u64 = 0x5706;
 }
 
 /// Period of a creature's mood (how brisk it feels), in ticks.
@@ -222,6 +223,7 @@ mod tests {
             salt::TERRITORY_WEIGHT,
             salt::AIR_WEIGHT,
             salt::HOME_WEIGHT,
+            salt::SPACE_WEIGHT,
         ];
         let mut keys = std::collections::BTreeSet::new();
         for id in 1..300 {
