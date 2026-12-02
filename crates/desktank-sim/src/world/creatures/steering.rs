@@ -143,7 +143,7 @@ impl World {
         }
         self.choose_food(k, c, hungry);
         let food = c.food.map(|i| self.food_steering_target(k, c, i));
-        let shoal = (k.shoaling && weights.social > 0 && c.needs.wants_company())
+        let shoal = (k.shoaling && weights.social > 0 && c.needs.wants_company(food.is_some()))
             .then(|| self.shoal_company(k, c));
         match self.choose_need_action(k, c, food, shoal.as_ref(), rng) {
             super::needs::Action::Forage => food.map(|(x, y, _)| (x, y)),
@@ -552,7 +552,7 @@ impl World {
             let food = food.or_else(|| self.chase_target(k, c));
             // Only a decision, or keeping up with mates, needs the company: a
             // shoaler busy with something else skips the scan of its mates.
-            let shoal = (k.shoaling && weights.social > 0 && c.needs.wants_company())
+            let shoal = (k.shoaling && weights.social > 0 && c.needs.wants_company(food.is_some()))
                 .then(|| self.shoal_company(k, c));
             let action = self.choose_need_action(k, c, food, shoal.as_ref(), rng);
             let straying = c.stray > 0;

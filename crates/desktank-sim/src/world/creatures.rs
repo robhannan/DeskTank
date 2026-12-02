@@ -177,6 +177,14 @@ const DEPTH_SPEED: i32 = ONE / 4;
 #[allow(clippy::cast_possible_truncation)] // 40
 const DODGE_TICKS: u16 = TICKS_PER_SECOND as u16;
 
+/// Ticks a crawler foraging for food may go without getting any closer to
+/// it before it may take its scheduled swim there (10 s).
+const FORAGE_SWIM_AFTER: u32 = 10 * TICKS_PER_SECOND;
+/// Ticks without getting closer before a foraging crawler gives that food up
+/// and goes back to grazing (60 s: longer than the way round a tall rock,
+/// which only gets closer on the far side).
+const FORAGE_GIVE_UP: u32 = 60 * TICKS_PER_SECOND;
+
 /// What [`World::try_move`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Move {
@@ -240,7 +248,10 @@ pub struct Creature {
     /// Velocity, 1/256 cells per tick.
     vx: i32,
     vy: i32,
-    /// Wander target (body centre), 1/256 cells.
+    /// Wander target (body centre), 1/256 cells. A surface crawler with
+    /// needs never wanders, so while foraging it keeps here the spot where it
+    /// came closest to its food (see `forage_stall`), and in `retarget` the
+    /// ticks since.
     tx: i32,
     ty: i32,
     /// Depth it eases towards, 1/256 band (a whole band).
@@ -1887,14 +1898,22 @@ impl World {
     }
 
     fn step_surface(&mut self, k: &Kind, c: &mut Creature, hungry: bool, rng: &mut Pcg32) {
-        let target = self.surface_need_target(k, c, hungry, rng);
+        let mut target = self.surface_need_target(k, c, hungry, rng);
+        let stalled = self.forage_stall(k, c);
+        if stalled == Some(FORAGE_GIVE_UP) {
+            target = None;
+        }
         if c.pane != Pane::Off {
             self.pane_step(k, c, rng);
         } else if self.seek_pane(k, c) {
             c.pitch = 0;
             return;
         } else {
-            if c.needs.action != needs::Action::Forage
+            // A forager keeps crawling, but one that has stopped getting
+            // closer may take its swim: the food may be on a ledge it can't
+            // crawl to.
+            if (c.needs.action != needs::Action::Forage
+                || stalled.is_some_and(|ticks| ticks >= FORAGE_SWIM_AFTER))
                 && c.fear == 0
                 && let Some(mut swim) = self.swim(k, c)
             {
@@ -1913,6 +1932,45 @@ impl World {
         if hungry && self.anything_to_eat(k) && self.eat(k, c) {
             c.food = None;
         }
+    }
+
+    /// Watches a crawler foraging for food it may not be able to crawl to
+    /// (food on a ledge cut off from its surface). It keeps the closest it
+    /// has come in `tx`/`ty` and counts the ticks since in `retarget`, so
+    /// the watch is saved and replayed with the creature. Returns those
+    /// ticks, or `None` when it isn't foraging. At [`FORAGE_GIVE_UP`] it
+    /// drops the food as a blocked swimmer does (so the search skips the
+    /// patch round it), returns that limit this once, and the crawler goes
+    /// back to grazing.
+    fn forage_stall(&self, k: &Kind, c: &mut Creature) -> Option<u32> {
+        // Other crawlers (snails on a pane) use these fields for their own
+        // wandering.
+        k.needs?;
+        let food = c.food.filter(|_| c.needs.action == needs::Action::Forage);
+        let Some(food) = food else {
+            (c.tx, c.ty, c.retarget) = (c.x, c.y, 0);
+            return None;
+        };
+        let (fx, fy, _) = self.food_steering_target(k, c, food);
+        // A cell closer counts: shuffling about under the food doesn't, nor
+        // does the top of a swim that sinks back (it counts once it has
+        // landed closer).
+        if self.swim(k, c).is_none()
+            && dist(fx - c.x, fy - c.y) + i64::from(ONE) < dist(fx - c.tx, fy - c.ty)
+        {
+            (c.tx, c.ty, c.retarget) = (c.x, c.y, 0);
+        } else {
+            c.retarget = c.retarget.saturating_add(1);
+        }
+        let ticks = c.retarget;
+        if ticks >= FORAGE_GIVE_UP {
+            c.ignore = Some(food);
+            c.food = None;
+            c.needs.interrupt();
+            (c.tx, c.ty, c.retarget) = (c.x, c.y, 0);
+            return Some(FORAGE_GIVE_UP);
+        }
+        Some(ticks)
     }
 
     fn blocked_steering(&self, k: &Kind, c: &mut Creature, rng: &mut Pcg32) {

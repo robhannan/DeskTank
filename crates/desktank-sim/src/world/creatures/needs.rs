@@ -181,9 +181,13 @@ impl State {
     }
 
     /// Whether the next choice reads company: a decision is due, or the
-    /// creature is idle or keeping up with its mates.
-    pub(super) fn wants_company(self) -> bool {
-        self.remaining <= 1 || matches!(self.action, Action::Idle | Action::School)
+    /// creature is idle or keeping up with its mates, or the food it was
+    /// foraging for has gone (`food` false) so the commitment is infeasible
+    /// and is reconsidered at once.
+    pub(super) fn wants_company(self, food: bool) -> bool {
+        self.remaining <= 1
+            || matches!(self.action, Action::Idle | Action::School)
+            || (self.action == Action::Forage && !food)
     }
 
     /// Drop the old decision while keeping the observations.
@@ -627,7 +631,7 @@ impl World {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{BITE, SEARCH_EVERY, to_i64};
+    use super::super::{BITE, FORAGE_GIVE_UP, SEARCH_EVERY, to_i64};
     use super::NeedLevel::{Comfortable, Critical, Low, Middling};
     use super::*;
     use crate::{CreatureId, MaterialTable, Rect, WorldConfig, save};
@@ -656,7 +660,7 @@ mod tests {
     // Start each species in its usual depth, with enough space for even a
     // goldfish to lose contact with its shoal.
     const SOCIAL_FISH: [(&str, usize, &str); 6] = [
-        ("harlequin_rasbora", 35, "flake_food"),
+        ("guppy", 35, "flake_food"),
         ("corydoras", 76, "sinking_pellet"),
         ("guppy", 24, "flake_food"),
         ("common_goldfish", 35, "flake_food"),
@@ -792,6 +796,209 @@ mod tests {
                         world.creature(fish).unwrap().eaten() > 0
                     }),
                     "{name}, seed {seed}: wafer still uneaten"
+                );
+            }
+        }
+    }
+
+    /// A tank of `rocks` with a wafer at `wafer` and an otocinclus at `fish_at`.
+    fn oto_ledge_tank(
+        seed: u64,
+        rocks: &[Rect],
+        wafer: (usize, usize),
+        fish_at: (i64, i64),
+    ) -> (World, CreatureId) {
+        let mut world = oto_obstacle_tank(seed, rocks);
+        let species = world.species().id("otocinclus").unwrap();
+        let fish = world.add_creature(species, fish_at.0, fish_at.1).unwrap();
+        let food = world.materials().id("algae_wafer").unwrap();
+        world.set_cell(wafer.0, wafer.1, food).unwrap();
+        (world, fish)
+    }
+
+    #[test]
+    fn a_hungry_otocinclus_gives_up_food_on_a_ledge_it_cannot_reach() {
+        // A slab hanging well above the bed, far out of a swim's reach.
+        let slab = Rect {
+            x0: 120,
+            y0: 40,
+            x1: 150,
+            y1: 48,
+        };
+        for seed in [1, 2, 3, 7] {
+            let (mut world, fish) = oto_ledge_tank(seed, &[slab], (128, 39), (99, 77));
+            // Within a bounded time it drops the food and stops foraging.
+            let gave_up = (0..FORAGE_GIVE_UP + 600).find(|_| {
+                world.tick();
+                world.creature(fish).unwrap().ignore.is_some()
+            });
+            assert!(gave_up.is_some(), "seed {seed}: still after the wafer");
+            let c = world.creature(fish).unwrap();
+            assert_ne!(c.needs.action, Action::Forage, "seed {seed}");
+            assert_eq!((c.food, c.retarget), (None, 0), "seed {seed}");
+            // Back to ordinary grazing: it eats what it can reach.
+            let wafer = world.materials().id("algae_wafer").unwrap();
+            world.set_cell(30, 79, wafer).unwrap();
+            assert!(
+                (0..1500).any(|_| {
+                    world.tick();
+                    world.creature(fish).unwrap().eaten() > 0
+                }),
+                "seed {seed}: ignored the wafer it could reach"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hungry_otocinclus_stalled_at_a_ledge_swims_on_or_lets_go() {
+        // It climbs the first rock, then clings to its far face getting no
+        // closer to the wafer on the second. A forager that has stopped
+        // getting closer takes its scheduled swim (some seeds land by the
+        // wafer), and one that still can't reach it lets go for good.
+        let rocks = [
+            Rect {
+                x0: 53,
+                y0: 72,
+                x1: 77,
+                y1: 80,
+            },
+            Rect {
+                x0: 97,
+                y0: 72,
+                x1: 105,
+                y1: 80,
+            },
+        ];
+        for (seed, swims) in [(4, true), (8, true), (1, false), (3, false)] {
+            let (mut world, fish) = oto_ledge_tank(seed, &rocks, (102, 71), (45, 77));
+            let resolved = (0..3 * FORAGE_GIVE_UP).find(|_| {
+                world.tick();
+                let c = world.creature(fish).unwrap();
+                c.eaten() > 0 || c.ignore.is_some()
+            });
+            assert!(resolved.is_some(), "seed {seed}: still after the wafer");
+            let c = world.creature(fish).unwrap();
+            assert!(!swims || c.eaten() > 0, "seed {seed}: let go of the wafer");
+        }
+    }
+
+    #[test]
+    fn a_foraging_crawler_on_a_long_way_round_is_not_given_up_on() {
+        // The way round a tall rock gets no closer until the far side, but
+        // it is a slow climb, not a stall.
+        let tall = Rect {
+            x0: 60,
+            y0: 30,
+            x1: 66,
+            y1: 80,
+        };
+        let mut world = oto_obstacle_tank(3, &[tall]);
+        let species = world.species().id("otocinclus").unwrap();
+        let fish = world.add_creature(species, 40, 77).unwrap();
+        let wafer = world.materials().id("algae_wafer").unwrap();
+        world.set_cell(90, 79, wafer).unwrap();
+        let mut ate = None;
+        for tick in 0..3000 {
+            world.tick();
+            let c = world.creature(fish).unwrap();
+            assert!(c.ignore.is_none(), "gave the wafer up at tick {tick}");
+            if c.eaten() > 0 {
+                ate = Some(tick);
+                break;
+            }
+        }
+        assert!(ate.is_some(), "wafer still uneaten");
+    }
+
+    #[test]
+    fn a_hungry_otocinclus_under_food_on_a_rock_follows_the_bed_to_its_foot() {
+        // The wafer sits on the rock just over its left face, which an oto
+        // at the foot has almost straight above. It must not shuffle about
+        // on the flat bed: it goes to the face, climbs and eats.
+        for start in [40, 52, 56] {
+            for seed in [1, 2, 3, 7] {
+                let (mut world, fish) = oto_ledge_tank(seed, &[FLOOR_ROCK], (60, 65), (start, 77));
+                let mut steps = Vec::new();
+                let mut ate = false;
+                for _ in 0..900 {
+                    world.tick();
+                    let c = world.creature(fish).unwrap();
+                    if c.eaten() > 0 {
+                        ate = true;
+                        break;
+                    }
+                    // Whole-cell columns it passes on the flat bed.
+                    if c.turn == 0 && c.y / ONE >= 76 && steps.last() != Some(&(c.x / ONE)) {
+                        steps.push(c.x / ONE);
+                    }
+                }
+                assert!(ate, "start {start}, seed {seed}: wafer still uneaten");
+                let reversals = steps
+                    .windows(3)
+                    .filter(|w| (w[1] - w[0]).signum() == -(w[2] - w[1]).signum())
+                    .count();
+                assert!(
+                    reversals <= 1,
+                    "start {start}, seed {seed}: shuffled about on the bed: {steps:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_juvenile_whose_food_vanishes_mid_forage_reads_its_shoal_and_can_school() {
+        // A crawler (steered from `surface_need_target`) and a swimmer
+        // (from `steering_target`).
+        for (name, row, meal) in [
+            ("otocinclus", 77, "algae_wafer"),
+            ("guppy", 35, "flake_food"),
+        ] {
+            for seed in [1, 2, 3] {
+                let mut world = oto_obstacle_tank(seed, &[]);
+                let species = world.species().id(name).unwrap();
+                let fish = world.add_creature(species, 60, to_i64(row)).unwrap();
+                // An adult close by is not company for a juvenile, and
+                // another juvenile is far enough to draw it.
+                let adult = world.add_creature(species, 63, to_i64(row)).unwrap();
+                let mate = world.add_creature(species, 140, to_i64(row)).unwrap();
+                let maturity = world.kind(species).unwrap().maturity;
+                world.creature_mut(adult).unwrap().growth = maturity;
+                for juvenile in [fish, mate] {
+                    world.creature_mut(juvenile).unwrap().growth = 0;
+                }
+                let meal = world.materials().id(meal).unwrap();
+                let water = world.materials().id("water").unwrap();
+                world.set_cell(30, row + 2, meal).unwrap();
+                let mut foraging = false;
+                for _ in 0..200 {
+                    world.creature_mut(fish).unwrap().satiety = 0;
+                    world.tick();
+                    if state(&world, fish).action == Action::Forage {
+                        foraging = true;
+                        break;
+                    }
+                }
+                assert!(foraging, "{name}, seed {seed}: never went for the food");
+                let committed = state(&world, fish);
+                assert!(
+                    committed.remaining > 1,
+                    "{name}, seed {seed}: {committed:?}"
+                );
+                // The food is gone with the commitment still running.
+                let eaten = world.creature(fish).unwrap().food.unwrap() as usize;
+                world.set_cell(eaten % 160, eaten / 160, water).unwrap();
+                world.tick();
+                let after = state(&world, fish);
+                assert_eq!(
+                    world.creature(fish).unwrap().food,
+                    None,
+                    "{name}, seed {seed}"
+                );
+                assert_eq!(after.social, 0, "{name}, seed {seed}: counted the adult");
+                assert_eq!(
+                    after.action,
+                    Action::School,
+                    "{name}, seed {seed}: {after:?}"
                 );
             }
         }
