@@ -374,7 +374,7 @@
       new creature starts with none, comfortable like its other needs. While
       it is an adult, healthy (no water stress, at least half its energy
       reserve, not netted, awake), fed (its appetite no more than 50, which is a satiety above about a
-      sixth) and not carrying young, the urge builds a point
+      sixth), not carrying young and with a mate to be had, the urge builds a point
       for every hundredth of a quarter of its species' rest between broods,
       in ticks of life (so it keeps pace with the time ratio and with time
       away): full in 17.5 min for the guppy and cherry shrimp (7 days'
@@ -384,10 +384,22 @@
       is eager at once; a hungry or hurt creature holds what it has, which
       is honest: it is not growing keener. There is no saved timer: a point
       is added when its age passes a multiple of the period.
+      - **A mate is to be had.** The urge builds only while the tank holds
+        one the creature could court: for a male, an adult female of his
+        species who is ready (not resting since a brood or carrying young,
+        fit to breed, free and awake); for a female, any such adult male.
+        This is the tick's snapshot of mates (the same one a courtship is
+        chosen from, kept for the tick, with a count of each sex), so
+        asking costs nothing per creature. With none the urge holds where it
+        is: a lone fish, or a male whose females all rest, stays as
+        comfortable as it was and does not grow keener for nobody; a male in
+        a tank with a ready female still becomes urgent. Time away takes
+        the snapshot at the start of each minute it steps. Nothing is saved
+        for it: the urge is the same one byte.
     - **Courting.** Courting is an action of its own: the creature swims at
-      cruise to its nearest mate, and hovers beside it once within half
-      its reach of her or him (the reach is three of its body lengths, at
-      least eight cells). A mate is an adult of the
+      cruise to its nearest mate, and once within its reach of her or him
+      (three of its body lengths, at least eight cells) courts her or him
+      in sight (see **The courtship dance**). A mate is an adult of the
       other sex who is free and awake: for a male a female that is ready
       (not resting or carrying young, fit to breed), for a female any male.
       The score is the urge times the species' weight and the individual's
@@ -402,6 +414,32 @@
       mate that swims off is followed. A creature with a schooling or
       shoaling mate doesn't give the courtship up for company (the mate is
       in it). A snail on a pane, or a creature netted, doesn't court.
+    - **The courtship dance.** Within reach a courting creature doesn't
+      hover, so a courtship reads with Inspect closed. No random number is
+      drawn: its place round the mate is read from where it is, its id and
+      the tick, so a replay dances the same.
+      - *Swimmers* (surface and mid-water species) circle the mate: they
+        keep to a point about 45° (two steps of sixteen) ahead of them on a
+        flat ellipse about the mate, two thirds of the reach wide and half as
+        tall, at half their cruising pace, so they stay within reach (and
+        the urge keeps easing). Where the tank or the zone leaves less room
+        (a surface fish near the surface, a mate by the glass) the ellipse
+        is cut to it. They turn round after a lap and a half (nine radii at
+        that pace), at a phase of the id so a pair is not in step. A point
+        in something solid or out of the tank is passed over for a nearer
+        one, then for one the other way, and with none they hold; a blocked
+        swimmer is given up as ever. The step is the usual steering and fit
+        check, so nothing is pushed through a cell, and creatures don't
+        block each other.
+      - *Walkers and crawlers* (bottom and surface-zone species: corydoras,
+        kuhli loaches, axolotls, shrimp, plecos, otocinclus, snails) keep to
+        their bed or the face they hold: they pace beside the mate on their
+        own side of her or him, along it, between a body's width from the
+        mate and half the reach further, a leg at a time (the time to walk
+        it, and half as long again), holding at the end of a leg. An end not
+        free is passed over for the other. A courtship never leaves the
+        bed or face for it.
+      - A species' own courtship animation is a later change (#567).
     - **Bounded.** It courts only in a window of 90 s in every 150 s at a
       phase of its own, so a courtship ends after a minute and a half at
       most, and a mate that can't be reached (a wall between them) is tried
@@ -429,7 +467,7 @@
       her rest, and a tank full of breeders still stops at its cap and its
       clutch limit. Time away (catch-up) moves no one, so no one courts and
       every check is at the base odds, but the urge builds with the life
-      ticks that passed.
+      ticks that passed while a mate is to be had.
     - **Weights.** Breeding is worth at most the species' weight, below
       Hunger, Air, Shelter and Territory: angelfish 40, African dwarf frog
       30, axolotl 25, betta 45, bristlenose pleco 30, cherry shrimp 35,

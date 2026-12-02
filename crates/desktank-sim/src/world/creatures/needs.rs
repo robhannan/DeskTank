@@ -303,6 +303,36 @@ const COURT_RETRY_WINDOW: u64 = 2 * super::pursuit::SENSE_EVERY;
 /// whose urge is near that does not flip a decision every second.
 const COURT_START: u64 = WANDER_SCORE + CHOICE_JITTER as u64;
 const COURT_STICK: u64 = CHOICE_JITTER as u64;
+/// A swimmer circles its mate round an ellipse two thirds of its reach wide
+/// and half as tall (see [`World::court_orbit`]), and a walker or crawler
+/// paces between a body's width from it and half of its reach further (see
+/// [`World::court_pace`]). A swimmer turns round after a lap and a half
+/// of it, a walker or crawler after every leg out or back, each at a
+/// phase of the creature's id (a prime number of ticks per id).
+const COURT_ORBIT: (i32, i32) = (2, 3);
+const COURT_FLAT: i32 = 2;
+const COURT_PACE: (i32, i32) = (1, 2);
+const COURT_PHASE: u64 = 37;
+/// The points of a circle at every sixteenth turn, as `(x, y)` in 1/256
+/// (clockwise on the screen, as y grows downwards), from the right.
+const ORBIT: [(i32, i32); 16] = [
+    (256, 0),
+    (237, 98),
+    (181, 181),
+    (98, 237),
+    (0, 256),
+    (-98, 237),
+    (-181, 181),
+    (-237, 98),
+    (-256, 0),
+    (-237, -98),
+    (-181, -181),
+    (-98, -237),
+    (0, -256),
+    (98, -237),
+    (181, -181),
+    (237, -98),
+];
 
 // Searches for cover begun on this thread: walks along a bed or surface,
 // and scans of open water (tests bound their cost).
@@ -1023,7 +1053,9 @@ impl World {
     /// Builds the urge to breed over `ticks` of life (the breeding clocks'
     /// own steps, so it keeps pace with the time ratio and with time away):
     /// a point at each period of the creature's age that passed, while it is
-    /// an adult, healthy and fed and not carrying; a creature that isn't an
+    /// an adult, healthy and fed and not carrying, and only while a mate is
+    /// to be had (see [`World::mate_to_court`]: a lone fish, or a male whose
+    /// females all rest, holds the urge it has); a creature that isn't an
     /// adult has none. A female's builds through her rest, so she is eager
     /// as soon as she is ready.
     pub(super) fn build_urge(&self, k: &Kind, c: &mut Creature, ticks: u32) {
@@ -1035,7 +1067,7 @@ impl World {
             c.needs.urge = 0;
             return;
         }
-        if c.carrying > 0 || !self.fit_to_breed(c) {
+        if c.carrying > 0 || !self.fit_to_breed(c) || !self.mate_to_court(k, c) {
             return;
         }
         let period = Self::urge_period(b.rest);
@@ -1160,17 +1192,146 @@ impl World {
     }
 
     /// Where a courting creature heads: its mate (found again at every look)
-    /// and, once within a body length or two, hovering beside it.
+    /// and, once within reach of it, around it. A swimmer circles its mate
+    /// (see [`World::court_orbit`]); a walker or crawler stays on its bed or
+    /// face and paces beside it (see [`World::court_pace`]).
     pub(super) fn court_target(&self, k: &Kind, c: &mut Creature) -> (i32, i32, i32) {
         if (self.tick + u64::from(c.id.0)).is_multiple_of(super::pursuit::SENSE_EVERY) {
             self.aim_court(c);
         }
-        let near = dist(c.tx - c.x, c.ty - c.y) <= court_reach(k) / 2;
-        (
-            c.tx,
-            if k.zone == Zone::Bottom { c.y } else { c.ty },
-            if near { 0 } else { k.cruise },
-        )
+        let mate = (c.tx, c.ty);
+        if dist(mate.0 - c.x, mate.1 - c.y) > court_reach(k) {
+            return (
+                mate.0,
+                if k.zone == Zone::Bottom { c.y } else { mate.1 },
+                k.cruise,
+            );
+        }
+        let (x, y, speed) = match k.zone {
+            Zone::Bottom | Zone::Surfaces => self.court_pace(k, c, mate),
+            Zone::Surface | Zone::Mid => self.court_orbit(k, c, mate),
+        };
+        // A creature that has all but arrived holds where it is, as a
+        // hovering one does, rather than slowing to a stop on the spot (which
+        // a walker would take for being blocked and give the courtship up).
+        let arrived = dist(x - c.x, y - c.y) <= super::REACHED;
+        (x, y, if arrived { 0 } else { speed })
+    }
+
+    /// Which way a courtship goes round at this tick, from the number of the
+    /// stretch it is in: one of `leg` ticks, at a phase of the creature's id
+    /// so a pair is not in step. Even is one way and odd the other.
+    fn court_leg(&self, c: &Creature, leg: i64) -> u64 {
+        (self.tick + u64::from(c.id.0) * COURT_PHASE) / u64::try_from(leg).unwrap_or(1).max(1)
+            + u64::from(c.id.0)
+    }
+
+    /// The circle of a swimmer's courtship: it keeps to a point a little way
+    /// round a flat ellipse about its mate, ahead of where it is on it, so it
+    /// slowly circles (at half its cruising pace) and turns round after a
+    /// lap and a half. A point that is out of the tank or in something solid
+    /// is passed over for a nearer one, then for one the other way;
+    /// with none free it holds its place (and a blocked swimmer is given up
+    /// as ever). Where it is on the ellipse is read from where it is round
+    /// the mate (from the tick and its id when it is on top of it), so
+    /// nothing is drawn and a replay circles the same.
+    fn court_orbit(&self, k: &Kind, c: &Creature, mate: (i32, i32)) -> (i32, i32, i32) {
+        let reach = i32::try_from(court_reach(k)).unwrap_or(i32::MAX);
+        // Never wider or taller than the room it has about its mate (a surface
+        // fish has little depth, and a mate by the glass little width), so the
+        // points of the ellipse are all its own to swim to.
+        let (x0, y0) = self.clamp_to_swim_zone(k, c, i32::MIN / 2, i32::MIN / 2);
+        let (x1, y1) = self.clamp_to_swim_zone(k, c, i32::MAX / 2, i32::MAX / 2);
+        let rx = (reach * COURT_ORBIT.0 / COURT_ORBIT.1)
+            .min(mate.0 - x0)
+            .min(x1 - mate.0)
+            .max(0);
+        let ry = (rx / COURT_FLAT).min(mate.1 - y0).min(y1 - mate.1).max(0);
+        let (dx, dy) = (i64::from(c.x - mate.0), i64::from(c.y - mate.1));
+        // Undo the flattening to find its angle on a circle (each side in
+        // radii of the ellipse): the step of the table that points most
+        // the way it is.
+        let here: i64 = if dist(c.x - mate.0, c.y - mate.1) < i64::from(ONE) {
+            i64::try_from((self.tick + u64::from(c.id.0)) % 16).unwrap_or(0)
+        } else {
+            let (ux, uy) = (dx * i64::from(ry.max(1)), dy * i64::from(rx.max(1)));
+            let mut best = (0, i64::MIN);
+            for (i, &(ex, ey)) in (0..).zip(&ORBIT) {
+                let along = i64::from(ex) * ux + i64::from(ey) * uy;
+                if along > best.1 {
+                    best = (i, along);
+                }
+            }
+            best.0
+        };
+        // A lap is about six radii of the ellipse at its pace, and it goes
+        // round a lap and a half the one way before it turns.
+        let speed = (k.cruise / 2).max(1);
+        let leg = i64::from(rx) * 9 / i64::from(speed);
+        let way: i64 = if self.court_leg(c, leg).is_multiple_of(2) {
+            1
+        } else {
+            -1
+        };
+        [2 * way, way, -2 * way, -way]
+            .into_iter()
+            .find_map(|lead| {
+                let (ex, ey) = ORBIT[usize::try_from((here + lead).rem_euclid(16)).unwrap_or(0)];
+                let (x, y) = (mate.0 + ex * rx / ONE, mate.1 + ey * ry / ONE);
+                let (x, y) = self.clamp_to_swim_zone(k, c, x, y);
+                self.fits(k, c.turn, x, y, c.band())
+                    .then_some((x, y, speed))
+            })
+            .unwrap_or((c.x, c.y, 0))
+    }
+
+    /// The pacing of a walker's or crawler's courtship: on its own side of
+    /// the mate, along the bed or the face it holds (so it stays on it), it
+    /// walks out and back between a body's width from the mate and
+    /// [`COURT_PACE`] of reach further, a leg at a time. With the end it
+    /// goes to not free it goes to the other, and with neither it holds its
+    /// place.
+    fn court_pace(&self, k: &Kind, c: &Creature, mate: (i32, i32)) -> (i32, i32, i32) {
+        // Along the face its foot is on: a bed is level, a wall is upright.
+        let (fx, fy) = if k.zone == Zone::Surfaces {
+            super::FEET[usize::from(c.turn)]
+        } else {
+            (0, 1)
+        };
+        let (ax, ay) = (fy.abs(), fx.abs());
+        let side = match ((c.x - mate.0) * ax + (c.y - mate.1) * ay).signum() {
+            0 if c.id.0.is_multiple_of(2) => 1,
+            0 => -1,
+            s => s,
+        };
+        let near = (k.w + 1) * ONE;
+        let reach = i32::try_from(court_reach(k)).unwrap_or(i32::MAX);
+        let far = near + reach * COURT_PACE.0 / COURT_PACE.1;
+        // A leg takes the time to cover it at the speed it steps at (a
+        // crawler at its cruising speed, a walker at half of it), and half
+        // as long again to turn.
+        let speed = if k.zone == Zone::Surfaces {
+            k.cruise
+        } else {
+            (k.cruise / 2).max(1)
+        };
+        let leg = u64::try_from(i64::from(far - near) * 3 / 2 / i64::from(speed))
+            .unwrap_or(1)
+            .max(1);
+        let outward = ((self.tick + u64::from(c.id.0) * COURT_PHASE) / leg).is_multiple_of(2);
+        let ends = if outward { [far, near] } else { [near, far] };
+        ends.into_iter()
+            .find_map(|off| {
+                let x = mate.0 + side * ax * off;
+                let y = if k.zone == Zone::Bottom {
+                    c.y
+                } else {
+                    mate.1 + side * ay * off
+                };
+                self.fits(k, c.turn, x, y, c.band())
+                    .then_some((x, y, speed))
+            })
+            .unwrap_or((c.x, c.y, 0))
     }
 
     /// A look for cover, every [`SHELTER_SAMPLE`] ticks at a tick of the

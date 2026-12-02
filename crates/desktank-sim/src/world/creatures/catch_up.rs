@@ -34,6 +34,9 @@ impl World {
             let second = u64::from(TICKS_PER_SECOND);
             let seconds = u32::try_from(self.tick / second - start / second).unwrap_or(0);
             let mut list = core::mem::take(&mut self.creatures.list);
+            // Who is to be had as a mate over the span: as the animals are
+            // at its start, as at a tick's.
+            self.note_mates(&list);
             let mut breeding = self.breed_tick(&list);
             let mut dead = Vec::new();
             let mut died_live = Vec::new();

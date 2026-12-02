@@ -5,6 +5,7 @@
 use super::super::super::breeding::{BREED_CHECK_TICKS, COURTED_ODDS};
 use super::*;
 use crate::rng::chunk_stream;
+use crate::world::creatures::Move;
 use crate::{Brush, LIFE_DAY_TICKS, Rect, TICKS_PER_SECOND, Traits};
 
 const TPS: u64 = TICKS_PER_SECOND as u64;
@@ -487,23 +488,18 @@ fn juveniles_do_not_court_and_have_a_full_bar() {
 }
 
 #[test]
-fn with_no_mate_there_is_no_courting_and_the_bar_stays_low_honestly() {
-    // A lone male, whose urge builds as the days of his species' cadence
-    // pass, and who has nobody to go to.
+fn with_no_mate_there_is_no_courting_and_the_urge_holds() {
+    // A lone male, who has nobody to go to: whatever urge he has holds,
+    // however long it is.
     let mut world = tank(7);
     let male = add(&mut world, "guppy", 60, false);
     world.creature_mut(male).unwrap().needs.urge = 30;
-    let mut readings = vec![bar(&world, male)];
-    for second in 0..300 * TPS {
+    for _ in 0..300 * TPS {
         feed(&mut world, &[male]);
         world.tick();
         assert!(!courting(&world, male));
-        if second % (60 * TPS) == 0 {
-            readings.push(bar(&world, male));
-        }
     }
-    assert!(readings.is_sorted_by(|a, b| a >= b), "{readings:?}");
-    assert!(*readings.last().unwrap() < readings[0] - 15, "{readings:?}");
+    assert_eq!(urge(&world, male), 30);
     // A female that is resting is no mate either, and a juvenile no mate.
     let female = add(&mut world, "guppy", 90, true);
     world.creature_mut(female).unwrap().rest = 5 * LIFE_DAY_TICKS;
@@ -516,9 +512,11 @@ fn with_no_mate_there_is_no_courting_and_the_bar_stays_low_honestly() {
         world.tick();
         assert!(!courting(&world, male));
     }
-    // With a ready one, he does (inside his window, which is most of every
-    // cycle).
+    assert_eq!(urge(&world, male), 30);
+    // With a ready one, he courts once he is eager enough (inside his
+    // window, which is most of every cycle), and his urge builds again.
     world.creature_mut(female).unwrap().rest = 0;
+    world.creature_mut(male).unwrap().needs.urge = 100;
     let mut courted = false;
     for _ in 0..COURT_CYCLE {
         feed(&mut world, &[male, female]);
@@ -526,6 +524,66 @@ fn with_no_mate_there_is_no_courting_and_the_bar_stays_low_honestly() {
         courted |= courting(&world, male);
     }
     assert!(courted);
+}
+
+/// A rock wall sixty cells thick from the floor to the top, with the tank
+/// to either side of it: nothing on one side is within reach of the other.
+fn wall_off(world: &mut World) {
+    let rock = world.materials().id("rock").unwrap();
+    let wall = Rect {
+        x0: 90,
+        y0: 0,
+        x1: 150,
+        y1: 96,
+    };
+    world.fill_rect(wall, rock, Brush::Replace).unwrap();
+    let body = world.body_at(100, 40).unwrap();
+    assert!(world.set_anchored(body, true));
+}
+
+/// A tank cut in two by a rock wall, with a male at 60 on one side and, if
+/// `female` is given, a female on the other with her rest in ticks: no
+/// courtship can reach her, so only the urge is at issue. Returns his urge.
+fn urge_across_a_wall(name: &str, female: Option<u32>, seed: u64, ticks: u64) -> u8 {
+    let mut world = tank(seed);
+    // No room for a brood: a ready female stays ready.
+    world.creatures.cap = 2;
+    wall_off(&mut world);
+    let male = add(&mut world, name, 60, false);
+    let mut ids = vec![male];
+    ids.extend(female.map(|rest| {
+        let id = add(&mut world, name, 190, true);
+        world.creature_mut(id).unwrap().rest = rest;
+        id
+    }));
+    for _ in 0..ticks {
+        feed(&mut world, &ids);
+        if let Some(rest) = female {
+            // A rest never runs out in this run, and she never courts him.
+            let f = world.creature_mut(ids[1]).unwrap();
+            (f.rest, f.needs.urge) = (rest, 0);
+        }
+        world.tick();
+    }
+    urge(&world, male)
+}
+
+#[test]
+fn the_urge_builds_only_while_a_mate_is_to_be_had() {
+    // Forty points' worth of a guppy's cadence.
+    let rest = {
+        let world = tank(1);
+        let id = world.species().id("guppy").unwrap();
+        world.kind(id).unwrap().breeding.unwrap().rest
+    };
+    let ticks = 40 * u64::from(World::urge_period(rest));
+    // A lone male stays comfortable.
+    assert_eq!(urge_across_a_wall("guppy", None, 3, ticks), 0);
+    // So does one whose only female is resting.
+    assert_eq!(urge_across_a_wall("guppy", Some(rest), 3, ticks), 0);
+    // One with a ready female (whom he can't reach) becomes urgent.
+    let eager = urge_across_a_wall("guppy", Some(0), 3, ticks);
+    assert!((35..=45).contains(&eager), "{eager} points");
 }
 
 #[test]
@@ -719,7 +777,14 @@ fn decide_for(world: &mut World, c: &Creature) -> Action {
 fn the_urge_builds_at_each_species_cadence_and_only_while_fit() {
     for name in BREEDERS {
         let mut world = tank(10);
+        // No room for a brood: a ready female stays ready.
+        world.creatures.cap = 2;
+        // A ready female the other side of a wall, whom he can't reach, is
+        // the mate whose being there lets the urge build.
+        wall_off(&mut world);
         let id = add(&mut world, name, 60, false);
+        let mate = add(&mut world, name, 190, true);
+        world.creature_mut(mate).unwrap().rest = 0;
         let species = world.creature(id).unwrap().species;
         let rest = world.kind(species).unwrap().breeding.unwrap().rest;
         // A quarter of the rest to fill, in a hundred points.
@@ -730,8 +795,13 @@ fn the_urge_builds_at_each_species_cadence_and_only_while_fit() {
             "{name}: {period} ticks a point against a rest of {rest}"
         );
         // Fed and well, it rises a point a period.
+        let ready = |world: &mut World| {
+            let f = world.creature_mut(mate).unwrap();
+            (f.rest, f.satiety, f.needs.urge) = (0, FULL, 0);
+        };
         for _ in 0..3 * period {
             feed(&mut world, &[id]);
+            ready(&mut world);
             world.tick();
         }
         let built = urge(&world, id);
@@ -742,6 +812,7 @@ fn the_urge_builds_at_each_species_cadence_and_only_while_fit() {
         // Hungry, it holds.
         for _ in 0..3 * period {
             world.creature_mut(id).unwrap().satiety = 0;
+            ready(&mut world);
             world.tick();
         }
         assert_eq!(urge(&world, id), built, "{name}: hungry");
@@ -1020,4 +1091,216 @@ fn breeding_over_a_long_mixed_run_stays_within_the_limits_and_is_not_runaway() {
         without.broods
     );
     assert!(with.most <= without.most + females * 8);
+}
+
+/// What a courting creature does about a mate that stays where it is: a
+/// male of `name`, `gap` cells from a ready female, steered by its own
+/// court targets (stepping as the world would, without the rest of a tick)
+/// for `seconds`. Its places, with how each step went, are one a tick.
+struct Courtship {
+    mate: (i32, i32),
+    reach: i64,
+    cruise: i64,
+    start: (i32, i32),
+    looks: Vec<(i32, i32, Move)>,
+}
+
+fn court_beside_a_mate(name: &str, seed: u64, seconds: u64, gap: i32) -> Courtship {
+    let (mut world, male, female) = breeders(name, seed, 0);
+    // She stands where she is: the one mate he knows of.
+    world.creature_mut(female).unwrap().x += 30 * ONE;
+    note_mates(&mut world);
+    let at = {
+        let f = world.creature(female).unwrap();
+        (f.x, f.y)
+    };
+    let mut c = world.creature(male).unwrap().clone();
+    let k = world.grown_kind(&c).unwrap();
+    let reach = court_reach(&k);
+    // He starts a little way off along the floor of the zone he swims in
+    // or walks on, the way a courtship would find him, and is fed and eager.
+    c.x = at.0 - gap * ONE;
+    c.y = at.1;
+    c.satiety = FULL;
+    c.needs.urge = 100;
+    c.needs.action = Action::Court;
+    (c.tx, c.ty) = at;
+    let start = (c.x, c.y);
+    let mut looks = Vec::new();
+    // A courtship underway, at a tick in its window; the mate is looked for
+    // again at every look.
+    for t in 0..seconds * TPS {
+        world.tick = 3 * COURT_CYCLE + t;
+        let target = world.court_target(&k, &mut c);
+        let moved = world.step_toward(&k, &mut c, target, true, false);
+        looks.push((c.x, c.y, moved));
+    }
+    Courtship {
+        mate: at,
+        reach,
+        cruise: i64::from(k.cruise),
+        start,
+        looks,
+    }
+}
+
+/// How many ticks `seconds` are, as an index.
+fn ticks(seconds: u64) -> usize {
+    usize::try_from(seconds * TPS).unwrap()
+}
+
+/// The sector (of 16, from the right clockwise on the screen) a creature is
+/// in round its mate, the way the orbit sees it: the flattened ellipse
+/// stretched back to a circle.
+fn sector(mate: (i32, i32), x: i32, y: i32) -> usize {
+    let (dx, dy) = (f64::from(x - mate.0), f64::from(2 * (y - mate.1)));
+    let turn = dy.atan2(dx).rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let sector = (turn * 16.0).round() as usize % 16;
+    sector
+}
+
+#[test]
+fn a_courting_swimmer_circles_its_mate_and_does_not_park() {
+    for name in [
+        "guppy",
+        "angelfish",
+        "betta",
+        "neon_tetra",
+        "common_goldfish",
+        "harlequin_rasbora",
+        "pea_puffer",
+        "honey_gourami",
+    ] {
+        let run = court_beside_a_mate(name, 5, 150, 3);
+        let reach = run.reach;
+        // After a few seconds in, it keeps within reach (so the courtship
+        // goes on easing the urge) and never in its mate's place.
+        let settled = &run.looks[ticks(10)..];
+        let (mut sectors, mut travelled) = ([false; 16], 0);
+        let mut last = (run.start.0, run.start.1);
+        let mut closest = i64::MAX;
+        for &(x, y, moved) in settled {
+            let d = dist(x - run.mate.0, y - run.mate.1);
+            assert!(d <= reach, "{name}: {d} from its mate, reach {reach}");
+            closest = closest.min(d);
+            assert_ne!(moved, Move::Blocked, "{name}");
+            sectors[sector(run.mate, x, y)] = true;
+            travelled += dist(x - last.0, y - last.1);
+            last = (x, y);
+        }
+        let seen = sectors.iter().filter(|&&s| s).count();
+        if seen < 12 {
+            eprintln!(
+                "{name} {:?} mate {:?} reach {}",
+                settled
+                    .iter()
+                    .step_by(100)
+                    .map(|l| (l.0, l.1))
+                    .collect::<Vec<_>>(),
+                run.mate,
+                run.reach
+            );
+        }
+        assert!(seen >= 12, "{name}: only {seen} of 16 sectors");
+        // Not parked: it keeps swimming, over a body's width from its mate.
+        let cruise = run.cruise;
+        assert!(
+            travelled >= cruise / 4 * i64::try_from(settled.len()).unwrap(),
+            "{name}: moved {travelled} in {} ticks",
+            settled.len()
+        );
+        assert!(
+            closest >= i64::from(ONE) * 2,
+            "{name}: {closest} from its mate"
+        );
+    }
+}
+
+#[test]
+fn a_courting_walker_or_crawler_stays_on_its_bed_or_face_and_paces() {
+    for name in ["corydoras", "kuhli_loach", "axolotl", "cherry_shrimp"] {
+        let run = court_beside_a_mate(name, 6, 120, 3);
+        let _ = run.start;
+        // On the bed throughout (it settles onto it, and a hop is a few
+        // cells and back), never swimming above it, walking back and forth,
+        // and not past its reach.
+        let settled = &run.looks[ticks(10)..];
+        let floor = settled.iter().map(|l| l.1).max().unwrap();
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for &(x, y, moved) in settled {
+            // Reaching the end of a leg is no reason to give the courtship up.
+            assert_ne!(moved, Move::Blocked, "{name}");
+            assert!((floor - y) <= 4 * ONE, "{name}: {y} off {floor}");
+            assert!(dist(x - run.mate.0, 0) <= run.reach, "{name}");
+            (lo, hi) = (lo.min(x), hi.max(x));
+        }
+        assert!(
+            hi - lo >= 2 * ONE,
+            "{name}: paced {} cells",
+            (hi - lo) / ONE
+        );
+    }
+}
+
+#[test]
+fn a_courting_crawler_paces_along_its_face_beside_its_mate() {
+    for name in ["otocinclus", "ramshorn_snail", "bristlenose_pleco"] {
+        let (mut world, male, female) = breeders(name, 8, 0);
+        world.creature_mut(female).unwrap().x += 100 * ONE;
+        note_mates(&mut world);
+        let at = {
+            let herself = world.creature(female).unwrap();
+            (herself.x, herself.y)
+        };
+        let mut c = world.creature(male).unwrap().clone();
+        let k = world.grown_kind(&c).unwrap();
+        // It is on the bed beside her, foot down.
+        (c.x, c.y, c.turn) = (at.0 - 3 * ONE, at.1, 0);
+        (c.needs.action, c.tx, c.ty) = (Action::Court, at.0, at.1);
+        let mut aims = Vec::new();
+        for t in 0..120 * TPS {
+            world.tick = 3 * COURT_CYCLE + t;
+            let (x, y, speed) = world.court_target(&k, &mut c);
+            // Along the bed it stands on, on its own side of her, and
+            // within her reach but not on top of her.
+            assert_eq!(y, at.1, "{name}");
+            assert!(speed > 0, "{name}");
+            assert!(x < at.0, "{name}: {x} against {}", at.0);
+            assert!(dist(x - at.0, 0) <= court_reach(&k), "{name}");
+            aims.push(x);
+        }
+        let (lo, hi) = (aims.iter().min().unwrap(), aims.iter().max().unwrap());
+        assert!(
+            hi - lo >= 2 * ONE,
+            "{name}: aimed over {} cells",
+            (hi - lo) / ONE
+        );
+    }
+}
+
+#[test]
+fn a_courting_walker_in_a_running_tank_keeps_to_the_bed() {
+    for name in ["corydoras", "kuhli_loach", "axolotl", "cherry_shrimp"] {
+        let (mut world, male, female) = breeders(name, 9, 12);
+        // No room for a brood: she stays a mate for the whole run.
+        world.creatures.cap = 2;
+        let mut ys = Vec::new();
+        for t in 0..120 * TPS {
+            feed(&mut world, &[male, female]);
+            world.creature_mut(male).unwrap().needs.urge = 100;
+            world.tick();
+            // Past its settling onto the bed.
+            if t >= 5 * TPS && courting(&world, male) {
+                ys.push(world.creature(male).unwrap().y);
+            }
+        }
+        let (lo, hi) = (ys.iter().min().unwrap(), ys.iter().max().unwrap());
+        assert!(ys.len() > ticks(20), "{name}: courted {} ticks", ys.len());
+        assert!(
+            hi - lo <= 4 * ONE,
+            "{name}: {} cells off the bed",
+            (hi - lo) / ONE
+        );
+    }
 }
