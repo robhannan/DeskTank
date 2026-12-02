@@ -38,6 +38,11 @@ speed = 3.5
 max_speed = 8.0
 diet = ["flake_food", "bloodworm", "brine_shrimp", "sinking_pellet"]
 
+[needs]
+# Puts defence of its surface patch ahead of a meal when both are pressing.
+hunger = 125
+territory = 170
+
 # The male guards a bubble nest; eggs hatch in 1–2 days.
 # Broods are scaled down for a desktop tank; days are on the life clock.
 [breeding]

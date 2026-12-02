@@ -1442,7 +1442,12 @@ mod tests {
         // A species without supported needs and an inspected cell have no
         // Needs section.
         let betta = w.species().id("betta").unwrap();
-        let fish = w.add_creature(betta, 80, 40).unwrap();
+        let territorial = w.add_creature(betta, 60, 40).unwrap();
+        let territorial = live(&w, Inspected::Creature(territorial)).unwrap();
+        let labels: Vec<_> = territorial.needs.iter().map(|b| b.label).collect();
+        assert_eq!(labels, ["Hunger", "Territory"]);
+        let frog = w.species().id("african_dwarf_frog").unwrap();
+        let fish = w.add_creature(frog, 80, 40).unwrap();
         assert_eq!(live(&w, Inspected::Creature(fish)).unwrap().needs, []);
         assert_eq!(
             live(&w, Inspected::Cell { x: 10, y: 60 }).unwrap().needs,
@@ -1450,8 +1455,8 @@ mod tests {
         );
         // The Needs heading is the section's only mark when it is empty:
         // no bars, no heading.
-        let (betta_page, _) = build_live(&live(&w, Inspected::Creature(fish)).unwrap(), true);
-        assert!(betta_page.size.1 < with.size.1);
+        let (frog_page, _) = build_live(&live(&w, Inspected::Creature(fish)).unwrap(), true);
+        assert!(frog_page.size.1 < with.size.1);
     }
 
     #[test]

@@ -87,7 +87,7 @@ fn choose(world: &World, creature: &Creature, food: Option<(i32, i32, i32)>, see
     let kind = world.grown_kind(creature).unwrap();
     let mut creature = creature.clone();
     let mut rng = crate::rng::chunk_stream(seed, world.tick, 99);
-    world.choose_need_action(&kind, &mut creature, food, None, &mut rng)
+    world.choose_need_action(&kind, &mut creature, food, None, None, &mut rng)
 }
 
 fn labels(world: &World, id: CreatureId) -> Vec<&'static str> {

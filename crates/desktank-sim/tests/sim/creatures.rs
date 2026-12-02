@@ -937,6 +937,95 @@ fn nerites_crawl_the_front_and_back_panes_and_come_back_off() {
 }
 
 #[test]
+fn a_pane_crawler_built_into_stays_in_its_pane_band() {
+    // A nerite on the back pane has a ledge built into its body, in the
+    // back band only. It must not be shifted to a free band (a pane
+    // crawler's band is its pane's): it nudges clear or steps off.
+    let mut w = world(120, 80, 5);
+    sand_bed(&mut w, 6);
+    let nerite = species(&w, "nerite");
+    let ids: Vec<_> = (0..4)
+        .map(|i| w.add_creature(nerite, 20 + i * 25, 70).unwrap())
+        .collect();
+    let back = DEPTH_BANDS - 1;
+    let on_back = |w: &World| {
+        ids.iter()
+            .copied()
+            .find(|&i| w.creature(i).unwrap().pane() == Pane::Back)
+    };
+    let mut found = None;
+    for _ in 0..600 * TICKS_PER_SECOND {
+        w.tick();
+        if let Some(i) = on_back(&w) {
+            found = Some(i);
+            break;
+        }
+    }
+    let snail = found.expect("a nerite took the back pane");
+    let body = w.creature_body(w.creature(snail).unwrap());
+    let rock = id(&w, "rock");
+    w.set_build_band(Some(back));
+    w.fill_rect(
+        rect(body.x0, body.y0, body.x1, body.y1),
+        rock,
+        Brush::Replace,
+    )
+    .unwrap();
+    let ledge = w.body_at(body.x0, body.y0).unwrap();
+    w.set_anchored(ledge, true);
+    w.set_build_band(None);
+    for _ in 0..TICKS_PER_SECOND {
+        w.tick();
+        let c = w.creature(snail).unwrap();
+        if c.pane() == Pane::Back {
+            assert_eq!(c.band(), back, "tick {}", w.tick_count());
+        }
+    }
+}
+
+#[test]
+fn a_pane_crawler_buried_on_its_pane_gets_out() {
+    // Rock fills the whole back band above the bed, like a backdrop built
+    // over a nerite on the back pane: there is nowhere to step off within
+    // the band, so it lets go of the pane and is freed into another band
+    // rather than freezing inside the rock.
+    let mut w = world(120, 80, 5);
+    sand_bed(&mut w, 6);
+    let nerite = species(&w, "nerite");
+    let ids: Vec<_> = (0..4)
+        .map(|i| w.add_creature(nerite, 20 + i * 25, 70).unwrap())
+        .collect();
+    let back = DEPTH_BANDS - 1;
+    let mut found = None;
+    for _ in 0..600 * TICKS_PER_SECOND {
+        w.tick();
+        found = ids
+            .iter()
+            .copied()
+            .find(|&i| w.creature(i).unwrap().pane() == Pane::Back);
+        if found.is_some() {
+            break;
+        }
+    }
+    let snail = found.expect("a nerite took the back pane");
+    let rock = id(&w, "rock");
+    w.set_build_band(Some(back));
+    w.fill_rect(rect(0, 0, 120, 74), rock, Brush::Replace)
+        .unwrap();
+    let wall = w.body_at(0, 0).unwrap();
+    w.set_anchored(wall, true);
+    w.set_build_band(None);
+    let start = w.creature_body(w.creature(snail).unwrap());
+    for _ in 0..5 * TICKS_PER_SECOND {
+        w.tick();
+    }
+    let c = w.creature(snail).unwrap();
+    assert_eq!(c.pane(), Pane::Off);
+    assert_ne!(c.band(), back);
+    assert!(w.creature_body(c) != start || c.band() != back);
+}
+
+#[test]
 fn grazing_removes_food_or_coat_and_updates_the_ecosystem() {
     let grazers: [(&str, &[&str]); 9] = [
         ("corydoras", &["algae", "detritus"]),
