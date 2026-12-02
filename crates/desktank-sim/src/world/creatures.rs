@@ -631,6 +631,9 @@ pub(super) struct Creatures {
     /// Whether a schooler is frightened enough this tick to startle its
     /// mates (see [`pursuit`]); calm tanks skip the look.
     scared: bool,
+    /// Whether a creature moved substrate this tick (a burrower digging or
+    /// backfilling), so swimmers that levelled earlier re-check their art.
+    pub(super) substrate_moved: bool,
     /// Reused start-of-tick snapshot for hunting and territory, in id
     /// order (empty while no creature hunts or keeps a territory).
     near: Vec<pursuit::Near>,
@@ -799,6 +802,7 @@ impl Creatures {
             schedule: crate::daylight::DaylightSchedule::FIXED,
             school,
             scared: false,
+            substrate_moved: false,
             gaps: Vec::new(),
             near: Vec::new(),
             next_id: 1,
@@ -1684,16 +1688,22 @@ impl World {
                 school::divide(mates, self.seed, self.tick);
             }
         }
+        self.creatures.substrate_moved = false;
         for c in &mut list {
             let pose = (c.z, c.pitch);
             changed |= self.update_creature(c) || (c.z, c.pitch) != pose;
         }
         // A burrower later in the list may have moved substrate under the
-        // art of a swimmer that has already levelled this tick.
-        for c in &mut list {
-            let pitch = c.pitch;
-            self.level_to_fit(c);
-            changed |= c.pitch != pitch;
+        // art of a swimmer that has already levelled this tick; only then
+        // is a second look needed.
+        if self.creatures.substrate_moved {
+            #[cfg(test)]
+            RELEVEL_PASSES.with(|n| n.set(n.get() + 1));
+            for c in &mut list {
+                let pitch = c.pitch;
+                self.level_to_fit(c);
+                changed |= c.pitch != pitch;
+            }
         }
         changed |= self.intake_suction(&mut list);
         self.creatures.list = list;
@@ -3203,6 +3213,8 @@ fn zone(k: &Kind, surface_row: usize, height: usize) -> (usize, usize) {
 #[cfg(test)]
 thread_local! {
     pub(crate) static FITS_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// End-of-tick re-levelling passes on this thread.
+    pub(crate) static RELEVEL_PASSES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The band a depth (1/256 band) rounds to.
