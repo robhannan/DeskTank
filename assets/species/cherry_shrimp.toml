@@ -33,6 +33,12 @@ diet = ["algae", "detritus", "algae_wafer", "sinking_pellet", "flake_food"]
 # Soft films only (percent of a full bite).
 grazing = { diatoms = 80, green_film = 60, green_spot = 0, green_dust = 0 }
 
+# A hungry shrimp still picks at the bed. When fed and exposed, it
+# readily retreats into nearby moss and plants.
+[needs]
+hunger = 160
+shelter = 155
+
 # The female carries her eggs under her tail ("berried", carrying_frames
 # below) for about 30 days and releases tiny shrimplets (real broods of
 # 20–30). Broods are scaled down for a desktop tank; days are on the life

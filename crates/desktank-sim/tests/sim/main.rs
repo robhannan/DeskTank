@@ -43,4 +43,5 @@ mod surface_ripples;
 mod tetra_feeding;
 mod time_ratio;
 mod under_gravel_filter;
+mod walker_shelter;
 mod whole_plants;

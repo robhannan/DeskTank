@@ -14,6 +14,10 @@ speed = 1.0
 max_speed = 2.0
 diet = ["algae", "algae_wafer", "detritus"]
 
+# Hunger draws it towards food and algae along surfaces.
+[needs]
+hunger = 165
+
 
 [sprite]
 # Silhouette traced from a side-on photo of a crawling golden mystery snail

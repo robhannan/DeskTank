@@ -17,6 +17,12 @@ swim_every = 90.0
 diet = ["bloodworm", "brine_shrimp", "sinking_pellet"]
 prey_cm = 3.5
 
+# A hungry axolotl heads for prey or a pellet. Between meals it seeks
+# cover it can reach by walking the bed.
+[needs]
+hunger = 180
+shelter = 110
+
 [breeding]
 mode = "eggs"
 days = 14

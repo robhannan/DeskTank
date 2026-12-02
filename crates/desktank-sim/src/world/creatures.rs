@@ -133,6 +133,10 @@ const FULL: u16 = 120 * TICKS_PER_SECOND as u16;
 const BITE: u16 = 30 * TICKS_PER_SECOND as u16;
 /// A hungry creature looks for closer food every this many ticks.
 const SEARCH_EVERY: u64 = 10;
+/// The most rows a bottom walker climbs onto the bed of the band behind its
+/// own: the step of a layered bank is a band's rows of grain, 10 to 13 in
+/// the default tank.
+const BAND_CLIMB: i32 = 16;
 /// Slower searches for food behind obstacles after giving up on a meal.
 const FOOD_RETRY_EVERY: u64 = 5 * TICKS_PER_SECOND as u64;
 /// How far a creature notices food, in cells.
@@ -1845,12 +1849,12 @@ impl World {
         self.pursue(&k, c);
         self.startle(&k, c);
         self.choose_food(&k, c, hungry);
-        let sponge = self.sponge_graze_target(&k, c, hungry);
+        let mut sponge = self.sponge_graze_target(&k, c, hungry);
         if sponge.is_none() && self.forage_climb(&k, c, hungry) {
             c.pitch = 0;
             return (c.x, c.y, c.facing_left, c.turn) != before;
         }
-        let (tx, ty, speed) = self.steering_target(&k, c, sponge, &mut rng);
+        let (tx, ty, speed) = self.steering_target(&k, c, &mut sponge, &mut rng);
         // Hovering at the cursor (curious): it holds station, even
         // against the current, but still eats what is under its mouth.
         if speed == 0 {
@@ -1899,20 +1903,28 @@ impl World {
 
     fn step_surface(&mut self, k: &Kind, c: &mut Creature, hungry: bool, rng: &mut Pcg32) {
         let mut target = self.surface_need_target(k, c, hungry, rng);
-        let stalled = self.forage_stall(k, c);
+        // A snail on a pane wanders with the same fields, so the watch skips
+        // it there (and leaves them alone).
+        let stalled = (c.pane == Pane::Off)
+            .then(|| self.forage_stall(k, c))
+            .flatten();
         if stalled == Some(FORAGE_GIVE_UP) {
             target = None;
         }
+        let covering = c.needs.action == needs::Action::Cover;
         if c.pane != Pane::Off {
             self.pane_step(k, c, rng);
-        } else if self.seek_pane(k, c) {
+        } else if !covering && self.seek_pane(k, c) {
             c.pitch = 0;
             return;
+        } else if covering && self.cover_target(k, c).2 == 0 {
+            c.pitch = 0;
+            (c.vx, c.vy) = (0, 0);
         } else {
             // A forager keeps crawling, but one that has stopped getting
             // closer may take its swim: the food may be on a ledge it can't
             // crawl to.
-            if (c.needs.action != needs::Action::Forage
+            if (!matches!(c.needs.action, needs::Action::Forage | needs::Action::Cover)
                 || stalled.is_some_and(|ticks| ticks >= FORAGE_SWIM_AFTER))
                 && c.fear == 0
                 && let Some(mut swim) = self.swim(k, c)
@@ -1943,14 +1955,13 @@ impl World {
     /// patch round it), returns that limit this once, and the crawler goes
     /// back to grazing.
     fn forage_stall(&self, k: &Kind, c: &mut Creature) -> Option<u32> {
-        // Other crawlers (snails on a pane) use these fields for their own
-        // wandering.
+        // Crawlers without needs, any on a pane (which `step_surface`
+        // doesn't ask about) and one taking cover use these fields for
+        // other things: the watch starts when the crawler commits to
+        // foraging (see `World::choose_need_action`) and touches them only
+        // while it lasts.
         k.needs?;
-        let food = c.food.filter(|_| c.needs.action == needs::Action::Forage);
-        let Some(food) = food else {
-            (c.tx, c.ty, c.retarget) = (c.x, c.y, 0);
-            return None;
-        };
+        let food = c.food.filter(|_| c.needs.action == needs::Action::Forage)?;
         let (fx, fy, _) = self.food_steering_target(k, c, food);
         // A cell closer counts: shuffling about under the food doesn't, nor
         // does the top of a swim that sinks back (it counts once it has
@@ -1994,6 +2005,9 @@ impl World {
             || (k.shoaling && seeking_company);
         if stray {
             c.stray = 1; // Draw a wander target without a pull from the shoal.
+        }
+        if k.zone == Zone::Bottom && c.needs.action == needs::Action::Cover {
+            c.needs.interrupt();
         }
         self.pick_target(k, c, rng);
         // Draw a short, downward escape from the underside before returning
@@ -2056,11 +2070,11 @@ impl World {
         let mut moved = self.try_move_with_slide(k, c, foraging);
         if moved == Move::Blocked
             && bottom_walking
-            && c.needs.action == needs::Action::Forage
+            && matches!(c.needs.action, needs::Action::Forage | needs::Action::Cover)
             && c.vx == 0
             && (tx - c.x).abs() >= ONE
         {
-            // Settled on the bed, possibly reversing towards food. The
+            // Settled on the bed, possibly reversing towards food or cover. The
             // downward bias alone hitting ground is not a blocked route.
             c.vy = 0;
             moved = Move::Moved;
@@ -2229,12 +2243,27 @@ impl World {
                 }
                 return Move::Moved;
             }
+            // A walker's shelter route follows the bed in this band.
+            // Try sliding along its support without dodging in depth.
+            if k.zone == Zone::Bottom && c.needs.action == needs::Action::Cover {
+                continue;
+            }
             // Blocked in this band: if the move is clear in a band it can
             // reach, shift there rather than slide, keeping to a shift
             // under way.
             if c.dodging > 0 && c.z != c.tz && self.only_banded_block(k, c.turn, c.x + dx, c.y + dy)
             {
                 return Move::Dodging;
+            }
+            // A bottom walker's downward bias hitting the bed of its own band
+            // is not a reason to leave it. On a stepped bed (D31) the bed of
+            // a nearer band is lower and the body overlaps the grains behind
+            // it, so the bias alone would send it down the step (and hold it
+            // still while it went): to food, the moment it was let come
+            // forward, and then it would climb back up and drop again. A
+            // move along the bed is routed on its own, by its next try.
+            if k.zone == Zone::Bottom && dy > 0 {
+                continue;
             }
             if let Some(b) = self.depth_route(k, c, c.x + dx, c.y + dy) {
                 c.tz = z_of(b);
@@ -2245,19 +2274,83 @@ impl World {
     }
 
     /// Eases `c`'s depth a step towards its target band. It enters a new
-    /// band only where its body fits there; if not, it stays and gives up
-    /// on that target.
+    /// band only where its body fits there (and, for a walker, where it may
+    /// stand: see [`World::walker_may_shift`]); if not, it stays and gives
+    /// up on that target.
     fn shift_depth(&self, k: &Kind, c: &mut Creature) {
         if c.z == c.tz {
             return;
         }
         let z = c.z + (c.tz - c.z).clamp(-DEPTH_SPEED, DEPTH_SPEED);
-        if band_of(z) == c.band() || self.fits(k, c.turn, c.x, c.y, band_of(z)) {
+        let band = band_of(z);
+        if band == c.band()
+            || (self.fits(k, c.turn, c.x, c.y, band) && self.walker_may_shift(k, c, band))
+        {
+            c.z = z;
+        } else if let Some(rise) = self.walker_climb(k, c, band) {
+            c.y -= rise;
             c.z = z;
         } else {
             c.tz = z_of(c.band());
             c.z = c.tz;
         }
+    }
+
+    /// Whether a bottom walker may ease into `band`. A stepped bed (D31)
+    /// drops away towards the front glass, so a walker that left its
+    /// terrace (to follow a wander target, or in the air of a hop or a
+    /// swim) would land on the front band's bed, with the front band's few
+    /// plants. To come forward it must still stand in the new band, or be
+    /// going for food (which a film on the near side of a rock may need). It
+    /// may go back a band, climbing the step of the bed there if need be
+    /// (see [`World::walker_climb`]), so a meal never strands it in front.
+    /// Where the bed is level across the bands, nothing changes.
+    fn walker_may_shift(&self, k: &Kind, c: &Creature, band: u8) -> bool {
+        k.zone != Zone::Bottom
+            || band > c.band()
+            || c.food.is_some()
+            || c.turn != 0
+            || !self.fits(k, c.turn, c.x, c.y + ONE, band)
+    }
+
+    /// How far (in 1/256 cell) a standing bottom walker climbs to get into
+    /// the band `band` behind its own, if it must. A stepped bed (D31)
+    /// rises towards the back: the grains that start in the bands between
+    /// the two fill the walker's body in the new band, up to the step.
+    /// If those grains (and nothing else: no plant, rock or other body) are
+    /// all that stops it, and the bed is within [`BAND_CLIMB`] rows above
+    /// it, it is the lowest rise that stands it on the new band's bed;
+    /// otherwise `None`.
+    fn walker_climb(&self, k: &Kind, c: &Creature, band: u8) -> Option<i32> {
+        let here = c.band();
+        if k.zone != Zone::Bottom
+            || band <= here
+            || c.turn != 0
+            || self.fits(k, c.turn, c.x, c.y + ONE, here)
+        {
+            return None;
+        }
+        let (wide, tall) = extent(k, c.turn);
+        let rise = (1..=BAND_CLIMB).map(|rows| rows * ONE).find(|&rise| {
+            self.fits(k, c.turn, c.x, c.y - rise, band)
+                && !self.fits(k, c.turn, c.x, c.y - rise + ONE, band)
+        })?;
+        let (now, then) = (
+            body_box(wide, tall, c.x, c.y, self.width, self.height)?,
+            body_box(wide, tall, c.x, c.y - rise, self.width, self.height)?,
+        );
+        let is_step = |i: usize| {
+            self.substrate_front_band(i)
+                .is_some_and(|front| front > here && front <= band)
+        };
+        (then.y0..now.y1)
+            .all(|row| {
+                (now.x0..now.x1).all(|x| {
+                    let i = row * self.width + x;
+                    !self.blocks(i, Some(band)) || is_step(i)
+                })
+            })
+            .then_some(rise)
     }
 
     /// The nearest band in `c`'s species range, other than its own, where
@@ -2790,6 +2883,8 @@ impl World {
     /// A surface crawler holds floaters' hanging roots as it does any
     /// plant; everything else passes through them (see the module docs).
     fn fits(&self, k: &Kind, turn: u8, x: i32, y: i32, band: u8) -> bool {
+        #[cfg(test)]
+        FITS_CALLS.with(|n| n.set(n.get() + 1));
         let (wide, tall) = extent(k, turn);
         let soft = k.zone != Zone::Surfaces;
         self.fits_box(wide, tall, x, y, Some(band), soft)
@@ -3079,6 +3174,12 @@ fn zone(k: &Kind, surface_row: usize, height: usize) -> (usize, usize) {
     let at = |f: f32| (f64::from(f) * water as f64).round() as usize;
     let (top, bottom) = (surface_row + at(k.depth[0]), surface_row + at(k.depth[1]));
     (top, bottom.max(top + 1).min(height))
+}
+
+// Calls to `World::fits` on this thread (tests bound the work of searches).
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FITS_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The band a depth (1/256 band) rounds to.
@@ -3660,7 +3761,7 @@ mod tests {
             world.set_creature_cursor(Some((40 + i64::from(4 * kind.w), 25)));
             (fish.tx, fish.ty, fish.retarget) = (centre_of(60), fish.y, 10);
             let mut rng = chunk_stream(world.seed, world.tick, CREATURE_STREAM);
-            let (target, _, speed) = world.steering_target(&kind, &mut fish, None, &mut rng);
+            let (target, _, speed) = world.steering_target(&kind, &mut fish, &mut None, &mut rng);
             assert_eq!(target < fish.x && speed == kind.top, shy);
         }
     }
@@ -3694,12 +3795,12 @@ mod tests {
             let px = 40 + separation * length;
             world.set_creature_cursor(Some((px, 25)));
             (fish.tx, fish.ty, fish.retarget) = (centre_of(20), fish.y, 10);
-            let (tx, ty, speed) = world.steering_target(&kind, &mut fish, None, &mut rng);
+            let (tx, ty, speed) = world.steering_target(&kind, &mut fish, &mut None, &mut rng);
             let stop = i32::try_from(length).unwrap() * ONE * 3 / 2;
             assert_eq!((tx, ty, speed), (centre_of(px) - stop, fish.y, kind.cruise));
         }
         kind.curious = false;
-        let (tx, _, speed) = world.steering_target(&kind, &mut fish, None, &mut rng);
+        let (tx, _, speed) = world.steering_target(&kind, &mut fish, &mut None, &mut rng);
         assert!(tx < fish.x);
         assert_eq!(speed, kind.top);
     }
@@ -3910,6 +4011,70 @@ mod tests {
             shoals * 5 < roams * 4,
             "shoaling {shoals}, peaceful {roams}"
         );
+    }
+
+    #[test]
+    fn a_foraging_snail_keeps_its_pane_wander_target_between_steps() {
+        // The forage watch shares the wander fields, so it must leave a
+        // snail foraging on a pane alone: it keeps one target until it gets
+        // there. Hungry mystery snails with wafers on the bed forage often.
+        let mut w = World::new(
+            WorldConfig {
+                width: 120,
+                height: 80,
+                seed: 5,
+                water_level: 0.95,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        let sand = w.materials().id("sand").unwrap();
+        let wafer = w.materials().id("algae_wafer").unwrap();
+        w.fill_rect(
+            Rect {
+                x0: 0,
+                y0: 74,
+                x1: 120,
+                y1: 80,
+            },
+            sand,
+            crate::Brush::Replace,
+        )
+        .unwrap();
+        let snail = w.species().id("mystery_snail").unwrap();
+        assert!(w.kind(snail).unwrap().needs.is_some());
+        let ids: Vec<_> = (0..4)
+            .map(|i| w.add_creature(snail, 20 + i * 25, 70).unwrap())
+            .collect();
+        let (mut steps, mut targets) = (0_u32, 0_u32);
+        let mut last = [(0, 0); 4];
+        for tick in 0..200 * TICKS_PER_SECOND {
+            if tick % 30 == 0 {
+                // Keep them hungry, with food on the bed.
+                for &id in &ids {
+                    w.creature_mut(id).unwrap().satiety = 0;
+                }
+                for x in [10, 40, 70, 100] {
+                    w.set_cell(x, 73, wafer).unwrap();
+                }
+            }
+            w.tick();
+            for (i, &id) in ids.iter().enumerate() {
+                let c = w.creature(id).unwrap();
+                if c.pane == Pane::Off || c.fear > 0 || c.needs.action != needs::Action::Forage {
+                    continue;
+                }
+                steps += 1;
+                if (c.tx, c.ty) != last[i] {
+                    targets += 1;
+                    last[i] = (c.tx, c.ty);
+                }
+            }
+        }
+        assert!(steps > 1000, "only {steps} foraging ticks on a pane");
+        // A wander target lasts many steps: about 0.4% of them draw one with
+        // the guard, 4% without it.
+        assert!(targets * 100 < steps, "{targets} targets in {steps} steps");
     }
 
     #[test]
@@ -4452,7 +4617,7 @@ mod tests {
         let mut c = w.creature(id).unwrap().clone();
         c.food = Some(u32::try_from((surf - 1) * w.width + 30).unwrap());
         let mut rng = chunk_stream(w.seed, w.tick, CREATURE_STREAM + u64::from(id.0));
-        let (tx, ty, _) = w.steering_target(&k, &mut c, None, &mut rng);
+        let (tx, ty, _) = w.steering_target(&k, &mut c, &mut None, &mut rng);
         assert!(w.fits(&k, c.turn, tx, ty, c.band()));
         (c.x, c.y) = (tx, ty);
         assert!(w.eat(&k, &mut c));
@@ -4494,5 +4659,107 @@ mod tests {
         assert!(w.fits(&guppy, 0, centre_of(x), centre_of(y), band));
         assert!(!w.fits(&snail, 0, centre_of(x), centre_of(y), band));
         assert!(w.blocks(i, Some(band)), "a crawler holds it");
+    }
+
+    /// A 96×64 tank with sand to row 56 in the front band and a terrace of
+    /// `step` more rows (to row `56 - step`) that starts in band 1, and a
+    /// cherry shrimp standing on the front band's bed at column 30.
+    fn terrace(step: usize) -> (World, Kind, Creature) {
+        let mut w = World::new(
+            WorldConfig {
+                width: 96,
+                height: 64,
+                seed: 3,
+                water_level: 0.9,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        let sand = w.materials().id("sand").unwrap();
+        for (band, rows) in [(0, 56..64), (1, 56 - step..56)] {
+            w.set_build_band(Some(band));
+            let rect = crate::Rect {
+                x0: 0,
+                x1: 96,
+                y0: rows.start,
+                y1: rows.end,
+            };
+            w.fill_rect(rect, sand, Brush::Replace).unwrap();
+        }
+        w.set_build_band(None);
+        let cherry = w.species().id("cherry_shrimp").unwrap();
+        let id = w.add_creature(cherry, 30, 20).unwrap();
+        let mut c = w.creature(id).unwrap().clone();
+        c.z = z_of(0);
+        c.tz = c.z;
+        let k = w.grown_kind(&c).unwrap();
+        c.x = centre_of(30);
+        c.y = (0..60)
+            .rev()
+            .map(centre_of)
+            .find(|&y| w.fits(&k, 0, c.x, y, 0))
+            .and_then(|top| {
+                (top..)
+                    .step_by(ONE as usize)
+                    .take_while(|&y| w.fits(&k, 0, c.x, y, 0))
+                    .last()
+            })
+            .expect("it fits in the front band");
+        assert!(!w.fits(&k, 0, c.x, c.y + ONE, 0), "it stands on the bed");
+        (w, k, c)
+    }
+
+    #[test]
+    fn a_standing_walker_climbs_the_step_of_the_band_behind() {
+        let (w, k, c) = terrace(5);
+        assert!(
+            !w.fits(&k, 0, c.x, c.y, 1),
+            "the grains of the step fill it"
+        );
+        let rise = w.walker_climb(&k, &c, 1).expect("it climbs five rows");
+        assert_eq!(rise, 5 * ONE);
+        assert!(w.fits(&k, 0, c.x, c.y - rise, 1));
+        assert!(!w.fits(&k, 0, c.x, c.y - rise + ONE, 1), "onto the bed");
+        // Not into its own band, a nearer one, or when it is off the bed.
+        assert_eq!(w.walker_climb(&k, &c, 0), None);
+        let mut hanging = c.clone();
+        hanging.y -= 3 * ONE;
+        assert_eq!(w.walker_climb(&k, &hanging, 1), None);
+        let mut turned = c.clone();
+        turned.turn = 1;
+        assert_eq!(w.walker_climb(&k, &turned, 1), None);
+    }
+
+    #[test]
+    fn a_walker_does_not_climb_a_step_of_more_than_the_limit() {
+        let step = usize::try_from(BAND_CLIMB).unwrap();
+        let (w, k, c) = terrace(step);
+        assert_eq!(w.walker_climb(&k, &c, 1), Some(BAND_CLIMB * ONE));
+        let (w, k, c) = terrace(step + 1);
+        assert_eq!(w.walker_climb(&k, &c, 1), None, "one row too many");
+    }
+
+    #[test]
+    #[allow(clippy::many_single_char_names)] // a world, a kind, a creature and cells
+    fn a_plant_or_a_rock_in_the_way_stops_a_walker_climbing() {
+        for (material, band) in [("stem", 1), ("rock", 1)] {
+            let (mut w, k, c) = terrace(5);
+            assert!(w.walker_climb(&k, &c, 1).is_some(), "{material}: clear");
+            // A column of it right where the walker would climb to, rising
+            // from the terrace well above the climb: the body can only
+            // clear it by climbing past the limit.
+            w.set_build_band(Some(band));
+            let (x, rows) = (usize::try_from(c.x / ONE).unwrap(), 20..51);
+            let cells = crate::Rect {
+                x0: x,
+                x1: x + 1,
+                y0: rows.start,
+                y1: rows.end,
+            };
+            let m = w.materials().id(material).unwrap();
+            w.fill_rect(cells, m, Brush::Replace).unwrap();
+            w.set_build_band(None);
+            assert_eq!(w.walker_climb(&k, &c, 1), None, "{material} in the way");
+        }
     }
 }

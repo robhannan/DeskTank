@@ -27,6 +27,10 @@ speed = 0.8
 max_speed = 2.0
 diet = []
 
+# An exposed worm wriggles into plant cover it can reach along the bed.
+[needs]
+shelter = 175
+
 [sprite]
 # Facing right (the dark head capsule leads); two texels per cell side. A
 # 6-texel (1.5 cm) worm one texel thick in an 8x4-texel (4x2-cell) frame,

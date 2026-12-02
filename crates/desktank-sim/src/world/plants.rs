@@ -579,6 +579,25 @@ impl World {
         self.plant_band_with(i, &mut None)
     }
 
+    /// A byte that summarises the plants whose bounds meet `r`: which they
+    /// are and how many cells of each part they have. It changes when one
+    /// is planted, grows, is trimmed or goes (or, one time in 256, not).
+    /// The sum is the same in any order.
+    pub(super) fn plant_signature(&self, r: Rect) -> u8 {
+        let sum = self
+            .plants
+            .table
+            .iter()
+            .filter(|(_, p)| !p.bounds.intersect(r).is_empty())
+            .fold(0_u64, |sum, (&id, p)| {
+                let cells = p.parts.iter().fold(u64::from(id), |h, &n| {
+                    splitmix64(h.wrapping_add(u64::from(n)))
+                });
+                sum.wrapping_add(cells)
+            });
+        sum.to_le_bytes()[7]
+    }
+
     /// [`World::plant_band_at`], reusing the plant's [`PlantDepth`] in
     /// `memo` when the cell is of the same plant (a creature's box mostly
     /// meets one or two plants), and leaving its own there.
