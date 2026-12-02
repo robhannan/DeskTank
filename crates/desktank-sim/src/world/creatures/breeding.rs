@@ -52,9 +52,10 @@
 use rand_core::Rng as _;
 use rand_pcg::Pcg32;
 
+use super::needs::{Action, court_reach};
 use super::{
-    BAND_REACH, BITE_ENERGY, Creature, CreatureId, ENERGY_RESERVE, FULL, LIFE_DAY_TICKS, LifeStage,
-    World,
+    BAND_REACH, BITE_ENERGY, Creature, CreatureId, ENERGY_RESERVE, FULL, Kind, LIFE_DAY_TICKS,
+    LifeStage, World, dist,
 };
 use crate::TICKS_PER_SECOND;
 use crate::grid::Rect;
@@ -68,6 +69,9 @@ pub const BREED_CHECK_SECONDS: u32 = 60;
 /// A ready female conceives at a check with a chance of 1 in this, times
 /// the share of the population cap still free.
 pub const CONCEIVE_ODDS: u32 = 4;
+/// The same for a female with a suitor: a male that is courting her, or
+/// that she is courting, within reach (a species that weights Breeding).
+pub const COURTED_ODDS: u32 = 2;
 /// Ticks a creature added from the palette (or by a script or a host)
 /// settles in before it breeds: a day of its life.
 pub const SETTLE_TICKS: u32 = LIFE_DAY_TICKS;
@@ -189,17 +193,61 @@ pub(super) struct Lay {
     days: u32,
     /// Ticks she rests after laying.
     rest: u32,
+    /// The male that courted her, whose urge eases once the clutch is down.
+    suitor: Option<CreatureId>,
+}
+
+/// An adult of a species that weights Breeding, as the start of a tick left
+/// it: who a creature with an urge to breed may court.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Mate {
+    pub id: CreatureId,
+    pub x: i32,
+    pub y: i32,
+    pub female: bool,
+    /// A female that could conceive now (not resting or carrying); a male
+    /// always is.
+    pub ready: bool,
+}
+
+/// The mates of one species this tick, with how many of each there are so
+/// that asking whether a mate is to be had costs nothing.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Mates {
+    pub list: Vec<Mate>,
+    pub males: u32,
+    pub ready_females: u32,
+}
+
+impl Mates {
+    pub(super) fn clear(&mut self) {
+        self.list.clear();
+        (self.males, self.ready_females) = (0, 0);
+    }
 }
 
 /// What this tick's breeding needs and makes.
 #[derive(Default)]
 pub(super) struct BreedTick {
-    /// On check ticks: every adult male's species and alleles.
-    males: Option<Vec<(SpeciesId, [u8; 2])>>,
+    /// On check ticks: every adult male.
+    males: Option<Vec<Male>>,
     /// The population at the start of the tick.
     population: usize,
     births: Vec<Birth>,
     lays: Vec<Lay>,
+    /// Males that sired a brood being carried this tick: their urge eases.
+    sired: Vec<CreatureId>,
+}
+
+/// An adult male at a breeding check.
+struct Male {
+    id: CreatureId,
+    species: SpeciesId,
+    alleles: [u8; 2],
+    x: i32,
+    y: i32,
+    /// Whether he is courting.
+    courting: bool,
 }
 
 /// The morph a creature with `alleles` shows: theirs if they match,
@@ -339,7 +387,14 @@ impl World {
                             .kind(c.species)
                             .is_some_and(|k| k.breeding.is_some() && c.growth >= k.maturity)
                 })
-                .map(|c| (c.species, c.alleles))
+                .map(|c| Male {
+                    id: c.id,
+                    species: c.species,
+                    alleles: c.alleles,
+                    x: c.x,
+                    y: c.y,
+                    courting: c.needs.action == Action::Court,
+                })
                 .collect()
         });
         BreedTick {
@@ -347,6 +402,7 @@ impl World {
             population: list.iter().filter(|c| !self.is_live(c.species)).count(),
             births: Vec::new(),
             lays: Vec::new(),
+            sired: Vec::new(),
         }
     }
 
@@ -368,6 +424,7 @@ impl World {
             return;
         };
         c.rest = c.rest.saturating_sub(ticks);
+        self.build_urge(k, c, ticks);
         if c.carrying > 0 {
             let since_birth = ticks.saturating_sub(c.carrying);
             c.carrying = c.carrying.saturating_sub(ticks);
@@ -400,7 +457,7 @@ impl World {
         {
             return;
         }
-        let partners = males.iter().filter(|(s, _)| *s == c.species).count();
+        let partners = males.iter().filter(|m| m.species == c.species).count();
         let (cap, room) = (
             self.creatures.cap,
             self.creatures.cap.saturating_sub(t.population),
@@ -412,13 +469,24 @@ impl World {
         // The cap is at most 128, so the casts are exact.
         #[allow(clippy::cast_possible_truncation)]
         let (cap, room) = (cap as u32, room as u32);
-        if rng.next_u32() % (CONCEIVE_ODDS * cap) >= room {
+        // A pair that is courting conceives with better odds, and the male
+        // that courted her is the sire.
+        let suitor = Self::suitor(k, c, males);
+        let odds = if suitor.is_some() {
+            COURTED_ODDS
+        } else {
+            CONCEIVE_ODDS
+        };
+        if rng.next_u32() % (odds * cap) >= room {
             return;
         }
         let pick = rng.next_u32() as usize % partners;
-        let Some(&(_, sire)) = males.iter().filter(|(s, _)| *s == c.species).nth(pick) else {
+        let Some(sire) =
+            suitor.or_else(|| males.iter().filter(|m| m.species == c.species).nth(pick))
+        else {
             return;
         };
+        let (sire, suitor) = (sire.alleles, suitor.map(|m| m.id));
         if b.eggs {
             t.lays.push(Lay {
                 mother_id: c.id,
@@ -429,11 +497,70 @@ impl World {
                 count: brood_size(b.brood, &mut rng),
                 days: b.days,
                 rest: b.rest,
+                suitor,
             });
         } else {
             c.carrying = b.days.max(1);
             c.sire = sire;
+            c.needs.urge = 0;
+            t.sired.extend(suitor);
             *redraw = true;
+        }
+    }
+
+    /// The male courting `c`, if any: the nearest of her species within
+    /// reach of her whom she, or he, is courting.
+    fn suitor<'a>(k: &Kind, c: &Creature, males: &'a [Male]) -> Option<&'a Male> {
+        if k.needs.is_none_or(|w| w.breeding == 0) {
+            return None;
+        }
+        let reach = court_reach(k);
+        let herself = c.needs.action == Action::Court;
+        males
+            .iter()
+            .filter(|m| m.species == c.species && (herself || m.courting))
+            .map(|m| (dist(m.x - c.x, m.y - c.y), m))
+            .filter(|&(d, _)| d <= reach)
+            .min_by_key(|&(d, m)| (d, m.id))
+            .map(|(_, m)| m)
+    }
+
+    /// Starts this tick's snapshot of mates: every adult of a species that
+    /// weights Breeding and is free to be courted.
+    pub(super) fn note_mates(&mut self, list: &[Creature]) {
+        for mates in &mut self.creatures.mates {
+            mates.clear();
+        }
+        for c in list {
+            self.note_mate(c);
+        }
+    }
+
+    fn note_mate(&mut self, c: &Creature) {
+        let Some(k) = self.kind(c.species) else {
+            return;
+        };
+        if k.needs.is_none_or(|w| w.breeding == 0)
+            || c.held_until >= self.tick
+            || c.asleep
+            || self.life_stage(c) != LifeStage::Adult
+        {
+            return;
+        }
+        let ready = !c.female
+            || (c.rest == 0 && c.carrying == 0 && c.stress == 0 && c.energy >= ENERGY_RESERVE / 2);
+        let mates = &mut self.creatures.mates[usize::from(c.species.0)];
+        mates.list.push(Mate {
+            id: c.id,
+            x: c.x,
+            y: c.y,
+            female: c.female,
+            ready,
+        });
+        if c.female {
+            mates.ready_females += u32::from(ready);
+        } else {
+            mates.males += 1;
         }
     }
 
@@ -457,12 +584,22 @@ impl World {
         }
         for lay in &t.lays {
             // She rests only if a clutch went down: none does at the
-            // clutch limit or with nowhere to put it.
+            // clutch limit or with nowhere to put it. Spawning eases her
+            // urge and her suitor's.
             if self.lay(lay) {
                 changed = true;
                 if let Some(c) = self.creature_mut(lay.mother_id) {
                     c.rest = lay.rest;
+                    c.needs.urge = 0;
                 }
+                if let Some(male) = lay.suitor.and_then(|id| self.creature_mut(id)) {
+                    male.needs.urge = 0;
+                }
+            }
+        }
+        for &id in &t.sired {
+            if let Some(male) = self.creature_mut(id) {
+                male.needs.urge = 0;
             }
         }
         if check_clutches && !self.creatures.clutches.is_empty() {
@@ -835,6 +972,7 @@ mod tests {
                     count: 6,
                     days: LIFE_DAY_TICKS,
                     rest: 14 * LIFE_DAY_TICKS,
+                    suitor: None,
                 }],
                 ..BreedTick::default()
             };

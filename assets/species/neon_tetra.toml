@@ -37,6 +37,11 @@ social = 100
 # 20, below the 50 a follower's school is worth, so only the lead sets out,
 # and only once the school has covered under about half of its range.
 space = 20
+# Breeding (30) weighs below Hunger (180) and Social (100), and above Space
+# (20): a fed tetra with an urge courts a mate in its school. The urge
+# builds as the 14-day rest between broods does, full in a quarter of it (35
+# minutes); courting eases it and spawning clears it.
+breeding = 30
 
 # Egg scatterer: eggs hatch in about a day (real clutches of 60–130).
 # Broods are scaled down for a desktop tank; days are on the life clock.

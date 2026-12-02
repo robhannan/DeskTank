@@ -201,6 +201,11 @@ fn inspect_and_save_follow_an_intrusion_and_recovery() {
                 need: Need::Space,
                 satisfaction: 100,
             }])
+            // ...and one that breeds has no urge to yet.
+            .chain((name != "flowerhorn").then_some(NeedReading {
+                need: Need::Breeding,
+                satisfaction: 100,
+            }))
             .collect::<Vec<_>>(),
             "{name}"
         );

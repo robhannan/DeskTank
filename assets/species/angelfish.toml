@@ -33,6 +33,12 @@ territory = 175
 # is worth at most 35, so a rival in the claim or a meal still comes first.
 # A roam stays inside the claim.
 space = 35
+# Breeding (40) weighs below Territory (175) and Hunger (145), and above
+# Space (35): a rival in the claim or a meal comes first, and a pair courts
+# readily once the claim is clear. The urge builds as the 28-day rest
+# between broods does, full in a quarter of it (70 minutes); courting eases
+# it and spawning clears it.
+breeding = 40
 
 [breeding]
 mode = "eggs"
