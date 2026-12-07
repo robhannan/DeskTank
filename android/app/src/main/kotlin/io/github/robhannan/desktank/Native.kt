@@ -116,14 +116,6 @@ internal object Native {
         scale: Int,
     )
 
-    /** Rows in palette order, each with tab-separated label, category path, colour and description. */
-    @JvmStatic external fun palette(): Array<String>
-
-    @JvmStatic external fun select(id: Long, index: Int)
-
-    /** Last palette index selected by the render thread, initially the sand entry. */
-    @JvmStatic external fun selected(): Int
-
     @JvmStatic private external fun setEasyMode(id: Long, enabled: Boolean)
 
     /**
@@ -174,6 +166,22 @@ internal object Native {
 
     /** True if the open window owns this Android key-down event. */
     @JvmStatic external fun settingsKey(id: Long, keyCode: Int): Boolean
+
+    /**
+     * Show the tank-tools palette over the tank. [density] is the display's pixels per dp,
+     * which sizes its slots. Touches while it is open go to it, not the tank.
+     */
+    @JvmStatic external fun openPalette(id: Long, density: Float)
+
+    /** True if the open palette owns this Android key-down event. */
+    @JvmStatic external fun paletteKey(id: Long, keyCode: Int): Boolean
+
+    /**
+     * Register after [started]. Events come from the render thread: `closed` (Back, a tap
+     * outside it, or a picked tool) or `settings` (its Settings slot). Rust has already
+     * closed the palette. Null or [stopped] clears the listener.
+     */
+    @JvmStatic external fun setPaletteListener(id: Long, listener: Consumer<String>?)
 
     /** One pointer sample in surface pixels and milliseconds since boot (uptime). */
     @JvmStatic external fun touch(

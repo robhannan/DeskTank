@@ -1,7 +1,6 @@
 package io.github.robhannan.desktank
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
@@ -19,6 +18,7 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import java.util.function.IntConsumer
@@ -28,10 +28,11 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
     private val token = Native.nextToken()
     private val television by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) }
     private var orientationRequest = 0
-    private var menu: AlertDialog? = null
     private lateinit var menuButton: ImageButton
-    private val settings by lazy { TankSettings(this, token, television, ::settingsVisibilityChanged) }
-    private val settingsBack by lazy { OnBackInvokedCallback { settings.key(KeyEvent.KEYCODE_BACK) } }
+    private val settings by lazy { TankSettings(this, token, television, ::modalChanged) }
+    private val palette by lazy { TankPalette(this, token, ::modalChanged, ::openSettings) }
+    private val modalBack by lazy { OnBackInvokedCallback { back() } }
+    private var modalBackRegistered = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -64,15 +65,20 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
             // Give the callback coordinates relative to the surface view.
             setOnTouchListener { _, event -> handleTouch(event) }
         }
+        // Pixel art at a whole scale: no padding, background or scaling to blur it.
+        val icon = menuIcon()
         val button = ImageButton(this).apply {
-            setImageResource(R.drawable.ic_tank_menu)
+            setImageBitmap(icon)
+            background = null
+            setPadding(0, 0, 0, 0)
+            scaleType = ImageView.ScaleType.CENTER
             contentDescription = getString(R.string.tank_menu)
             tooltipText = contentDescription
             setOnClickListener { openMenu() }
-            visibility = if (settings.isOpen) View.INVISIBLE else View.VISIBLE
+            visibility = if (settings.isOpen || palette.isOpen) View.INVISIBLE else View.VISIBLE
         }
         menuButton = button
-        val buttonSize = dp(48)
+        val buttonSize = icon.width
         val position = FrameLayout.LayoutParams(buttonSize, buttonSize, Gravity.TOP or Gravity.END)
         val margin = dp(if (television) 32 else 12)
         position.topMargin = margin
@@ -94,37 +100,36 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun openMenu() {
-        if (menu != null || settings.isOpen) return
-        menu = tankMenu(
-            onSelect = { Native.select(token, it) },
-            onSettings = ::openSettings,
-        ).apply {
-            setOnDismissListener { menu = null }
-            show()
-        }
+        if (!palette.isOpen && !settings.isOpen) palette.open()
     }
 
     private fun openSettings() {
-        menu?.dismiss()
         settings.open()
     }
 
-    private fun settingsVisibilityChanged(open: Boolean) {
-        menuButton.visibility = if (open) View.INVISIBLE else View.VISIBLE
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (open) {
+    /** The palette or settings window opened or closed: hide the button, and take Back while one is up. */
+    private fun modalChanged(@Suppress("UNUSED_PARAMETER") open: Boolean) {
+        val modal = settings.isOpen || palette.isOpen
+        menuButton.visibility = if (modal) View.INVISIBLE else View.VISIBLE
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && modal != modalBackRegistered) {
+            modalBackRegistered = modal
+            if (modal) {
                 onBackInvokedDispatcher.registerOnBackInvokedCallback(
-                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, settingsBack,
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, modalBack,
                 )
             } else {
-                onBackInvokedDispatcher.unregisterOnBackInvokedCallback(settingsBack)
+                onBackInvokedDispatcher.unregisterOnBackInvokedCallback(modalBack)
             }
         }
     }
 
+    private fun back() {
+        if (settings.isOpen) settings.key(KeyEvent.KEYCODE_BACK) else palette.key(KeyEvent.KEYCODE_BACK)
+    }
+
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION") // Gesture and system Back on API 26–32
     override fun onBackPressed() {
-        if (settings.isOpen) settings.key(KeyEvent.KEYCODE_BACK) else super.onBackPressed()
+        if (settings.isOpen || palette.isOpen) back() else super.onBackPressed()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -132,6 +137,18 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         if (settings.isOpen && (keyCode in SETTINGS_KEYS || keyCode == KeyEvent.KEYCODE_MENU)) {
             if (event.action == KeyEvent.ACTION_UP && !event.isCanceled && keyCode != KeyEvent.KEYCODE_MENU) {
                 settings.key(if (keyCode == KeyEvent.KEYCODE_BUTTON_A) KeyEvent.KEYCODE_DPAD_CENTER else keyCode)
+            }
+            return true
+        }
+        if (palette.isOpen && (keyCode in SETTINGS_KEYS || keyCode == KeyEvent.KEYCODE_MENU)) {
+            if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
+                palette.key(
+                    when (keyCode) {
+                        KeyEvent.KEYCODE_BUTTON_A -> KeyEvent.KEYCODE_DPAD_CENTER
+                        KeyEvent.KEYCODE_MENU -> KeyEvent.KEYCODE_BACK
+                        else -> keyCode
+                    },
+                )
             }
             return true
         }
@@ -180,6 +197,7 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         Native.started(token, app = true, tour = false, tourCard = false)
         Native.multiWindowMode(token, isInMultiWindowMode)
         settings.resume()
+        palette.resume()
     }
 
     override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
@@ -188,14 +206,10 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
     }
 
     override fun onPause() {
+        palette.pause()
         settings.pause()
         Native.stopped(token)
         super.onPause()
-    }
-
-    override fun onDestroy() {
-        menu?.dismiss()
-        super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
