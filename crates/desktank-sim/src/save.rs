@@ -25,7 +25,8 @@
 //! for 14, `save::v15::Save` for 15, `save::v16::Save` for 16,
 //! `save::v17::Save` for 17, `save::v18::Save` for 18,
 //! `save::v19::Save` for 19, `save::v20::Save` for 20, `save::v21::Save`
-//! for 21, `save::v22::Save` for 22, `save::v23::Save` for 23).
+//! for 21, `save::v22::Save` for 22, `save::v23::Save` for 23,
+//! `save::v24::Save` for 24).
 //! The grid inside it is stored
 //! as planes: material and state run-length encoded, colour noise as its
 //! difference from the noise a fresh tank has there (mostly zero runs for
@@ -64,6 +65,8 @@
 //! and devices lie against the back glass. Version 22 adds substrate
 //! front bands. Older grains fill the whole depth. Version 23 adds rear
 //! grains covered by nearer plants. Older saves start with no covered grains.
+//! Version 24 gives each slow creature need its own observation. In saves
+//! from versions 20–23 the shared observation goes to the applicable need.
 //! Random streams are derived from `(seed, tick, stream)` (SPEC
 //! §2.1), so no generator state is stored. Lookups built from the material,
 //! species and reaction tables are rebuilt on load; the tables come from
@@ -129,6 +132,7 @@ pub(crate) mod v20;
 pub(crate) mod v21;
 pub(crate) mod v22;
 pub(crate) mod v23;
+pub(crate) mod v24;
 pub(crate) mod v3;
 pub(crate) mod v4;
 pub(crate) mod v5;
@@ -140,7 +144,7 @@ pub(crate) mod v9;
 /// The first eight bytes of every save.
 pub const MAGIC: [u8; 8] = *b"DeskTank";
 /// The format version [`encode`] writes.
-pub const FORMAT_VERSION: u16 = 23;
+pub const FORMAT_VERSION: u16 = 24;
 /// Envelope header size in bytes.
 pub const HEADER_LEN: usize = 20;
 /// Largest uncompressed payload a save may declare (256 MiB): bounds the
@@ -187,7 +191,7 @@ pub enum SaveError {
 /// Encodes `world` as a save file of the current [`FORMAT_VERSION`].
 #[must_use]
 pub fn encode(world: &World) -> Vec<u8> {
-    let snapshot = world.to_v23();
+    let snapshot = world.to_v24();
     // Serialising plain data to a Vec can't fail.
     let raw = postcard::to_allocvec(&snapshot).unwrap_or_default();
     wrap(FORMAT_VERSION, &raw)
@@ -218,6 +222,7 @@ fn wrap(version: u16, raw: &[u8]) -> Vec<u8> {
 pub fn decode(bytes: &[u8], materials: MaterialTable) -> Result<World, SaveError> {
     let (version, payload) = open(bytes)?;
     let mut world = match version {
+        24 => World::from_v24(decode_snapshot(payload)?, materials)?,
         23 => World::from_v23(decode_snapshot(payload)?, materials)?,
         22 => World::from_v22(decode_snapshot(payload)?, materials)?,
         21 => World::from_v21(decode_snapshot(payload)?, materials)?,
@@ -421,6 +426,27 @@ pub(crate) fn unrun<T: Copy>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v23_need_observations_migrate_to_the_species_slot() {
+        let materials = MaterialTable::builtin().unwrap();
+        let mut world = World::new(crate::WorldConfig::default(), materials.clone()).unwrap();
+        let tetra = world.species().id("neon_tetra").unwrap();
+        let gourami = world.species().id("honey_gourami").unwrap();
+        world.add_creature(tetra, 40, 160).unwrap();
+        world.add_creature(tetra, 50, 160).unwrap();
+        world.add_creature(gourami, 90, 160).unwrap();
+        for _ in 0..12 {
+            world.tick();
+        }
+        let before = world.to_v24().needs;
+        assert!(before[0].observations[0] > 0);
+        assert!(before[2].observations[1] > 0);
+        let old = wrap(23, &postcard::to_allocvec(&world.to_v23()).unwrap());
+        let migrated = decode(&old, materials).unwrap();
+        assert_eq!(migrated.to_v24().needs, before);
+        assert_eq!(migrated.state_hash(), world.state_hash());
+    }
 
     #[test]
     fn v22_keeps_banded_grains_uncovered() {

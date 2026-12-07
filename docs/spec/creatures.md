@@ -82,8 +82,10 @@
     need: they don't school, and a tetra has no shelter need. Each species
     lists only the needs that apply in its `[needs]` table (a zero or
     missing weight leaves a need out), and Inspect shows exactly those
-    bars. Shelter is exposure turned into a need: a look for plant cover
-    every half second (the shared cover test: four plant cells within two
+    bars. A needs table must weight at least one need, and schoolers with
+    needs require Social. Schoolers and shoalers can also have Shelter,
+    which records exposure independently of company. A look for plant
+    cover every half second (four plant cells within two
     bands and two cells of the body) adds a point of exposure in open water
     and takes five off in cover, so a fresh fish is sheltered and a fish
     in the open for fifty seconds is wholly exposed. The bar reads 100%
@@ -99,7 +101,10 @@
   - shoaling for shoalers: each wanders on its own and often picks a
     target near a mate of its own stage (young with young, adults with
     adults). A straggler aims near its closest such mate. Surface
-    crawlers head towards their mates on short swims when far away;
+    crawlers head towards their mates on short swims when far away. If
+    given a Social weight, a shoaler counts company within four adult body
+    lengths and can steer towards a mate when farther away, with less pull
+    than a schooler's;
   - zone preference;
   - bottom-walking for corydoras and shrimp, with short swims now and
     then for bottom dwellers that can swim, and burrowing into loose

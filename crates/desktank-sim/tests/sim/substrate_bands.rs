@@ -158,7 +158,7 @@ fn rooted_plant_covers_rear_grains_and_scooping_restores_them_after_load() {
     assert_eq!(world.covered_substrate(at(38)), Some((gravel_cell, 6)));
 
     let encoded = save::encode(&world);
-    assert_eq!(save::check(&encoded), Ok(23));
+    assert_eq!(save::check(&encoded), Ok(save::FORMAT_VERSION));
     let mut loaded = save::decode(&encoded, world.materials().clone()).unwrap();
     assert_eq!(loaded.state_hash(), world.state_hash());
 
