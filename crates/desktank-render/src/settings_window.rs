@@ -223,6 +223,30 @@ impl SettingsWindow {
         }
     }
 
+    /// Whether a drag can begin at this surface position in the list body.
+    #[must_use]
+    pub fn can_drag(&self, x: f64, y: f64) -> bool {
+        self.view
+            .as_ref()
+            .is_some_and(|view| view.lines > view.visible && matches!(view.hit(x, y), Hit::Row(_)))
+    }
+
+    /// Scrolls by a signed distance in surface pixels. Positive moves toward
+    /// the end. Keep partial lines across samples, clamping the position at
+    /// either edge so a drag can reverse immediately.
+    pub fn drag_by(&mut self, pixels: f64) {
+        if let Some(view) = &mut self.view {
+            let lines = pixels / (f64::from(view.bounds.scale) * f64::from(LINE));
+            view.drag_start =
+                (view.drag_start + lines).clamp(0.0, f64::from(view.lines - view.visible));
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let start = view.drag_start.round() as u32;
+            if start != std::mem::replace(&mut view.start, start) {
+                self.pixels = None;
+            }
+        }
+    }
+
     /// Handles a tap in surface pixels, using the most recent fit.
     pub fn tap(&mut self, x: f64, y: f64) -> SettingsEvent {
         let Some(view) = &self.view else {
@@ -390,6 +414,7 @@ struct View {
     /// Total, first visible, and number of visible lines in the body.
     lines: u32,
     start: u32,
+    drag_start: f64,
     visible: u32,
 }
 
@@ -439,6 +464,7 @@ impl View {
             rows,
             lines,
             start: 0,
+            drag_start: 0.0,
             visible: lines.min(bounds.lines),
         }
     }
@@ -463,6 +489,7 @@ impl View {
 
     fn set_start(&mut self, start: u32) -> bool {
         let start = start.min(self.lines - self.visible);
+        self.drag_start = f64::from(start);
         start != std::mem::replace(&mut self.start, start)
     }
 
@@ -792,6 +819,61 @@ mod tests {
                 .iter()
                 .all(|line| font::width(line) <= view.bounds.width - LEFT - RIGHT)
         );
+    }
+
+    #[test]
+    fn list_drag_scrolls_by_distance_at_scale_and_clamps_in_both_directions() {
+        let mut content = content();
+        content
+            .rows
+            .extend((0..30).map(|i| row(&format!("item{i}"), "Action", SettingsRowKind::Button)));
+        let mut window = SettingsWindow::new(content);
+        let target = (640, 360);
+        let frame = window.frame(target).unwrap();
+        let layout = frame.layout;
+        assert!(layout.scale > 1);
+        let at = |x, y| {
+            (
+                f64::from(layout.origin.0 + x * layout.scale),
+                f64::from(layout.origin.1 + y * layout.scale),
+            )
+        };
+        let (x, y) = at(LEFT, TITLE_HEIGHT + LINE);
+        assert!(window.can_drag(x, y));
+        for (x, y) in [
+            at(LEFT, TITLE_HEIGHT - 1),
+            at(layout.image.0 - TRACK, TITLE_HEIGHT),
+            at(LEFT, layout.image.1 - FOOT),
+            at(layout.image.0, TITLE_HEIGHT),
+        ] {
+            assert!(!window.can_drag(x, y));
+        }
+
+        let line = f64::from(LINE * layout.scale);
+        let start = |window: &SettingsWindow| window.view.as_ref().unwrap().start;
+        window.drag_by(line / 4.0);
+        assert_eq!(start(&window), 0);
+        assert!(Arc::ptr_eq(
+            &frame.pixels,
+            &window.frame(target).unwrap().pixels
+        ));
+        window.drag_by(line * 2.75);
+        assert_eq!(start(&window), 3);
+        assert_eq!(window.focused_key(), Some("scale"));
+        window.drag_by(-line);
+        assert_eq!(start(&window), 2);
+
+        let view = window.view.as_ref().unwrap();
+        let last = view.lines - view.visible;
+        window.drag_by(line * 100.0);
+        assert_eq!(start(&window), last);
+        window.drag_by(-line);
+        assert_eq!(start(&window), last - 1);
+        window.drag_by(-line * 100.0);
+        assert_eq!(start(&window), 0);
+        window.drag_by(line);
+        assert_eq!(start(&window), 1);
+        assert_eq!(window.tap(x, y), SettingsEvent::None); // Now on the informational row.
     }
 
     #[test]

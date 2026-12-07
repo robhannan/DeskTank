@@ -73,44 +73,91 @@ pub(super) fn encode(event: SettingsEvent) -> Option<String> {
     }
 }
 
-/// Recognizes a single-finger tap. Drags, cancellation and a second
-/// finger consume the gesture without activating or dismissing a window.
+#[derive(Debug, PartialEq)]
+pub(super) enum ModalAction {
+    Tap(Point),
+    Scroll(f64),
+}
+
+enum Gesture {
+    Pending {
+        start: Point,
+        slop: f64,
+        scroll: bool,
+    },
+    Dragging {
+        last_y: f64,
+    },
+}
+
+/// Recognizes single-finger taps and, when enabled at touchdown, vertical
+/// list drags. A second finger invalidates the gesture until all fingers lift.
 #[derive(Default)]
 pub(super) struct ModalTouch {
     pointer: Option<i32>,
-    candidate: Option<(Point, f64)>,
+    fingers: u32,
+    gesture: Option<Gesture>,
 }
 
 impl ModalTouch {
-    pub(super) fn handle(&mut self, event: TouchEvent) -> Option<Point> {
-        let inside_slop = |candidate: (Point, f64), at: Point| {
-            let ((x, y), slop) = candidate;
-            (at.0 - x).hypot(at.1 - y) < slop
-        };
+    pub(super) fn handle(&mut self, event: TouchEvent, scroll: bool) -> Option<ModalAction> {
         match event {
             TouchEvent::Down { id, point, density } => {
-                if self.pointer.is_none() {
+                if self.fingers == 0 {
                     self.pointer = Some(id);
-                    self.candidate = Some((point, TOUCH_SLOP * density));
+                    self.gesture = Some(Gesture::Pending {
+                        start: point,
+                        slop: TOUCH_SLOP * density,
+                        scroll,
+                    });
                 } else {
-                    self.candidate = None;
+                    self.gesture = None;
                 }
+                self.fingers += 1;
             }
             TouchEvent::Move { id, point } if self.pointer == Some(id) => {
-                self.candidate = self.candidate.filter(|&c| inside_slop(c, point));
+                return self.sample(point, false);
             }
-            TouchEvent::Up { id, point } if self.pointer == Some(id) => {
-                self.pointer = None;
-                return self
-                    .candidate
-                    .take()
-                    .filter(|&c| inside_slop(c, point))
-                    .map(|_| point);
+            TouchEvent::Up { id, point } => {
+                self.fingers = self.fingers.saturating_sub(1);
+                if self.pointer == Some(id) {
+                    self.pointer = None;
+                    let result = self.sample(point, true);
+                    self.gesture = None;
+                    return result;
+                }
             }
             TouchEvent::Cancel => *self = Self::default(),
-            TouchEvent::Move { .. } | TouchEvent::Up { .. } => {}
+            TouchEvent::Move { .. } => {}
         }
         None
+    }
+
+    fn sample(&mut self, point: Point, released: bool) -> Option<ModalAction> {
+        match self.gesture.as_mut()? {
+            Gesture::Pending {
+                start,
+                slop,
+                scroll,
+            } => {
+                let dx = point.0 - start.0;
+                let dy = point.1 - start.1;
+                if dx.hypot(dy) < *slop {
+                    return released.then_some(ModalAction::Tap(point));
+                }
+                if *scroll && dy.abs() > dx.abs() {
+                    self.gesture = Some(Gesture::Dragging { last_y: point.1 });
+                    return Some(ModalAction::Scroll(-dy));
+                }
+                self.gesture = None;
+                None
+            }
+            Gesture::Dragging { last_y } => {
+                let distance = *last_y - point.1;
+                *last_y = point.1;
+                Some(ModalAction::Scroll(distance))
+            }
+        }
     }
 }
 
@@ -201,6 +248,86 @@ mod tests {
     }
 
     #[test]
+    fn list_drag_uses_signed_deltas_and_never_activates_a_row() {
+        let point = (30.0, 100.0);
+        let down = TouchEvent::Down {
+            id: 1,
+            point,
+            density: 2.0,
+        };
+        let moved = |point| TouchEvent::Move { id: 1, point };
+        let up = TouchEvent::Up { id: 1, point };
+        let mut touch = ModalTouch::default();
+
+        assert_eq!(touch.handle(down, true), None);
+        assert_eq!(touch.handle(moved((30.0, 90.0)), false), None);
+        assert_eq!(
+            touch.handle(moved((31.0, 76.0)), false),
+            Some(ModalAction::Scroll(24.0))
+        );
+        assert_eq!(
+            touch.handle(moved((70.0, 80.0)), false),
+            Some(ModalAction::Scroll(-4.0))
+        );
+        assert_eq!(touch.handle(up, false), Some(ModalAction::Scroll(-20.0)));
+
+        touch.handle(down, true);
+        let up = TouchEvent::Up {
+            id: 1,
+            point: (30.0, 120.0),
+        };
+        assert_eq!(touch.handle(up, false), Some(ModalAction::Scroll(-20.0)));
+    }
+
+    #[test]
+    fn interrupted_drags_cannot_scroll_or_tap_again() {
+        let point = (30.0, 100.0);
+        let down = |id| TouchEvent::Down {
+            id,
+            point,
+            density: 1.0,
+        };
+        let up = |id| TouchEvent::Up { id, point };
+        let moved = TouchEvent::Move {
+            id: 1,
+            point: (30.0, 60.0),
+        };
+        let mut touch = ModalTouch::default();
+        for interrupt in [TouchEvent::Cancel, down(2)] {
+            touch.handle(down(1), true);
+            assert_eq!(touch.handle(moved, false), Some(ModalAction::Scroll(40.0)));
+            touch.handle(interrupt, false);
+            assert_eq!(touch.handle(moved, false), None);
+            assert_eq!(touch.handle(up(1), false), None);
+            if matches!(interrupt, TouchEvent::Down { .. }) {
+                touch.handle(down(3), true);
+                assert_eq!(touch.handle(up(3), false), None);
+                assert_eq!(touch.handle(up(2), false), None);
+            }
+        }
+
+        touch.handle(down(1), true);
+        assert_eq!(touch.handle(up(1), false), Some(ModalAction::Tap(point)));
+    }
+
+    #[test]
+    fn horizontal_and_non_list_drags_are_consumed() {
+        let point = (30.0, 100.0);
+        let down = TouchEvent::Down {
+            id: 1,
+            point,
+            density: 1.0,
+        };
+        let up = TouchEvent::Up { id: 1, point };
+        let mut touch = ModalTouch::default();
+        for (scroll, point) in [(true, (60.0, 90.0)), (false, (30.0, 60.0))] {
+            touch.handle(down, scroll);
+            assert_eq!(touch.handle(TouchEvent::Move { id: 1, point }, false), None);
+            assert_eq!(touch.handle(up, false), None);
+        }
+    }
+
+    #[test]
     fn a_drag_or_cancel_never_becomes_a_tap() {
         let point = (20.0, 30.0);
         let down = TouchEvent::Down {
@@ -210,9 +337,9 @@ mod tests {
         };
         let up = TouchEvent::Up { id: 1, point };
         let mut touch = ModalTouch::default();
-        assert_eq!(touch.handle(up), None);
-        assert_eq!(touch.handle(down), None);
-        assert_eq!(touch.handle(up), Some(point));
+        assert_eq!(touch.handle(up, false), None);
+        assert_eq!(touch.handle(down, false), None);
+        assert_eq!(touch.handle(up, false), Some(ModalAction::Tap(point)));
         for interrupt in [
             TouchEvent::Move {
                 id: 1,
@@ -225,9 +352,9 @@ mod tests {
                 density: 2.0,
             },
         ] {
-            touch.handle(down);
-            touch.handle(interrupt);
-            assert_eq!(touch.handle(up), None);
+            touch.handle(down, false);
+            touch.handle(interrupt, false);
+            assert_eq!(touch.handle(up, false), None);
         }
     }
 }

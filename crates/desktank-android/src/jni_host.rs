@@ -33,7 +33,7 @@ use ndk::native_window::NativeWindow;
 use crate::brush::Brush;
 use crate::palette_ui::{self, Action, PaletteUi};
 use crate::persist::{BEFORE_SCALE_CHANGE, BEFORE_SHAPE_CHANGE, Persistence, start_world};
-use crate::settings::{self, ModalTouch};
+use crate::settings::{self, ModalAction, ModalTouch};
 use crate::touch::{Touch, TouchEvent};
 use crate::{
     CellScale, Drawable, Event, Grid, HostId, HostKind, Hosts, ROTATION_GRACE, SEED, TankShape,
@@ -523,15 +523,24 @@ impl Host {
     fn touch_input(&mut self, host: Drawable, event: TouchEvent, at: Duration) {
         self.prepare_active(host);
         if let Some(session) = self.settings_for(host.id) {
-            if let Some((x, y)) = session.touch.handle(event) {
+            let scroll = if let TouchEvent::Down { point: (x, y), .. } = event {
                 session.window.fit(host.size);
-                let before = focus_of(&session.window);
-                let result = session.window.tap(x, y);
-                log_focus_change(&session.window, before.as_deref());
-                self.settings_event(host.id, result);
+                session.window.can_drag(x, y)
+            } else {
+                false
+            };
+            match session.touch.handle(event, scroll) {
+                Some(ModalAction::Tap((x, y))) => {
+                    let before = focus_of(&session.window);
+                    let result = session.window.tap(x, y);
+                    log_focus_change(&session.window, before.as_deref());
+                    self.settings_event(host.id, result);
+                }
+                Some(ModalAction::Scroll(pixels)) => session.window.drag_by(pixels),
+                None => {}
             }
         } else if let Some(session) = self.palette_for(host.id) {
-            if let Some(point) = session.touch.handle(event) {
+            if let Some(ModalAction::Tap(point)) = session.touch.handle(event, false) {
                 self.palette_tap(host, point);
             }
         } else {
@@ -540,10 +549,15 @@ impl Host {
     }
 
     fn apply_lifecycle(&mut self, id: HostId, event: Event, previous: Option<Drawable>) {
-        if let Event::SurfaceChanged { width, height } = event
-            && let (Some(s), Some((_, gpu))) = (self.surfaces.get_mut(&id), &self.gpu)
-        {
-            s.surface.resize(gpu, width, height);
+        if let Event::SurfaceChanged { width, height } = event {
+            if previous.is_some_and(|host| host.id == id && host.size != (width, height))
+                && let Some(session) = self.settings_for(id)
+            {
+                session.touch = ModalTouch::default();
+            }
+            if let (Some(s), Some((_, gpu))) = (self.surfaces.get_mut(&id), &self.gpu) {
+                s.surface.resize(gpu, width, height);
+            }
         }
         self.hosts.handle(id, event);
         if let Event::Started(_) | Event::Stopped = event {
@@ -1156,6 +1170,9 @@ impl Host {
         if wake_at.is_none() {
             // A draw failed; let another drawable host take over if present.
             self.cancel_touch(active.size);
+            if let Some(session) = self.settings_for(active.id) {
+                session.touch = ModalTouch::default();
+            }
             self.drawn = None;
             if let Some(tank) = &mut self.tank {
                 tank.pause();
