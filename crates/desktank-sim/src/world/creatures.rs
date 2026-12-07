@@ -1664,6 +1664,10 @@ impl World {
         let mut list = mem::take(&mut self.creatures.list);
         let mut changed = false;
         let mut dead = Vec::new();
+        // Who is to be had as a mate this tick, taken before the breeding
+        // pass builds its urges from it, so that a world loaded from a save
+        // (whose snapshot starts empty) matches one that never was.
+        self.note_mates(&list);
         let mut breeding = self.breed_tick(&list);
         let mut died_live = Vec::new();
         let life_ticks = self.life_ticks;
@@ -1703,7 +1707,6 @@ impl World {
         for mates in &mut self.creatures.school {
             mates.clear();
         }
-        self.note_mates(&list);
         let mut scared = false;
         for c in &list {
             // A sleeper doesn't join the school or shoal (see `night`); only

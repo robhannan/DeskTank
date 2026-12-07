@@ -6,7 +6,7 @@ use super::super::super::breeding::{BREED_CHECK_TICKS, COURTED_ODDS};
 use super::*;
 use crate::rng::chunk_stream;
 use crate::world::creatures::Move;
-use crate::{Brush, LIFE_DAY_TICKS, Rect, TICKS_PER_SECOND, Traits};
+use crate::{Brush, LIFE_DAY_TICKS, NewTankConfig, Rect, TICKS_PER_SECOND, TankPreset, Traits};
 
 const TPS: u64 = TICKS_PER_SECOND as u64;
 
@@ -944,6 +944,80 @@ fn the_urge_and_a_courtship_survive_a_save_and_replay_the_same() {
         replay.tick();
     }
     assert_eq!(replay.state_hash(), world.state_hash());
+}
+
+/// A planted Nature tank with a pair each of guppies, tetras, gouramis and
+/// corydoras, fed and ready to breed, at `ratio` times real life time.
+fn nature_pairs(ratio: f32) -> (World, Vec<CreatureId>) {
+    let mut world = NewTankConfig {
+        world: WorldConfig {
+            width: 240,
+            height: 120,
+            seed: 31,
+            water_level: 0.95,
+        },
+        preset: TankPreset::Nature,
+        population_cap: 40,
+        time_ratio: ratio,
+        ..NewTankConfig::default()
+    }
+    .build()
+    .unwrap();
+    let mut ids = vec![];
+    for (i, name) in ["guppy", "neon_tetra", "honey_gourami", "corydoras"]
+        .into_iter()
+        .enumerate()
+    {
+        let x = 30 + 45 * i64::try_from(i).unwrap();
+        for (dx, female) in [(0, false), (10, true)] {
+            // The scape takes some places; a pair goes in the first free ones.
+            let species = world.species().id(name).unwrap();
+            let y = row_of(&world, name);
+            let traits = Traits {
+                female: Some(female),
+                ..Traits::default()
+            };
+            let id = (0..200)
+                .step_by(5)
+                .find_map(|shift| {
+                    world
+                        .add_creature_with_traits(species, x + dx + shift, y, traits)
+                        .ok()
+                })
+                .unwrap();
+            world.creature_mut(id).unwrap().rest = 0;
+            ids.push(id);
+        }
+    }
+    (world, ids)
+}
+
+/// A world loaded from a save has no snapshot of mates yet, and the first
+/// tick after must build the urge from the same one a world that was never
+/// saved does: saving and loading at every tick of a long run, in breeders
+/// whose urges keep crossing points, never changes what happens.
+#[test]
+fn a_world_saved_and_loaded_at_every_tick_matches_one_that_never_was() {
+    for (ratio, ticks) in [(1.0, 400), (100.0, 200)] {
+        let (mut world, ids) = nature_pairs(ratio);
+        let materials = world.materials().clone();
+        for step in 0..ticks {
+            feed(&mut world, &ids);
+            let mut loaded = save::decode(&save::encode(&world), materials.clone()).unwrap();
+            world.tick();
+            loaded.tick();
+            assert_eq!(
+                loaded.state_hash(),
+                world.state_hash(),
+                "ratio {ratio}, tick {step}"
+            );
+        }
+        // The run did cross points: somebody has an urge.
+        assert!(
+            ids.iter()
+                .any(|&id| urge(&world, id) > 0 || courting(&world, id))
+        );
+    }
 }
 
 #[test]
