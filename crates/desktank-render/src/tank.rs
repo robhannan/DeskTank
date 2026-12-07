@@ -2822,8 +2822,9 @@ mod tests {
     #[test]
     fn a_narrow_target_lays_the_need_meters_in_one_column_and_a_change_is_one_rebuild() {
         let mut tank = settled_planted_tank();
-        let tetra = tank.world().species().id("neon_tetra").unwrap();
-        let id = tank.world_mut().add_creature(tetra, 30, 20).unwrap();
+        // A species with few enough needs to stack in one column.
+        let cory = tank.world().species().id("corydoras").unwrap();
+        let id = tank.world_mut().add_creature(cory, 30, 20).unwrap();
         tank.set_inspected(Some(Inspected::Creature(id)));
         let height = |tank: &Tank| tank.inspect.image.as_ref().unwrap().size.1;
         tank.inspect.dirty = false;

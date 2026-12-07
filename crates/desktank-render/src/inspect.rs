@@ -1702,9 +1702,53 @@ mod tests {
         assert!(card.what.is_none() && card.image.is_none());
     }
 
+    /// On a narrow target, naming allowed, every creature's card fits its
+    /// needs (up to five bars) with the Name prompt and while a name of the
+    /// longest length is typed: five stacked rows would be cut off, so a
+    /// card with more than [`needs::MAX_STACKED`] needs keeps two columns.
+    #[test]
+    fn a_narrow_card_with_many_bars_and_naming_is_not_cut_off() {
+        let (mut w, _) = gourami(false);
+        let mut ids = vec![];
+        for (name, x) in [
+            ("honey_gourami", 30),
+            ("betta", 60),
+            ("guppy", 80),
+            ("neon_tetra", 40),
+            ("corydoras", 50),
+        ] {
+            let species = w.species().id(name).unwrap();
+            ids.push((name, w.add_creature(species, x, 24).unwrap()));
+        }
+        let typed = "W".repeat(MAX_NAME_CHARS);
+        for (name, id) in ids {
+            for narrow in [true, false] {
+                let mut card = InspectCard::default();
+                card.set_narrow(&w, narrow);
+                card.set_can_name(&w, true);
+                card.set(&w, Some(Inspected::Creature(id)));
+                let bars = card.live.as_ref().unwrap().needs.len();
+                let image = card.image.as_ref().unwrap();
+                assert!(
+                    !image.clipped,
+                    "{name} prompt, narrow {narrow}: {bars} bars"
+                );
+                card.set_name_edit(&w, Some(&typed));
+                let image = card.image.as_ref().unwrap();
+                assert!(
+                    !image.clipped,
+                    "{name} typing, narrow {narrow}: {bars} bars"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_narrow_card_stacks_the_needs_in_one_column() {
-        let (w, [a, ..]) = school();
+        // A species with few enough needs to stack (see `MAX_STACKED`).
+        let mut w = world();
+        let species = w.species().id("corydoras").unwrap();
+        let a = w.add_creature(species, 80, 50).unwrap();
         let mut card = InspectCard::default();
         card.set(&w, Some(Inspected::Creature(a)));
         let wide = card.image.clone().unwrap();
