@@ -36,6 +36,7 @@ mod plants;
 mod post;
 mod renderer;
 mod ruler;
+mod settings_window;
 mod sprites;
 mod surface;
 mod tank;
@@ -59,6 +60,10 @@ pub use layout::{Layout, even_scale};
 pub use offscreen::CaptureError;
 pub use pacing::FrameRequest;
 pub use renderer::{Building, FrontBands};
+pub use settings_window::{
+    SettingsContent, SettingsEvent, SettingsFrame, SettingsKey, SettingsRow, SettingsRowKind,
+    SettingsWindow,
+};
 pub use surface::{SurfaceError, TankSurface};
 pub use tank::{DrawError, SWAY_MAX_FPS, Tank, TankConfig, TourSettings};
 pub use tour::TourCard;

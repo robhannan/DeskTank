@@ -173,6 +173,8 @@ pub struct Tank {
     card_image: Option<CardImage>,
     /// The card image needs uploading.
     card_dirty: bool,
+    /// The modal uses the species card's HUD slot while it is open.
+    settings_frame: Option<crate::SettingsFrame>,
     /// The edge of the canvas a palette outside it is on (the card sits
     /// nearest it when there is no palette in the canvas).
     card_anchor: CardAnchor,
@@ -247,6 +249,7 @@ impl Tank {
             card: None,
             card_image: None,
             card_dirty: false,
+            settings_frame: None,
             card_anchor: CardAnchor::default(),
             card_min_scale: 0,
             ruler: false,
@@ -527,9 +530,30 @@ impl Tank {
                     self.world.plant_species(),
                 )
             });
-            self.card_dirty = true;
-            self.needs_frame = true;
+            if self.settings_frame.is_none() {
+                self.card_dirty = true;
+                self.needs_frame = true;
+            }
         }
+    }
+
+    /// Shows a fitted settings frame or clears it. The modal takes over
+    /// the species card's HUD slot until it closes. Only a new image is
+    /// uploaded, and an unchanged frame leaves the tank's pacing alone.
+    pub fn set_settings_frame(&mut self, frame: Option<crate::SettingsFrame>) {
+        let same_pixels = match (&self.settings_frame, &frame) {
+            (Some(old), Some(new)) => std::sync::Arc::ptr_eq(&old.pixels, &new.pixels),
+            (None, None) => return,
+            _ => false,
+        };
+        let old_layout = self.settings_frame.as_ref().map(|frame| frame.layout);
+        let new_layout = frame.as_ref().map(|frame| frame.layout);
+        if same_pixels && old_layout == new_layout {
+            return;
+        }
+        self.card_dirty |= !same_pixels;
+        self.needs_frame = true;
+        self.settings_frame = frame;
     }
 
     /// Tells the tank which edge of the canvas the host's palette is on when
@@ -1323,7 +1347,11 @@ impl Tank {
         self.refresh_inspect();
         let layout = self.layout(size);
         let palette = self.palette_layout(size);
-        let card = self.card_layout(size);
+        let card = self
+            .settings_frame
+            .as_ref()
+            .map(|frame| frame.layout)
+            .or_else(|| self.card_layout(size));
         let inspect = self.inspect_layout(size);
         let sway_on = self.sway_active();
         let oled = self.oled();
@@ -1413,8 +1441,7 @@ impl Tank {
         }
     }
 
-    /// Uploads the palette, species card and inspect card images that
-    /// changed to the HUD texture.
+    /// Uploads changed palette, card, settings and inspect images to the HUD texture.
     fn upload_hud(&mut self, gpu: &Gpu) {
         let Some(renderer) = &self.renderer else {
             return;
@@ -1433,7 +1460,9 @@ impl Tank {
             self.palette_dirty = false;
         }
         if self.card_dirty {
-            if let Some(image) = &self.card_image {
+            if let Some(frame) = &self.settings_frame {
+                renderer.upload_card(gpu, &frame.pixels, frame.layout.image);
+            } else if let Some(image) = &self.card_image {
                 renderer.upload_card(gpu, &image.pixels, image.size);
             }
             self.card_dirty = false;

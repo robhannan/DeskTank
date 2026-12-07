@@ -2005,6 +2005,84 @@ fn the_inspect_card_shows_need_meters_in_two_columns_or_one() {
     assert!(heights[1] > heights[0], "one column is taller: {heights:?}");
 }
 
+/// Verifies the GPU draws the same art pixels as the fitted image and
+/// restores the species card when it closes. Set `SETTINGS_SHOTS` to write
+/// the settings frame to `target/shots/settings-window.png`.
+#[test]
+fn settings_draw_over_the_tank_and_restore_the_species_card() {
+    use SettingsRowKind::{Button, Choice, Heading, Text, Toggle};
+    use desktank_render::{Card, SettingsContent, SettingsRow, SettingsRowKind, SettingsWindow};
+
+    let Some(gpu) = gpu() else { return };
+    let mut world = World::new(
+        WorldConfig {
+            width: 320,
+            height: 180,
+            seed: 7,
+            water_level: 0.9,
+        },
+        MaterialTable::builtin().unwrap(),
+    )
+    .unwrap();
+    desktank_sim::scene::starter(&mut world, 7).unwrap();
+    desktank_sim::scene::stock(&mut world, 30, 7).unwrap();
+    let guppy = world.species().id("guppy").unwrap();
+    let mut tank = Tank::new(world, TankConfig::default());
+    tank.set_saver_mode(true);
+    tank.set_card(Some(Card::Creature(guppy, None)));
+
+    let target = (1280, 720);
+    let before = tank.capture(gpu, target).unwrap();
+    let row = |key: &str, label: &str, kind| SettingsRow {
+        key: key.into(),
+        label: label.into(),
+        kind,
+    };
+    let mut window = SettingsWindow::new(SettingsContent {
+        title: "Settings".into(),
+        rows: vec![
+            row("tank", "Tank", Heading),
+            row("scale", "Scale", Choice("4×".into())),
+            row("backend", "Rendering backend", Choice("Auto".into())),
+            row("restart", "Applies next time the app process starts.", Text),
+            row("easy", "Easy mode", Toggle(false)),
+            row("oled", "OLED mode", Toggle(true)),
+            row("screensaver", "Screensaver", Heading),
+            row("tour", "Camera tour", Toggle(true)),
+            row("card", "Tour inspect card", Toggle(false)),
+            row("picker", "Open Android screensaver settings", Button),
+        ],
+    });
+    let frame = window.frame(target).unwrap();
+    let layout = frame.layout();
+    tank.set_settings_frame(Some(frame));
+    let image = tank.capture(gpu, target).unwrap();
+    let (x, y) = layout.origin;
+    let scale = layout.scale;
+    for dy in 0..scale {
+        for dx in 0..scale {
+            assert_eq!(px_at(&image, target.0, x + dx, y + dy), [0x2a, 0x36, 0x48]);
+            assert_eq!(
+                px_at(&image, target.0, x + scale + dx, y + scale + dy),
+                [0x0b, 0x12, 0x1c]
+            );
+        }
+    }
+    assert_ne!(image, before);
+    tank.set_settings_frame(None);
+    assert_eq!(tank.capture(gpu, target).unwrap(), before);
+
+    if std::env::var_os("SETTINGS_SHOTS").is_some() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings-window.png"),
+            testing::png(&image, target),
+        )
+        .unwrap();
+    }
+}
+
 // The camera (D29): the tank drawn offscreen at its integer layout, then a
 // view of it resampled over the target.
 
