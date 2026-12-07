@@ -17,6 +17,12 @@ max_speed = 11.0
 diet = ["flake_food", "algae_wafer", "sinking_pellet"]
 waste_every = 45
 
+# Browses freely across mid-water and regroups across the wider gaps of a
+# large-bodied shoal when fed.
+[needs]
+hunger = 180
+social = 90
+
 [breeding]
 mode = "eggs"
 days = 3

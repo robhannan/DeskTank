@@ -22,6 +22,12 @@ speed = 4.5
 max_speed = 9.0
 diet = ["flake_food", "bloodworm", "brine_shrimp"]
 
+# Like a neon tetra: keeps up with the school after a bite and breaks away
+# for food when hungry.
+[needs]
+hunger = 180
+social = 100
+
 # Lays its eggs under broad leaves; they hatch in about a day.
 # Broods are scaled down for a desktop tank; days are on the life clock.
 [breeding]

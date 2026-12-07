@@ -84,7 +84,7 @@ impl World {
             return None;
         }
         let mut dir = if (h >> 8) & 1 == 0 { 1 } else { -1 };
-        if k.shoaling && k.zone == Zone::Surfaces {
+        if k.shoaling && k.zone == Zone::Surfaces && k.needs.is_none() {
             let mut offset = 0;
             let mut count = 0;
             for m in &self.creatures.school[usize::from(c.species.0)] {

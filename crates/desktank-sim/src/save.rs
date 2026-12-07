@@ -590,8 +590,8 @@ mod tests {
     fn v19_saves_the_time_ratio_and_v18_migrates_to_real_time() {
         let materials = MaterialTable::builtin().unwrap();
         let mut world = World::new(crate::WorldConfig::default(), materials.clone()).unwrap();
-        let guppy = world.species().id("guppy").unwrap();
-        world.add_creature(guppy, 32, 20).unwrap();
+        let betta = world.species().id("betta").unwrap();
+        world.add_creature(betta, 32, 20).unwrap();
 
         // A version 18 save runs at real time, and hashes as the tank did.
         let old = wrap(18, &postcard::to_allocvec(&world.to_v18()).unwrap());

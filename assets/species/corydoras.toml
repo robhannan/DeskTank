@@ -23,6 +23,11 @@ max_speed = 7.0
 swim_every = 36.0
 diet = ["sinking_pellet", "algae_wafer", "bloodworm", "brine_shrimp", "flake_food", "algae", "detritus"]
 
+# Returns to the shoal after feeding, leaving it to search the bed for food.
+[needs]
+hunger = 170
+social = 95
+
 # Sticks its eggs to glass and leaves; they hatch in 3–5 days.
 # Broods are scaled down for a desktop tank; days are on the life clock.
 [breeding]
