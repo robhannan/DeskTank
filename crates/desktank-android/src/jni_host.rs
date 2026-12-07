@@ -12,27 +12,32 @@
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
-use std::sync::{Mutex, Once, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use desktank_render::{Gpu, GpuOptions, Tank, TankConfig, TankSurface, TourSettings, wgpu};
+use desktank_render::{
+    Card, Gpu, GpuOptions, SettingsContent, SettingsEvent, SettingsKey, SettingsWindow, Tank,
+    TankConfig, TankSurface, TourSettings, wgpu,
+};
+use desktank_sim::tools::PaletteItem;
 use desktank_sim::{World, scene};
 use jni::errors::ThrowRuntimeExAndDefault;
-use jni::objects::{Global, JClass, JObject, JObjectArray, JString, Reference as _};
-use jni::sys::{jboolean, jfloat, jint, jlong, jobjectArray};
+use jni::objects::{Global, JClass, JObject, JString, Reference as _};
+use jni::sys::{jboolean, jfloat, jint, jlong};
 use jni::{Env, EnvUnowned, JValue, JavaVM, jni_sig, jni_str};
 use log::{Level, LevelFilter};
 use ndk::native_window::NativeWindow;
 
 use crate::brush::Brush;
-use crate::palette::Palette;
+use crate::palette_ui::{self, Action, PaletteUi};
 use crate::persist::{BEFORE_SCALE_CHANGE, BEFORE_SHAPE_CHANGE, Persistence, start_world};
+use crate::settings::{self, ModalTouch};
 use crate::touch::{Touch, TouchEvent};
 use crate::{
-    CellScale, Drawable, Event, Grid, HostId, HostKind, Hosts, NewWorldError, ROTATION_GRACE, SEED,
-    TankShape, TourPrefs, backend_order, can_draw, log_enabled, log_override, tour_seed,
+    CellScale, Drawable, Event, Grid, HostId, HostKind, Hosts, ROTATION_GRACE, SEED, TankShape,
+    TourPrefs, backend_order, can_draw, log_enabled, log_override, tour_seed,
 };
 
 /// Logcat tag for everything this crate logs, wgpu's lines included.
@@ -47,6 +52,8 @@ const LOG_PROPERTY: &str = "debug.desktank.log";
 /// Longest `surfaceDestroyed` waits for the render thread to let go of the
 /// surface: well under the 5 s input-dispatch ANR, and longer than device
 /// creation (up to about 450 ms on the devices tried).
+/// A draw this slow is logged.
+const SLOW_FRAME: Duration = Duration::from_millis(500);
 const DESTROY_WAIT: Duration = Duration::from_secs(2);
 
 /// The render thread's inbox; spawned on the first callback.
@@ -54,23 +61,12 @@ static RENDER: Mutex<Option<Sender<Command>>> = Mutex::new(None);
 static SETTINGS: OnceLock<Settings> = OnceLock::new();
 /// The Activity can start with Wide while the render thread loads the save.
 static TANK_IS_TALL: AtomicBool = AtomicBool::new(false);
-/// The built-in asset palette is available even before the render thread starts.
-static PALETTE: OnceLock<Result<Palette, NewWorldError>> = OnceLock::new();
-/// A negative value means the brush still uses its default material, sand.
-static SELECTED: AtomicI32 = AtomicI32::new(-1);
-
-fn palette() -> Option<&'static Palette> {
-    PALETTE
-        .get_or_init(|| {
-            let result = Palette::builtin();
-            if let Err(e) = &result {
-                log::error!("could not load the palette: {e}");
-            }
-            result
-        })
-        .as_ref()
-        .ok()
-}
+/// Lets the UI thread decide whether to consume a key without waiting for
+/// an in-flight draw. Each open has its own flag so a late close cannot
+/// clear a newer window, even for the same Activity.
+static OPEN_SETTINGS: Mutex<Option<(HostId, Arc<AtomicBool>)>> = Mutex::new(None);
+/// The same for the tank-tools palette.
+static OPEN_PALETTE: Mutex<Option<(HostId, Arc<AtomicBool>)>> = Mutex::new(None);
 
 struct Settings {
     files_dir: PathBuf,
@@ -103,12 +99,19 @@ enum Callback {
     /// OLED mode on or off for the shared tank.
     Oled(bool),
     EasyMode(bool),
-    Select(jint),
     NewTank(jint, IntReply),
     /// Resolve the Activity's orientation once the save or replacement is ready.
     TankShape(Option<String>, IntReply),
     /// The Dream's tour preferences, sent just before it starts.
     Tour(TourPrefs),
+    SettingsListener(Option<SettingsListener>),
+    OpenSettings(SettingsContent, SettingsTicket),
+    UpdateSettings(SettingsContent),
+    SettingsKey(SettingsKey),
+    /// Show the tank-tools palette, at a display density.
+    OpenPalette(f64, SettingsTicket),
+    PaletteKey(palette_ui::Key),
+    PaletteListener(Option<SettingsListener>),
 }
 
 /// A Java `IntConsumer` retained until the render thread resolves the request.
@@ -138,6 +141,71 @@ impl IntReply {
         if let Err(e) = result {
             log::warn!("could not report the tank change: {e}");
         }
+    }
+}
+
+/// A Java Consumer<String>; its local event string is scoped to the callback.
+struct SettingsListener {
+    vm: JavaVM,
+    target: Global<JObject<'static>>,
+}
+
+impl SettingsListener {
+    fn send(&self, event: &str) {
+        let result = self.vm.attach_current_thread(|env| {
+            let value = env.new_string(event)?;
+            env.call_method(
+                &self.target,
+                jni_str!("accept"),
+                jni_sig!((java.lang.Object) -> void),
+                &[JValue::Object(value.as_ref())],
+            )?;
+            Ok::<_, jni::errors::Error>(())
+        });
+        if let Err(e) = result {
+            log::warn!("could not report a settings event: {e}");
+        }
+    }
+}
+
+struct SettingsTicket {
+    owner: HostId,
+    open: Arc<AtomicBool>,
+}
+
+impl Drop for SettingsTicket {
+    fn drop(&mut self) {
+        self.open.store(false, Ordering::Relaxed);
+    }
+}
+
+struct SettingsSession {
+    ticket: SettingsTicket,
+    window: SettingsWindow,
+    touch: ModalTouch,
+}
+
+/// The palette over the tank. Its state is built from the tank once there
+/// is one, and its image is rebuilt only when `dirty`.
+struct PaletteSession {
+    ticket: SettingsTicket,
+    ui: Option<PaletteUi>,
+    touch: ModalTouch,
+    /// Display density, for the slot size.
+    density: f64,
+    dirty: bool,
+}
+
+fn focus_of(window: &SettingsWindow) -> Option<String> {
+    window.focused_key().map(str::to_owned)
+}
+
+/// Logs the window's focused row if it differs from `before`.
+fn log_focus_change(window: &SettingsWindow, before: Option<&str>) {
+    if let Some(key) = window.focused_key()
+        && before != Some(key)
+    {
+        log::info!("settings: focus {key}");
     }
 }
 
@@ -254,6 +322,12 @@ struct Host {
     /// The tour the Dream runs (D29): from the preferences it last started
     /// with, seeded once per start so a resize doesn't restart the tour.
     dream_tour: Option<TourSettings>,
+    settings_window: Option<SettingsSession>,
+    settings_listeners: HashMap<HostId, SettingsListener>,
+    palette: Option<PaletteSession>,
+    palette_listeners: HashMap<HostId, SettingsListener>,
+    /// The tool the brush uses, kept for the next tank.
+    selected: Option<PaletteItem>,
 }
 
 /// The render thread: applies commands and draws until every sender is
@@ -318,6 +392,11 @@ impl Host {
             scale: settings.scale,
             pending_tank: None,
             dream_tour: None,
+            settings_window: None,
+            settings_listeners: HashMap::new(),
+            palette: None,
+            palette_listeners: HashMap::new(),
+            selected: None,
         }
     }
 
@@ -343,8 +422,7 @@ impl Host {
         let event = match callback {
             Callback::Touch(event, at) => {
                 if let Some(host) = previous.filter(|h| h.id == id && h.kind == HostKind::App) {
-                    self.prepare_active(host);
-                    self.touch_actions(host.size, |touch, emit| touch.handle(event, at, emit));
+                    self.touch_input(host, event, at);
                 }
                 return;
             }
@@ -357,10 +435,6 @@ impl Host {
             }
             Callback::EasyMode(enabled) => {
                 self.set_easy_mode(enabled);
-                return;
-            }
-            Callback::Select(index) => {
-                self.select(index);
                 return;
             }
             Callback::NewTank(scale, reply) => {
@@ -382,6 +456,46 @@ impl Host {
                 self.drawn = None;
                 return;
             }
+            palette @ (Callback::OpenPalette(..)
+            | Callback::PaletteKey(_)
+            | Callback::PaletteListener(_)) => {
+                self.palette_command(id, palette, previous);
+                return;
+            }
+            Callback::SettingsListener(listener) => {
+                if self.is_app(id)
+                    && let Some(listener) = listener
+                {
+                    self.settings_listeners.insert(id, listener);
+                } else {
+                    self.settings_listeners.remove(&id);
+                }
+                return;
+            }
+            Callback::OpenSettings(content, ticket) => {
+                self.open_settings(ticket, content, previous);
+                return;
+            }
+            Callback::UpdateSettings(content) => {
+                if let Some(session) = self.settings_for(id) {
+                    let before = focus_of(&session.window);
+                    session.window.update(content);
+                    log_focus_change(&session.window, before.as_deref());
+                }
+                return;
+            }
+            Callback::SettingsKey(key) => {
+                if let Some(session) = self.settings_for(id) {
+                    if let Some(active) = previous.filter(|h| h.id == id) {
+                        session.window.fit(active.size);
+                    }
+                    let before = focus_of(&session.window);
+                    let event = session.window.key(key);
+                    log_focus_change(&session.window, before.as_deref());
+                    self.settings_event(id, event);
+                }
+                return;
+            }
             Callback::Created(window) => {
                 if let Some(window) = window {
                     self.surface_created(id, window);
@@ -389,6 +503,12 @@ impl Host {
                 Event::SurfaceCreated
             }
             Callback::Destroyed(done) => {
+                if let Some(session) = self.settings_for(id) {
+                    session.touch = ModalTouch::default();
+                }
+                if let Some(session) = self.palette_for(id) {
+                    session.touch = ModalTouch::default();
+                }
                 // Release the native window before acknowledging the callback
                 // or starting disk I/O.
                 self.surfaces.remove(&id);
@@ -397,12 +517,44 @@ impl Host {
             }
             Callback::Lifecycle(event) => event,
         };
+        self.apply_lifecycle(id, event, previous);
+    }
+
+    fn touch_input(&mut self, host: Drawable, event: TouchEvent, at: Duration) {
+        self.prepare_active(host);
+        if let Some(session) = self.settings_for(host.id) {
+            if let Some((x, y)) = session.touch.handle(event) {
+                session.window.fit(host.size);
+                let before = focus_of(&session.window);
+                let result = session.window.tap(x, y);
+                log_focus_change(&session.window, before.as_deref());
+                self.settings_event(host.id, result);
+            }
+        } else if let Some(session) = self.palette_for(host.id) {
+            if let Some(point) = session.touch.handle(event) {
+                self.palette_tap(host, point);
+            }
+        } else {
+            self.touch_actions(host.size, |touch, emit| touch.handle(event, at, emit));
+        }
+    }
+
+    fn apply_lifecycle(&mut self, id: HostId, event: Event, previous: Option<Drawable>) {
         if let Event::SurfaceChanged { width, height } = event
             && let (Some(s), Some((_, gpu))) = (self.surfaces.get_mut(&id), &self.gpu)
         {
             s.surface.resize(gpu, width, height);
         }
         self.hosts.handle(id, event);
+        if let Event::Started(_) | Event::Stopped = event {
+            log::info!("host: {event:?}");
+        }
+        if event == Event::Stopped {
+            self.close_settings(id);
+            self.settings_listeners.remove(&id);
+            self.close_palette(id);
+            self.palette_listeners.remove(&id);
+        }
         let now = self.settings.now();
         if let Some(surface) = self.surfaces.get_mut(&id) {
             surface.update_rotation_wait(
@@ -417,6 +569,10 @@ impl Host {
             self.drawn = None;
             if let Some(old) = previous.filter(|h| h.kind == HostKind::App) {
                 self.cancel_touch(old.size);
+                if let Some(session) = self.settings_for(old.id) {
+                    session.touch = ModalTouch::default();
+                }
+                self.dismiss_palette(old.id);
             }
             if active.is_none()
                 && let Some(tank) = &mut self.tank
@@ -436,6 +592,65 @@ impl Host {
             (save_reason, &self.tank, &mut self.persistence)
         {
             persist.save(tank.world(), why, self.settings.now());
+        }
+    }
+
+    fn is_app(&self, id: HostId) -> bool {
+        self.hosts.get(id).and_then(crate::Lifecycle::kind) == Some(HostKind::App)
+    }
+
+    fn settings_for(&mut self, id: HostId) -> Option<&mut SettingsSession> {
+        self.settings_window
+            .as_mut()
+            .filter(|s| s.ticket.owner == id)
+    }
+
+    fn open_settings(
+        &mut self,
+        ticket: SettingsTicket,
+        content: SettingsContent,
+        previous: Option<Drawable>,
+    ) {
+        let id = ticket.owner;
+        if self.is_app(id) {
+            // Settings is modal: it replaces an open palette.
+            self.dismiss_palette(id);
+            if let Some(host) = previous.filter(|h| h.id == id) {
+                self.cancel_touch(host.size);
+            }
+            let window = SettingsWindow::new(content);
+            // The tests wait for these lines: the window's state is what
+            // the host holds, however late a slow display shows it.
+            log::info!("settings: open");
+            log_focus_change(&window, None);
+            self.settings_window = Some(SettingsSession {
+                ticket,
+                window,
+                touch: ModalTouch::default(),
+            });
+        } else {
+            log::warn!("settings: not opened, host {id} is not running as the app");
+        }
+    }
+
+    fn close_settings(&mut self, id: HostId) {
+        if self.settings_for(id).is_some() {
+            log::info!("settings: close");
+            self.settings_window = None;
+            if let Some(tank) = &mut self.tank {
+                tank.set_settings_frame(None);
+            }
+        }
+    }
+
+    fn settings_event(&mut self, id: HostId, event: SettingsEvent) {
+        if event == SettingsEvent::Closed {
+            self.close_settings(id);
+        }
+        if let Some(listener) = self.settings_listeners.get(&id)
+            && let Some(message) = settings::encode(event)
+        {
+            listener.send(&message);
         }
     }
 
@@ -580,14 +795,181 @@ impl Host {
         Ok(())
     }
 
-    fn select(&mut self, index: jint) {
-        let Some(item) = palette().and_then(|p| p.item(index)) else {
+    fn palette_command(&mut self, id: HostId, callback: Callback, previous: Option<Drawable>) {
+        match callback {
+            Callback::OpenPalette(density, ticket) => self.open_palette(ticket, density, previous),
+            Callback::PaletteKey(key) => {
+                if self.palette_for(id).is_some() {
+                    self.palette_input(id, |ui, world, tools| ui.key(key, world, tools));
+                }
+            }
+            Callback::PaletteListener(Some(listener)) if self.is_app(id) => {
+                self.palette_listeners.insert(id, listener);
+            }
+            _ => {
+                self.palette_listeners.remove(&id);
+            }
+        }
+    }
+
+    fn palette_for(&mut self, id: HostId) -> Option<&mut PaletteSession> {
+        self.palette.as_mut().filter(|s| s.ticket.owner == id)
+    }
+
+    fn open_palette(&mut self, ticket: SettingsTicket, density: f64, previous: Option<Drawable>) {
+        let id = ticket.owner;
+        // Only the Activity shows it, and not over the settings window.
+        if self.is_app(id) && self.settings_window.is_none() {
+            if let Some(host) = previous.filter(|h| h.id == id) {
+                self.cancel_touch(host.size);
+            }
+            self.palette = Some(PaletteSession {
+                ticket,
+                ui: None,
+                touch: ModalTouch::default(),
+                density,
+                dirty: true,
+            });
+        }
+    }
+
+    /// Removes the palette and its card from the tank.
+    fn close_palette(&mut self, id: HostId) {
+        if self.palette_for(id).is_some() {
+            self.palette = None;
+            if let Some(tank) = &mut self.tank {
+                tank.set_palette(None);
+                tank.set_card(None);
+            }
+        }
+    }
+
+    /// Closes the host's open palette and tells Kotlin, so its menu button returns.
+    fn dismiss_palette(&mut self, id: HostId) {
+        if self.palette_for(id).is_some() {
+            self.close_palette(id);
+            self.palette_event(id, "closed");
+        }
+    }
+
+    fn palette_event(&self, id: HostId, event: &str) {
+        if let Some(listener) = self.palette_listeners.get(&id) {
+            listener.send(event);
+        }
+    }
+
+    /// Runs `input` on the open palette and applies what it asks for.
+    fn palette_input(
+        &mut self,
+        id: HostId,
+        input: impl FnOnce(&mut PaletteUi, &World, &desktank_sim::tools::Tools) -> Action,
+    ) {
+        let (Some(tank), Some(brush), Some(session)) = (
+            self.tank.as_ref(),
+            self.brush.as_ref(),
+            self.palette.as_mut().filter(|s| s.ticket.owner == id),
+        ) else {
             return;
         };
-        if let (Some(brush), Some(tank)) = (&mut self.brush, &mut self.tank) {
-            brush.select(item, tank);
+        let Some(ui) = &mut session.ui else { return };
+        let action = input(ui, tank.world(), brush.tools());
+        session.dirty = true;
+        self.palette_action(id, action);
+    }
+
+    fn palette_action(&mut self, id: HostId, action: Action) {
+        match action {
+            Action::None => {}
+            Action::Select(item) => {
+                if let (Some(brush), Some(tank)) = (&mut self.brush, &mut self.tank) {
+                    brush.select(item, tank);
+                    let (kind, name) = item.kind_and_name(tank.world());
+                    log::info!("palette: selected {name} ({kind})");
+                }
+                self.selected = Some(item);
+                // A creature or plant keeps the palette up, to read its card
+                // and pick a morph; anything else is ready to use.
+                if Card::of(item).is_none() {
+                    self.close_palette(id);
+                    self.palette_event(id, "closed");
+                }
+            }
+            Action::Morph(morph) => {
+                if let (Some(brush), Some(tank)) = (&mut self.brush, &self.tank)
+                    && brush.pick_morph(tank.world(), morph)
+                {
+                    log::info!("palette: morph {morph:?}");
+                }
+            }
+            Action::Settings => {
+                self.close_palette(id);
+                self.palette_event(id, "settings");
+            }
+            Action::Close => {
+                self.close_palette(id);
+                self.palette_event(id, "closed");
+            }
         }
-        SELECTED.store(index, Ordering::Relaxed);
+    }
+
+    /// A tap at `point`: a slot does what it shows, the palette's own
+    /// background and the card do nothing, and the tank around them closes
+    /// the palette without painting.
+    fn palette_tap(&mut self, host: Drawable, point: (f64, f64)) {
+        let Some(tank) = &self.tank else { return };
+        // Not yet drawn: the tap is for nothing we can see.
+        let Some(layout) = tank.palette_layout(host.size) else {
+            return;
+        };
+        let over_card = tank
+            .card_layout(host.size)
+            .is_some_and(|c| c.contains(point.0, point.1));
+        match layout.hit(point.0, point.1) {
+            Some(hit) => {
+                self.palette_input(host.id, |ui, world, tools| ui.tap(hit, world, tools));
+            }
+            None if over_card || layout.contains(point.0, point.1) => {}
+            None => self.palette_action(host.id, Action::Close),
+        }
+    }
+
+    /// Shows the open palette (and its card) on the tank, rebuilding its
+    /// image only if it changed, and hides them otherwise.
+    fn sync_palette(&mut self, active: Drawable) {
+        let (Some(tank), Some(brush)) = (&mut self.tank, &self.brush) else {
+            return;
+        };
+        let Some(session) = self
+            .palette
+            .as_mut()
+            .filter(|s| s.ticket.owner == active.id)
+        else {
+            return;
+        };
+        let ui = session.ui.get_or_insert_with(|| {
+            PaletteUi::new(tank.world(), brush.tools(), self.settings.television)
+        });
+        if session.dirty {
+            let (palette, card) = ui.view(tank.world(), brush.tools());
+            tank.set_palette_scale(palette_ui::preferred_scale(session.density));
+            tank.set_palette(Some(palette));
+            tank.set_card(card);
+            session.dirty = false;
+            // Tests (and anyone tapping by position) read where the slots are.
+            if let Some(l) = tank.palette_layout(active.size) {
+                log::info!(
+                    "palette: layout origin={},{} scale={} tabs={} subs={} items={} morphs={} settings={}",
+                    l.origin.0,
+                    l.origin.1,
+                    l.scale,
+                    l.tabs,
+                    l.subs,
+                    l.items,
+                    l.morphs,
+                    u8::from(l.settings),
+                );
+            }
+        }
     }
 
     fn set_easy_mode(&mut self, enabled: bool) {
@@ -701,9 +1083,15 @@ impl Host {
         self.tank = Some(tank);
         self.touch = Touch::default();
         self.drawn = None;
-        let selected = SELECTED.load(Ordering::Relaxed);
-        if selected >= 0 {
-            self.select(selected);
+        if let (Some(item), Some(brush), Some(tank)) =
+            (self.selected, &mut self.brush, &mut self.tank)
+        {
+            brush.select(item, tank);
+        }
+        // The new tank has no palette over it.
+        if let Some(id) = self.palette.as_ref().map(|s| s.ticket.owner) {
+            self.close_palette(id);
+            self.palette_event(id, "closed");
         }
     }
 
@@ -742,8 +1130,21 @@ impl Host {
         };
         self.prepare_active(active);
         let now = self.settings.now();
+        let settings = if active.kind == HostKind::App {
+            if let Some(session) = self.settings_for(active.id) {
+                session.window.frame(active.size)
+            } else {
+                self.touch_actions(active.size, |touch, emit| touch.advance(now, emit));
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(tank) = &mut self.tank {
+            tank.set_settings_frame(settings);
+        }
         if active.kind == HostKind::App {
-            self.touch_actions(active.size, |touch, emit| touch.advance(now, emit));
+            self.sync_palette(active);
         }
         let wake_at = self.draw_active(active, now);
         if wake_at.is_none() {
@@ -817,7 +1218,14 @@ impl Host {
         }
         if request.redraw {
             let started = Instant::now();
-            match tank.draw(gpu, &s.surface) {
+            let drawn = tank.draw(gpu, &s.surface);
+            let took = started.elapsed();
+            // Software GPUs can take seconds a frame; say so, since a late
+            // frame looks like a missing one.
+            if took >= SLOW_FRAME {
+                log::info!("draw: slow frame, {} ms", took.as_millis());
+            }
+            match drawn {
                 Ok(true) => {
                     if let Some(created) = s.created_at.take() {
                         let (w, h) = s.surface.size();
@@ -892,52 +1300,81 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_init<'local>(
     .resolve::<ThrowRuntimeExAndDefault>();
 }
 
-/// `Native.palette()` returns a Java string array in simulation palette order.
+/// `Native.openPalette(id, density)`: shows the tank-tools palette over the
+/// tank. `density` is the display's pixels per dp.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_robhannan_desktank_Native_palette<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-) -> jobjectArray {
-    env.with_env(|env| -> jni::errors::Result<jobjectArray> {
-        init_logging();
-        let entries = palette().map_or(&[][..], |p| p.entries.as_slice());
-        let array = JObjectArray::<JString>::new(env, entries.len(), JString::null())?;
-        for (index, (_, row)) in entries.iter().enumerate() {
-            let value = env.new_string(row)?;
-            array.set_element(env, index, &value)?;
-            env.delete_local_ref(value);
-        }
-        Ok(array.into_raw())
-    })
-    .resolve::<ThrowRuntimeExAndDefault>()
-}
-
-/// `Native.selected()` reads the last published palette index.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_robhannan_desktank_Native_selected<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-) -> jint {
-    env.with_env(|_| -> jni::errors::Result<jint> {
-        let selected = SELECTED.load(Ordering::Relaxed);
-        if selected >= 0 {
-            return Ok(selected);
-        }
-        init_logging();
-        Ok(palette().map_or(-1, |p| p.sand_index))
-    })
-    .resolve::<ThrowRuntimeExAndDefault>()
-}
-
-/// `Native.select(id, index)` applies the palette item before subsequent touches.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_robhannan_desktank_Native_select<'local>(
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_openPalette<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     id: jlong,
-    index: jint,
+    density: jfloat,
 ) {
-    forward(&mut env, id, Callback::Select(index));
+    env.with_env(|_| -> jni::errors::Result<()> {
+        let mut active = OPEN_PALETTE.lock().unwrap_or_else(PoisonError::into_inner);
+        let open = Arc::new(AtomicBool::new(true));
+        *active = Some((id, Arc::clone(&open)));
+        let ticket = SettingsTicket { owner: id, open };
+        post(Command {
+            id,
+            callback: Callback::OpenPalette(f64::from(density), ticket),
+        });
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// `Native.paletteKey(id, keyCode)`: true if the open palette takes this
+/// Android key-down event.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_paletteKey<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    key_code: jint,
+) -> jboolean {
+    env.with_env(|_| -> jni::errors::Result<jboolean> {
+        let Some(key) = palette_ui::key(key_code) else {
+            return Ok(false);
+        };
+        let active = OPEN_PALETTE.lock().unwrap_or_else(PoisonError::into_inner);
+        let consumed = active
+            .as_ref()
+            .is_some_and(|(owner, open)| *owner == id && open.load(Ordering::Relaxed));
+        if consumed {
+            post(Command {
+                id,
+                callback: Callback::PaletteKey(key),
+            });
+        }
+        Ok(consumed)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// `Native.setPaletteListener(id, listener)`; null clears the listener.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_setPaletteListener<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    listener: JObject<'local>,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        let listener = if listener.is_null() {
+            None
+        } else {
+            Some(SettingsListener {
+                vm: env.get_java_vm()?,
+                target: env.new_global_ref(listener)?,
+            })
+        };
+        post(Command {
+            id,
+            callback: Callback::PaletteListener(listener),
+        });
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>();
 }
 
 /// `Native.newTank(id, scale, resolved)` waits for a surface if necessary.
@@ -1121,6 +1558,117 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_setEasyMode<'loc
     forward(&mut env, id, Callback::EasyMode(enabled));
 }
 
+/// `Native.setSettingsListener(id, listener)`; null clears the listener.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_setSettingsListener<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    listener: JObject<'local>,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        let listener = if listener.is_null() {
+            None
+        } else {
+            Some(SettingsListener {
+                vm: env.get_java_vm()?,
+                target: env.new_global_ref(listener)?,
+            })
+        };
+        post(Command {
+            id,
+            callback: Callback::SettingsListener(listener),
+        });
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>();
+}
+
+fn settings_content(
+    env: &mut Env<'_>,
+    spec: &JString<'_>,
+) -> jni::errors::Result<Option<SettingsContent>> {
+    match settings::parse(&spec.try_to_string(env)?) {
+        Ok(content) => Ok(Some(content)),
+        Err(line) => {
+            init_logging();
+            log::warn!("ignoring invalid settings spec at line {line}");
+            Ok(None)
+        }
+    }
+}
+
+/// `Native.openSettings(id, rowsSpec)`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_openSettings<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    spec: JString<'local>,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        if let Some(content) = settings_content(env, &spec)? {
+            let mut active = OPEN_SETTINGS.lock().unwrap_or_else(PoisonError::into_inner);
+            let open = Arc::new(AtomicBool::new(true));
+            *active = Some((id, Arc::clone(&open)));
+            let ticket = SettingsTicket { owner: id, open };
+            post(Command {
+                id,
+                callback: Callback::OpenSettings(content, ticket),
+            });
+        }
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// `Native.updateSettings(id, rowsSpec)`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_updateSettings<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    spec: JString<'local>,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        if let Some(content) = settings_content(env, &spec)? {
+            post(Command {
+                id,
+                callback: Callback::UpdateSettings(content),
+            });
+        }
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// `Native.settingsKey(id, keyCode)`; enqueue recognized keys for an open modal.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_settingsKey<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    key_code: jint,
+) -> jboolean {
+    env.with_env(|_| -> jni::errors::Result<jboolean> {
+        let Some(key) = settings::key(key_code) else {
+            return Ok(false);
+        };
+        let active = OPEN_SETTINGS.lock().unwrap_or_else(PoisonError::into_inner);
+        let consumed = active
+            .as_ref()
+            .is_some_and(|(owner, open)| *owner == id && open.load(Ordering::Relaxed));
+        if consumed {
+            post(Command {
+                id,
+                callback: Callback::SettingsKey(key),
+            });
+        }
+        Ok(consumed)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 /// `Native.touch(id, action, pointerId, x, y, eventTimeMs, density)`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_robhannan_desktank_Native_touch<'local>(
@@ -1143,7 +1691,10 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_touch<'local>(
             point,
             density: f64::from(density),
         },
-        1 => TouchEvent::Up(pointer_id),
+        1 => TouchEvent::Up {
+            id: pointer_id,
+            point,
+        },
         2 => TouchEvent::Move {
             id: pointer_id,
             point,

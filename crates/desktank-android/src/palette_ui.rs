@@ -1,0 +1,438 @@
+//! The tank tools as the HUD palette over the tank (SPEC §3.6): which tab
+//! and sub-category are open, the D-pad's focus, and what a tap or a key on
+//! a slot does. The render crate draws and hit-tests the palette; this keeps
+//! only the host's view state, like the desktop window's.
+
+use desktank_render::{Card, Palette, PaletteDir, PaletteHit, PaletteMorphs};
+use desktank_sim::World;
+use desktank_sim::tools::{PaletteItem, PaletteTab, Tools};
+
+/// Palette pixels are this many density-independent pixels apart: a slot is
+/// `SLOT_DP` wide at least where the surface has room for it.
+const SLOT_DP: f64 = 44.0;
+/// Palette pixels per slot side.
+const SLOT_PIXELS: f64 = 10.0;
+
+/// The palette scale (target pixels per palette pixel) that makes a slot
+/// about [`SLOT_DP`] wide at `density` pixels per dp; the render crate
+/// shrinks it to fit the surface.
+#[must_use]
+pub(crate) fn preferred_scale(density: f64) -> u32 {
+    let scale = (SLOT_DP * density.max(1.0) / SLOT_PIXELS).ceil();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 1 to a few dozen
+    {
+        scale.clamp(1.0, 32.0) as u32
+    }
+}
+
+/// What the host does after a tap or key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Action {
+    /// Only the view changed (a tab opened, the focus moved), or nothing.
+    None,
+    /// Make `PaletteItem` the active tool.
+    Select(PaletteItem),
+    /// Pick the selected creature's colour morph: `None` stocks them in turn.
+    Morph(Option<u8>),
+    /// Close the palette and open Settings.
+    Settings,
+    /// Close the palette.
+    Close,
+}
+
+/// A key the palette takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Key {
+    Move(PaletteDir),
+    Select,
+    Back,
+}
+
+/// Maps an Android `KeyEvent` code to a palette key.
+#[must_use]
+pub(crate) fn key(code: i32) -> Option<Key> {
+    match code {
+        19 => Some(Key::Move(PaletteDir::Up)),
+        20 => Some(Key::Move(PaletteDir::Down)),
+        21 => Some(Key::Move(PaletteDir::Left)),
+        22 => Some(Key::Move(PaletteDir::Right)),
+        23 | 66 => Some(Key::Select), // DPAD_CENTER, ENTER
+        4 | 111 => Some(Key::Back),   // BACK, ESCAPE
+        _ => None,
+    }
+}
+
+/// The open palette.
+pub(crate) struct PaletteUi {
+    tree: Vec<PaletteTab>,
+    open: usize,
+    open_sub: usize,
+    focus: PaletteHit,
+    /// Whether the focus ring is drawn: for a remote, from its first key
+    /// until a touch.
+    focus_visible: bool,
+}
+
+impl PaletteUi {
+    /// Opens on the tab and sub-category holding the selection, with the
+    /// focus on its slot, ringed if `focus_visible` (a TV's remote).
+    pub fn new(world: &World, tools: &Tools, focus_visible: bool) -> Self {
+        let tree = Tools::palette_tree(world);
+        let mut ui = Self {
+            tree,
+            open: 0,
+            open_sub: 0,
+            focus: PaletteHit::Tab(0),
+            focus_visible,
+        };
+        if let Some((tab, sub, item)) = ui.selection(tools) {
+            (ui.open, ui.open_sub) = (tab, sub);
+            ui.focus = PaletteHit::Item(item);
+        }
+        ui
+    }
+
+    /// The selection's tab, sub-category and index there.
+    fn selection(&self, tools: &Tools) -> Option<(usize, usize, usize)> {
+        self.tree.iter().enumerate().find_map(|(t, tab)| {
+            tab.subs.iter().enumerate().find_map(|(sub, s)| {
+                let i = s.items.iter().position(|&i| tools.is_selected(i))?;
+                Some((t, sub, i))
+            })
+        })
+    }
+
+    fn open_items(&self) -> &[PaletteItem] {
+        self.tree
+            .get(self.open)
+            .and_then(|t| t.subs.get(self.open_sub))
+            .map_or(&[], |s| &s.items)
+    }
+
+    /// The morph row for the selection: shown under the items while the
+    /// selected creature's sub-category is open and it has several morphs.
+    fn morphs(
+        &self,
+        world: &World,
+        tools: &Tools,
+        selected: Option<(usize, usize, usize)>,
+    ) -> Option<PaletteMorphs> {
+        selected.filter(|&(t, sub, _)| (t, sub) == (self.open, self.open_sub))?;
+        let id = tools.selected_creature()?;
+        let sp = world.species().get(id).filter(|sp| sp.morphs.len() > 1)?;
+        let pick = tools.morph_for(world, id);
+        Some(PaletteMorphs {
+            species: id,
+            count: sp.morphs.len(),
+            cycle: sp.cycle_palette,
+            selected: if sp.cycle_palette {
+                pick
+            } else {
+                Some(pick.unwrap_or(sp.palette_morph))
+            },
+        })
+    }
+
+    /// What to draw: the palette with its Settings slot and focus, and the
+    /// species card of a selected creature or plant.
+    pub fn view(&self, world: &World, tools: &Tools) -> (Palette, Option<Card>) {
+        let selected = self.selection(tools);
+        let first = |items: &[PaletteItem]| items.first().copied();
+        let open = self.tree.get(self.open);
+        // A tab with one sub-category has no sub-tab row.
+        let subs = open
+            .filter(|t| t.subs.len() > 1)
+            .map_or_else(Vec::new, |t| {
+                t.subs.iter().filter_map(|s| first(&s.items)).collect()
+            });
+        let mut palette = Palette {
+            tabs: self
+                .tree
+                .iter()
+                .filter_map(|t| t.subs.first().and_then(|s| first(&s.items)))
+                .collect(),
+            open: self.open,
+            subs,
+            open_sub: self.open_sub,
+            items: self.open_items().to_vec(),
+            selected,
+            morphs: self.morphs(world, tools, selected),
+            settings: true,
+            focus: None,
+        };
+        palette.focus = self
+            .focus_visible
+            .then(|| palette.shape().clamp(self.focus));
+        let card = selected
+            .and_then(|(t, sub, i)| self.tree.get(t)?.subs.get(sub)?.items.get(i).copied())
+            .and_then(Card::of)
+            .map(|c| match c {
+                Card::Creature(id, _) => Card::Creature(id, tools.morph_for(world, id)),
+                plant @ Card::Plant(_) => plant,
+            });
+        (palette, card)
+    }
+
+    /// Opens tab `t` on the sub-category holding the selection, if it is in
+    /// that tab, else on its first.
+    fn open_tab(&mut self, t: usize, tools: &Tools) {
+        self.open = t;
+        self.open_sub = self
+            .selection(tools)
+            .filter(|&(st, _, _)| st == t)
+            .map_or(0, |(_, sub, _)| sub);
+    }
+
+    /// A tap on slot `hit`: hides the focus ring and activates it.
+    pub fn tap(&mut self, hit: PaletteHit, world: &World, tools: &Tools) -> Action {
+        self.focus_visible = false;
+        self.activate(hit, world, tools)
+    }
+
+    /// Activates slot `hit`, as a tap or the remote's OK does.
+    fn activate(&mut self, hit: PaletteHit, world: &World, tools: &Tools) -> Action {
+        match hit {
+            PaletteHit::Tab(t) if t < self.tree.len() => {
+                self.open_tab(t, tools);
+                self.focus = hit;
+                Action::None
+            }
+            PaletteHit::Sub(sub) if sub < self.tree.get(self.open).map_or(0, |t| t.subs.len()) => {
+                self.open_sub = sub;
+                self.focus = hit;
+                Action::None
+            }
+            PaletteHit::Item(i) => {
+                self.focus = hit;
+                self.open_items()
+                    .get(i)
+                    .map_or(Action::None, |&item| Action::Select(item))
+            }
+            PaletteHit::Morph(slot) => {
+                self.focus = hit;
+                let Some(sp) = tools
+                    .selected_creature()
+                    .and_then(|id| world.species().get(id))
+                else {
+                    return Action::None;
+                };
+                // The automatic slot picks no morph; a slot beyond a u8 is no pick.
+                match (sp.cycle_palette, slot) {
+                    (true, 0) => Action::Morph(None),
+                    (true, k) => {
+                        u8::try_from(k - 1).map_or(Action::None, |m| Action::Morph(Some(m)))
+                    }
+                    (false, k) => u8::try_from(k).map_or(Action::None, |m| Action::Morph(Some(m))),
+                }
+            }
+            PaletteHit::Settings => Action::Settings,
+            PaletteHit::Tab(_) | PaletteHit::Sub(_) => Action::None,
+        }
+    }
+
+    /// Handles a key: arrows move the focus, OK activates it, Back closes.
+    pub fn key(&mut self, key: Key, world: &World, tools: &Tools) -> Action {
+        match key {
+            Key::Back => Action::Close,
+            Key::Move(dir) => {
+                self.focus_visible = true;
+                let (palette, _) = self.view(world, tools);
+                self.focus = palette.shape().step(self.focus, dir);
+                Action::None
+            }
+            Key::Select => {
+                self.focus_visible = true;
+                let (palette, _) = self.view(world, tools);
+                let focus = palette.shape().clamp(self.focus);
+                self.activate(focus, world, tools)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use desktank_sim::tools::Tool;
+    use desktank_sim::{MaterialTable, WorldConfig};
+
+    fn setup() -> (World, Tools) {
+        let world = World::new(WorldConfig::default(), MaterialTable::builtin().unwrap()).unwrap();
+        let sand = world.materials().id("sand").unwrap();
+        (world, Tools::new(sand))
+    }
+
+    fn apply(action: Action, world: &World, tools: &mut Tools) {
+        match action {
+            Action::Select(item) => tools.select(item),
+            Action::Morph(m) => {
+                tools.set_creature_morph(world, m);
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn opens_on_the_selection_with_the_gear_and_focus() {
+        let (world, tools) = setup();
+        let ui = PaletteUi::new(&world, &tools, true);
+        let (palette, card) = ui.view(&world, &tools);
+        assert!(palette.settings);
+        assert_eq!(card, None);
+        let (tab, sub, item) = palette.selected.unwrap();
+        assert_eq!((palette.open, palette.open_sub), (tab, sub));
+        assert_eq!(palette.focus, Some(PaletteHit::Item(item)));
+        assert!(tools.is_selected(palette.items[item]));
+        // A touch hides the ring and a key brings it back.
+        let mut ui = PaletteUi::new(&world, &tools, false);
+        assert_eq!(ui.view(&world, &tools).0.focus, None);
+        ui.key(Key::Move(PaletteDir::Left), &world, &tools);
+        assert!(ui.view(&world, &tools).0.focus.is_some());
+        ui.tap(PaletteHit::Tab(0), &world, &tools);
+        assert_eq!(ui.view(&world, &tools).0.focus, None);
+    }
+
+    #[test]
+    fn the_remote_opens_a_tab_selects_an_item_and_reaches_settings() {
+        let (world, mut tools) = setup();
+        let mut ui = PaletteUi::new(&world, &tools, true);
+        let key = |ui: &mut PaletteUi, tools: &mut Tools, k| {
+            let action = ui.key(k, &world, tools);
+            apply(action, &world, tools);
+            action
+        };
+        let up = Key::Move(PaletteDir::Up);
+        let down = Key::Move(PaletteDir::Down);
+        let left = Key::Move(PaletteDir::Left);
+        let right = Key::Move(PaletteDir::Right);
+        // Up through the sub-tab row (if the tab has one) to the tabs.
+        for _ in 0..3 {
+            key(&mut ui, &mut tools, up);
+        }
+        for _ in 0..30 {
+            key(&mut ui, &mut tools, left);
+        }
+        assert_eq!(ui.focus, PaletteHit::Tab(0));
+        // OK opens the tools tab (it only moves the view), down enters it.
+        assert_eq!(key(&mut ui, &mut tools, Key::Select), Action::None);
+        assert_eq!(ui.open, 0);
+        key(&mut ui, &mut tools, down);
+        assert_eq!(ui.focus, PaletteHit::Item(0));
+        assert_eq!(
+            key(&mut ui, &mut tools, Key::Select),
+            Action::Select(PaletteItem::Tool(Tool::Scoop))
+        );
+        assert!(tools.is_selected(PaletteItem::Tool(Tool::Scoop)));
+        // Reopening starts on the scoop.
+        let mut ui = PaletteUi::new(&world, &tools, true);
+        assert_eq!((ui.open, ui.focus), (0, PaletteHit::Item(0)));
+        // Back closes; the gear is the last tab slot.
+        assert_eq!(ui.key(Key::Back, &world, &tools), Action::Close);
+        for _ in 0..3 {
+            key(&mut ui, &mut tools, up);
+        }
+        for _ in 0..30 {
+            key(&mut ui, &mut tools, right);
+        }
+        assert_eq!(ui.focus, PaletteHit::Settings);
+        assert_eq!(ui.key(Key::Select, &world, &tools), Action::Settings);
+    }
+
+    #[test]
+    fn taps_open_tabs_and_sub_tabs_and_pick_items_and_morphs() {
+        let (world, mut tools) = setup();
+        let mut ui = PaletteUi::new(&world, &tools, true);
+        let tree = Tools::palette_tree(&world);
+        let fish = tree.iter().position(|t| t.name == "fish").unwrap();
+        assert!(tree[fish].subs.len() > 1);
+        assert_eq!(ui.tap(PaletteHit::Tab(fish), &world, &tools), Action::None);
+        assert_eq!((ui.open, ui.open_sub), (fish, 0));
+        let (palette, _) = ui.view(&world, &tools);
+        assert_eq!(palette.subs.len(), tree[fish].subs.len());
+        assert_eq!(ui.tap(PaletteHit::Sub(1), &world, &tools), Action::None);
+        assert_eq!(ui.open_sub, 1);
+        // A tab or slot that isn't there is no action.
+        assert_eq!(ui.tap(PaletteHit::Tab(99), &world, &tools), Action::None);
+        assert_eq!(ui.tap(PaletteHit::Item(99), &world, &tools), Action::None);
+
+        // A creature with morphs: selecting it shows its card and morph row.
+        let cherry = world.species().id("cherry_shrimp").unwrap();
+        let item = PaletteItem::Tool(Tool::AddCreature(cherry));
+        let (t, sub, i) =
+            tree.iter()
+                .enumerate()
+                .find_map(|(t, tab)| {
+                    tab.subs.iter().enumerate().find_map(|(s, sub)| {
+                        Some((t, s, sub.items.iter().position(|&x| x == item)?))
+                    })
+                })
+                .unwrap();
+        ui.tap(PaletteHit::Tab(t), &world, &tools);
+        ui.tap(PaletteHit::Sub(sub), &world, &tools);
+        let action = ui.tap(PaletteHit::Item(i), &world, &tools);
+        assert_eq!(action, Action::Select(item));
+        apply(action, &world, &mut tools);
+        let (palette, card) = ui.view(&world, &tools);
+        assert_eq!(card, Some(Card::Creature(cherry, None)));
+        let morphs = palette.morphs.unwrap();
+        assert!(morphs.slots() > 2);
+        let first = ui.tap(PaletteHit::Morph(usize::from(morphs.cycle)), &world, &tools);
+        assert_eq!(first, Action::Morph(Some(0)));
+        apply(first, &world, &mut tools);
+        assert_eq!(
+            ui.view(&world, &tools).1,
+            Some(Card::Creature(cherry, Some(0)))
+        );
+        if morphs.cycle {
+            assert_eq!(
+                ui.tap(PaletteHit::Morph(0), &world, &tools),
+                Action::Morph(None)
+            );
+        }
+        // Another item's selection drops the card and the morph row.
+        ui.tap(PaletteHit::Tab(0), &world, &tools);
+        let scoop = ui.tap(PaletteHit::Item(0), &world, &tools);
+        apply(scoop, &world, &mut tools);
+        let (palette, card) = ui.view(&world, &tools);
+        assert_eq!((palette.morphs, card), (None, None));
+    }
+
+    #[test]
+    fn a_stale_focus_lands_on_a_slot_that_exists() {
+        let (world, mut tools) = setup();
+        let mut ui = PaletteUi::new(&world, &tools, true);
+        ui.focus = PaletteHit::Morph(3);
+        let (palette, _) = ui.view(&world, &tools);
+        assert!(matches!(palette.focus, Some(PaletteHit::Item(_))));
+        ui.focus = PaletteHit::Item(500);
+        let (palette, _) = ui.view(&world, &tools);
+        assert_eq!(
+            palette.focus,
+            Some(PaletteHit::Item(palette.items.len() - 1))
+        );
+        tools.select(PaletteItem::Tool(Tool::Net));
+    }
+
+    #[test]
+    fn maps_android_keys_and_sizes_slots_from_the_density() {
+        assert_eq!(
+            [19, 20, 21, 22, 23, 66, 4, 111, 82].map(key),
+            [
+                Some(Key::Move(PaletteDir::Up)),
+                Some(Key::Move(PaletteDir::Down)),
+                Some(Key::Move(PaletteDir::Left)),
+                Some(Key::Move(PaletteDir::Right)),
+                Some(Key::Select),
+                Some(Key::Select),
+                Some(Key::Back),
+                Some(Key::Back),
+                None,
+            ]
+        );
+        // 44 dp slots: 12× at a phone's 2.625, 9× at 2.0 (a 1080p TV).
+        assert_eq!(preferred_scale(2.625), 12);
+        assert_eq!(preferred_scale(2.0), 9);
+        assert_eq!(preferred_scale(0.0), 5);
+        assert_eq!(preferred_scale(1e9), 32);
+    }
+}

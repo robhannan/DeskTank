@@ -13,7 +13,7 @@ use crate::algae;
 use crate::camera::ViewRect;
 use crate::card::{self, CardLayout};
 use crate::grid::{self, DirtyRects};
-use crate::hud::{self, BrushPreview, Magnifier, MagnifierLayout, PaletteLayout};
+use crate::hud::{BrushPreview, Magnifier, MagnifierLayout, PaletteLayout};
 use crate::layout::{Layout, even_scale};
 use crate::plants::{self, PlantTints};
 use crate::post::{Offscreen, Post};
@@ -997,7 +997,7 @@ impl Renderer {
                 surface_ripple_threshold,
             ],
             |p| {
-                let (w, h) = hud::image_size(p.tabs, p.subs, p.items, p.morphs);
+                let (w, h) = p.image_size();
                 [
                     p.origin.0 as f32,
                     p.origin.1 as f32,

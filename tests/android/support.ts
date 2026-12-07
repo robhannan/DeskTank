@@ -27,6 +27,11 @@ export async function adb(...args: string[]): Promise<string> {
   return stdout.replaceAll("\r\n", "\n");
 }
 
+export async function readPrefs(file: "desktank" | "dream" = "desktank"): Promise<string> {
+  const path = `shared_prefs/${file}.xml`;
+  return shell("run-as", PACKAGE, "sh", "-c", `'if [ -f ${path} ]; then cat ${path}; fi'`);
+}
+
 // A secure setting's value, or undefined when it isn't set.
 export async function getSecure(name: string): Promise<string | undefined> {
   const value = (await shell("settings", "get", "secure", name)).trim();
@@ -105,9 +110,85 @@ export async function waitForFirstFrame(
   throw new Error(`no ${host} first frame within ${timeoutMs / 1000} s`);
 }
 
+// The host logs the settings window's state as it changes: `settings: open`,
+// `settings: focus <row key>` (on open, and when the focus moves) and
+// `settings: close`. They are written when the render thread applies the
+// change, before any frame shows it. A software GPU can take seconds a frame
+// and its display lags further, so tests wait for the state here and then give
+// the screenshot a generous time to catch up.
+export const settingsLine = (text: string) => new RegExp(` I DeskTank\\s*: settings: ${text}$`, "m");
+
+// `first` and then `second`, each on a line of its own.
+export const inOrder = (first: RegExp, second: RegExp) =>
+  new RegExp(`${first.source}[\\s\\S]*${second.source}`, "m");
+
+// Waits until the log since `since` matches `pattern`, failing at once on a
+// crash. The message names what was awaited, so a failure says whether the
+// host never reached the state or only the screen was late.
+export async function waitForLog(
+  since: string,
+  pattern: RegExp,
+  timeoutMs: number,
+  what: string,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const { crash, main } = await logcat(since);
+    const fatals = appFatals(crash, main);
+    if (fatals.length > 0) throw new Error(`the app crashed while waiting for ${what}:\n${fatals.join("\n")}`);
+    if (pattern.test(main)) return;
+    if (Date.now() >= deadline) {
+      const host = main.split("\n").filter((line) => / I DeskTank\s*: (?:settings|host): /.test(line));
+      throw new Error(`no ${what} in the log within ${timeoutMs / 1000} s; the host logged:\n${host.join("\n")}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+}
+
 export async function recordedFatals(since: string): Promise<string[]> {
   const { crash, main } = await logcat(since);
   return appFatals(crash, main);
+}
+
+// Where the tank-tools palette's slots are, from the host's
+// `palette: layout ...` log line, written each time the palette's image is
+// rebuilt: its top-left and the surface pixels per palette pixel, and how many
+// slots each row has (`tabs` doesn't count the Settings slot after them).
+export interface PaletteLayout {
+  x: number;
+  y: number;
+  scale: number;
+  tabs: number;
+  subs: number;
+  items: number;
+  morphs: number;
+}
+
+export function lastPaletteLayout(log: string): PaletteLayout | undefined {
+  const lines = [...log.matchAll(
+    / I DeskTank\s*: palette: layout origin=(\d+),(\d+) scale=(\d+) tabs=(\d+) subs=(\d+) items=(\d+) morphs=(\d+) settings=1/g,
+  )];
+  const m = lines.at(-1);
+  if (!m) return undefined;
+  const [x, y, scale, tabs, subs, items, morphs] = m.slice(1).map(Number);
+  return { x, y, scale, tabs, subs, items, morphs };
+}
+
+// The surface-pixel centre of a palette slot: rows are tabs, then sub-tabs if
+// any, items, then morphs if any. Slots are 10 palette pixels, 11 apart, with
+// a 1-pixel gap in front of each row and column (hud.rs).
+export function paletteSlot(
+  layout: PaletteLayout,
+  row: "tabs" | "subs" | "items" | "morphs",
+  column: number,
+): { x: number; y: number } {
+  const rows = ["tabs", ...(layout.subs > 0 ? ["subs"] : []), "items", ...(layout.morphs > 0 ? ["morphs"] : [])];
+  const index = rows.indexOf(row);
+  if (index < 0) throw new Error(`the palette has no ${row} row: ${JSON.stringify(layout)}`);
+  return {
+    x: Math.round(layout.x + layout.scale * (1 + 11 * column + 5)),
+    y: Math.round(layout.y + layout.scale * (1 + 11 * index + 5)),
+  };
 }
 
 export interface Image {
@@ -115,6 +196,45 @@ export interface Image {
   height: number;
   // RGBA8, row-major.
   rgba: Uint8Array;
+}
+
+export interface SettingsWindow {
+  imageHeight: number;
+  top: number;
+  bottom: number;
+  focusY: number | undefined;
+}
+
+// Find the centered HUD frame and its gold focus stripe in a screenshot.
+// This reads the drawn pixels, which have no corresponding Android views.
+export function settingsWindow({ width, height, rgba }: Image): SettingsWindow | undefined {
+  const center = Math.floor(width / 2);
+  const span = Math.floor(width / 8);
+  const matches = (x: number, y: number, r: number, g: number, b: number) => {
+    const i = (y * width + x) * 4;
+    return rgba[i] === r && rgba[i + 1] === g && rgba[i + 2] === b;
+  };
+  const frame = (x: number, y: number) => matches(x, y, 0x2a, 0x36, 0x48);
+  const edge = (y: number) => frame(center - span, y) && frame(center, y) && frame(center + span, y);
+  let top = 0;
+  while (top < height && !edge(top)) top++;
+  let bottom = height - 1;
+  while (bottom > top && !edge(bottom)) bottom--;
+  if (bottom - top < 40) return undefined;
+
+  let left = center;
+  while (left > 0 && frame(left - 1, top)) left--;
+  const middle = Math.floor((top + bottom) / 2);
+  let scale = 0;
+  while (left + scale < center && frame(left + scale, middle)) scale++;
+  if (scale === 0) return undefined;
+  const gold = (y: number) => matches(left + 3 * scale, y, 0xf4, 0xe9, 0xc8);
+  let focus = top;
+  while (focus < bottom && !gold(focus)) focus++;
+  let end = focus;
+  while (end < bottom && gold(end)) end++;
+  const focusY = end > focus ? Math.floor((focus + end) / 2) : undefined;
+  return { imageHeight: height, top, bottom, focusY };
 }
 
 // Decodes an 8-bit, non-interlaced RGB or RGBA PNG (what `screencap` and

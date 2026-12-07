@@ -97,8 +97,10 @@ Android TV. The app and the DeskTank screensaver share one saved tank. Tap to
 use the active tool (sand by default), drag to pour, drag with two fingers
 to scoop and hold for half a second to inspect a cell, plant, device or
 creature in logcat. Tap the tank menu button on a phone or press OK or Menu
-on TV to choose a tool or open **Settings**. On TV use the D-pad to move
-focus, OK to select and Back to close the menu.
+on TV to open the same pixel-art tool palette as the desktop; its last slot
+(the cog) opens **Settings**. Tap a slot to choose it, or tap the tank to
+close the palette. On TV use the D-pad to move the highlighted slot, OK to
+choose it and Back to close the palette.
 
 With JDK 17+, the Android SDK and pinned NDK, `cargo-ndk` and the Rust
 Android targets installed, build and install with:
@@ -109,8 +111,11 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -W -n io.github.robhannan.desktank/.DeskTankActivity
 ```
 
-**Settings** saves your scale, rendering backend, easy mode, OLED mode,
-and screensaver tour options. Changing scale starts a fresh tank when the
+**Settings** opens a pixel-art window over the live tank. Tap a control
+or use the D-pad to move focus, Left/Right to cycle choices and OK to
+activate the focused row. Back or a tap outside closes the window.
+Settings saves your scale, rendering backend, easy mode, OLED mode and
+screensaver tour options. Changing scale starts a fresh tank when the
 tank next opens and keeps the previous one as a backup.
 
 To set DeskTank as your screensaver, open **Settings → Screensaver** and

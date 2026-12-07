@@ -36,6 +36,7 @@ mod plants;
 mod post;
 mod renderer;
 mod ruler;
+mod settings_window;
 mod sprites;
 mod surface;
 mod tank;
@@ -52,13 +53,18 @@ pub use camera::{MAX_ZOOM, ViewRect};
 pub use card::{CARD_MAX, Card, CardAnchor, CardLayout, card_scale};
 pub use gpu::{Gpu, GpuError, GpuOptions};
 pub use hud::{
-    BrushPreview, Magnifier, MagnifierLayout, Palette, PaletteHit, PaletteLayout, PaletteMorphs,
+    BrushPreview, Magnifier, MagnifierLayout, Palette, PaletteDir, PaletteHit, PaletteLayout,
+    PaletteMorphs, PaletteShape,
 };
 pub use inspect::{InspectPage, Inspected, ScreenRect};
 pub use layout::{Layout, even_scale};
 pub use offscreen::CaptureError;
 pub use pacing::FrameRequest;
 pub use renderer::{Building, FrontBands};
+pub use settings_window::{
+    SettingsContent, SettingsEvent, SettingsFrame, SettingsKey, SettingsRow, SettingsRowKind,
+    SettingsWindow,
+};
 pub use surface::{SurfaceError, TankSurface};
 pub use tank::{DrawError, SWAY_MAX_FPS, Tank, TankConfig, TourSettings};
 pub use tour::TourCard;

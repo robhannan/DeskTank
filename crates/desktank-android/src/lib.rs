@@ -15,8 +15,10 @@
 
 mod lifecycle;
 #[cfg(any(target_os = "android", test))]
-mod palette;
+mod palette_ui;
 pub mod persist;
+#[cfg(any(target_os = "android", test))]
+mod settings;
 #[cfg(any(target_os = "android", test))]
 mod touch;
 

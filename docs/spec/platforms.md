@@ -315,9 +315,8 @@ layer over other apps would break the budget) and no lock-screen mode
 (Android has no third-party lock-screen surface; a Dream already shows
 over the keyguard while charging).
 
-- **Host**: a Gradle project in `android/`, written in Kotlin and kept as
-  thin as possible: one class per mode and platform widgets for the menu
-  and settings. Each host owns a `SurfaceView` (or the wallpaper's
+- **Host**: a thin Gradle project in `android/`, written in Kotlin.
+  Each host owns a `SurfaceView` (or the wallpaper's
   `SurfaceHolder`) and forwards
   its lifecycle over JNI to `desktank-android`, a Rust `cdylib`
   (`libdesktank_android.so`):
@@ -330,11 +329,29 @@ over the keyguard while charging).
   - The full-screen Activity forwards touch actions with pointer IDs,
     surface pixel coordinates and monotonic event times. Rust applies §3.5's
     gestures using an 8 dp slop and a 500 ms long-press deadline.
-  - Tap the menu button on a phone or press OK or Menu on TV to open the
-    palette. The menu reads the grouped tools, swatches and current tool
-    from Rust each time it opens. On TV the D-pad moves focus, OK selects
-    a tool or opens Settings, and Back closes the menu. The menu takes
-    input while open.
+  - Tap the menu button (a pixel-art slot icon in the HUD's colours, at a
+    whole device-pixel scale) on a phone or press OK or Menu on TV to open
+    the tank tools: the HUD palette the desktop draws (`hud.rs`: tabs,
+    sub-tabs, items and a selected creature's morphs, the selection marked,
+    its species card below), drawn by the tank over the live tank at an
+    integer scale that makes a slot about 44 dp wide where the surface has
+    room (`Tank::set_palette_scale`). A cog slot ends the tab row for hosts
+    that ask for it (`Palette::settings`). Rust owns the palette's state;
+    Kotlin only forwards touches and keys while it is open and hears
+    `closed` or `settings`. A tap on a slot acts as a click on the desktop;
+    picking a material or tool closes the palette, while a creature or
+    plant keeps it open so its card can be read and a morph picked. A tap on
+    the tank outside it, or Back, closes it without painting. On TV the
+    D-pad moves a ringed focus (`PaletteShape::step`: left/right within a
+    row, up/down between rows, stopping at the ends) and OK activates the
+    slot; the ring shows after the first key and hides on a touch. The
+    palette is never shown in the Dream. Its image is rebuilt only when
+    its state changes, so it adds no redraws. The cog closes it and opens
+    a Rust-drawn pixel-art settings window over the live tank. While the
+    window is open, taps act on its rows and D-pad up/down moves focus.
+    Left/right cycles a choice and OK activates the focused row. Back or a
+    tap outside closes the window. The Activity restores an open window
+    after resuming or recreation.
 
   `desktank-android` turns the `Surface` into an `ANativeWindow`
   (`ndk::NativeWindow::from_surface`), makes a wgpu surface from its
@@ -378,10 +395,11 @@ over the keyguard while charging).
   wide or 180×400 cells tall, both at 6×. The tank keeps its grid across
   display changes and host handoffs. Rendering uses the largest even
   scale that fits, or 1× when needed. Settings offers Auto and 2×, 4×,
-  6× or 8×. Changing the scale confirms a fresh tank, and Rust backs up
-  the current one in a rotation of three. The next drawable host supplies
-  the surface size. The scale preference becomes active after the new
-  tank is saved.
+  6× or 8×. Changing the scale opens a confirmation where the choice is
+  still adjustable. Cancel, Back or a tap outside returns to Settings.
+  Confirming queues a fresh tank, and Rust backs up the current one in a
+  rotation of three. The next drawable host supplies the surface size.
+  The scale preference becomes active after the new tank is saved.
   *A0:* both 4K TVs tried give the Dream a 1920×1080 surface when their UI
   runs at 1080p.
 - **Tank shape** (#572). The saved grid determines the shape. A grid with
@@ -421,10 +439,11 @@ over the keyguard while charging).
     The Dream reads two booleans from its `SharedPreferences` file
     `dream` on each start and passes them to Rust: `tour` (default
     true) and `tour_card` (default false). Each start seeds the tour from
-    the world seed and the uptime clock. The settings screen edits them.
+    the world seed and the uptime clock. The settings window edits them.
     The Activity never tours;
-  - its `android:settingsActivity` metadata opens the same settings screen
-    as the in-app menu.
+  - its `android:settingsActivity` metadata points to a no-display
+    `SettingsActivity` that launches or brings forward the tank Activity
+    with the same settings window open.
 - **Choosing the screensaver**: plain Android TV and phones list the
   Dream in Settings (Display → Screen saver). Google TV devices (Android
   TV 12 and later: Chromecast with Google TV, Google TV Streamer, and

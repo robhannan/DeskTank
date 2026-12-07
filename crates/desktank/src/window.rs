@@ -616,6 +616,8 @@ impl Running {
                     self.pick_morph(slot);
                     return;
                 }
+                // The desktop palette has no Settings slot.
+                Some(PaletteHit::Settings) => return,
                 None if p.contains(px, py) => return,
                 None => {}
             }
@@ -1175,6 +1177,8 @@ impl Running {
                 items: self.open_items().to_vec(),
                 selected,
                 morphs,
+                settings: false,
+                focus: None,
             }));
         }
         // The selected creature's or plant's species card, unless closed.

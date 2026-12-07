@@ -19,6 +19,16 @@ impl Brush {
         }
     }
 
+    pub fn tools(&self) -> &Tools {
+        &self.tools
+    }
+
+    /// Picks the selected creature's colour morph (`None`: automatic) and
+    /// reports whether it had several to pick from.
+    pub fn pick_morph(&mut self, world: &World, morph: Option<u8>) -> bool {
+        self.tools.set_creature_morph(world, morph)
+    }
+
     pub fn select(&mut self, item: PaletteItem, tank: &mut Tank) {
         self.tools.leave(tank.world_mut());
         self.tools.select(item);

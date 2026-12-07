@@ -1,5 +1,4 @@
-//! A tiny pixel font for text drawn into CPU-built images (the species card,
-//! and later the in-tank inspect card).
+//! A tiny pixel font for text drawn into CPU-built HUD images (cards and settings).
 //!
 //! Glyphs are 3 pixels wide and 6 tall: capitals and digits fill rows 0–4
 //! (the baseline is row 4), lower case has a 4-row body (rows 1–4) with
@@ -123,9 +122,9 @@ const ASCII: [Glyph; 95] = [
     ["...", ".##", "##.", "...", "...", "..."], // ~
 ];
 
-/// Characters beyond ASCII that shipped species text uses (and a few
+/// Characters beyond ASCII that shipped HUD text uses (and a few
 /// near neighbours that a data file may reasonably want).
-const EXTRA: [(char, Glyph); 6] = [
+const EXTRA: [(char, Glyph); 7] = [
     // A subscript two, as in CO₂.
     ('₂', ["...", "...", "...", "##.", ".#.", "###"]),
     ('–', ["...", "...", "###", "...", "...", "..."]),
@@ -133,6 +132,7 @@ const EXTRA: [(char, Glyph); 6] = [
     ('é', [".#.", "...", ".##", "###", ".##", "..."]),
     ('°', ["##.", "##.", "...", "...", "...", "..."]),
     ('×', ["...", "#.#", ".#.", "#.#", "...", "..."]),
+    ('·', ["...", "...", ".#.", "...", "...", "..."]),
 ];
 
 /// The glyph for `c`, or `None` if the font has none.

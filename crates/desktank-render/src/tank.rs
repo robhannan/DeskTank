@@ -166,6 +166,8 @@ pub struct Tank {
     palette: Option<Palette>,
     /// The palette image needs uploading.
     palette_dirty: bool,
+    /// The scale the palette is drawn at, where it fits (0: the grid's).
+    palette_scale: u32,
     /// The species card, if shown.
     card: Option<Card>,
     /// The card's image, built when it was set (`None` while no card is
@@ -173,6 +175,8 @@ pub struct Tank {
     card_image: Option<CardImage>,
     /// The card image needs uploading.
     card_dirty: bool,
+    /// The modal uses the species card's HUD slot while it is open.
+    settings_frame: Option<crate::SettingsFrame>,
     /// The edge of the canvas a palette outside it is on (the card sits
     /// nearest it when there is no palette in the canvas).
     card_anchor: CardAnchor,
@@ -244,9 +248,11 @@ impl Tank {
             gpu_time: None,
             palette: None,
             palette_dirty: false,
+            palette_scale: 0,
             card: None,
             card_image: None,
             card_dirty: false,
+            settings_frame: None,
             card_anchor: CardAnchor::default(),
             card_min_scale: 0,
             ruler: false,
@@ -511,6 +517,18 @@ impl Tank {
         }
     }
 
+    /// Sets the scale (target pixels per palette pixel) the palette is drawn
+    /// at, or the largest below it at which it fits the canvas: for a host
+    /// whose slots must be big enough to touch or read from a sofa. 0 (the
+    /// default) draws it at the grid's cell scale. A change asks for a
+    /// frame; setting the same scale again costs nothing.
+    pub fn set_palette_scale(&mut self, scale: u32) {
+        if self.palette_scale != scale {
+            self.palette_scale = scale;
+            self.needs_frame = true;
+        }
+    }
+
     /// Shows (or with `None`, hides) the species card: a creature's or a
     /// plant's data, drawn below the palette (or top-left without one) on
     /// top of the tank. A change builds the card image once and asks for a
@@ -527,9 +545,30 @@ impl Tank {
                     self.world.plant_species(),
                 )
             });
-            self.card_dirty = true;
-            self.needs_frame = true;
+            if self.settings_frame.is_none() {
+                self.card_dirty = true;
+                self.needs_frame = true;
+            }
         }
+    }
+
+    /// Shows a fitted settings frame or clears it. The modal takes over
+    /// the species card's HUD slot until it closes. Only a new image is
+    /// uploaded, and an unchanged frame leaves the tank's pacing alone.
+    pub fn set_settings_frame(&mut self, frame: Option<crate::SettingsFrame>) {
+        let same_pixels = match (&self.settings_frame, &frame) {
+            (Some(old), Some(new)) => std::sync::Arc::ptr_eq(&old.pixels, &new.pixels),
+            (None, None) => return,
+            _ => false,
+        };
+        let old_layout = self.settings_frame.as_ref().map(|frame| frame.layout);
+        let new_layout = frame.as_ref().map(|frame| frame.layout);
+        if same_pixels && old_layout == new_layout {
+            return;
+        }
+        self.card_dirty |= !same_pixels;
+        self.needs_frame = true;
+        self.settings_frame = frame;
     }
 
     /// Tells the tank which edge of the canvas the host's palette is on when
@@ -752,13 +791,11 @@ impl Tank {
     #[must_use]
     pub fn palette_layout(&self, target: (u32, u32)) -> Option<PaletteLayout> {
         let p = self.palette.as_ref()?;
-        Some(PaletteLayout::fit(
+        Some(PaletteLayout::fit_with(
             target,
             &self.layout(target),
-            p.tabs.len(),
-            p.subs.len(),
-            p.items.len(),
-            p.morphs.map_or(0, |m| m.count + usize::from(m.cycle)),
+            p.shape(),
+            self.palette_scale,
         ))
     }
 
@@ -1323,8 +1360,17 @@ impl Tank {
         self.refresh_inspect();
         let layout = self.layout(size);
         let palette = self.palette_layout(size);
-        let card = self.card_layout(size);
-        let inspect = self.inspect_layout(size);
+        let card = self
+            .settings_frame
+            .as_ref()
+            .map(|frame| frame.layout)
+            .or_else(|| self.card_layout(size));
+        // The settings window is modal: no inspect card shows under or over it.
+        let inspect = if self.settings_frame.is_some() {
+            None
+        } else {
+            self.inspect_layout(size)
+        };
         let sway_on = self.sway_active();
         let oled = self.oled();
         let ripples = self.world.surface_ripples();
@@ -1413,8 +1459,7 @@ impl Tank {
         }
     }
 
-    /// Uploads the palette, species card and inspect card images that
-    /// changed to the HUD texture.
+    /// Uploads changed palette, card, settings and inspect images to the HUD texture.
     fn upload_hud(&mut self, gpu: &Gpu) {
         let Some(renderer) = &self.renderer else {
             return;
@@ -1433,7 +1478,9 @@ impl Tank {
             self.palette_dirty = false;
         }
         if self.card_dirty {
-            if let Some(image) = &self.card_image {
+            if let Some(frame) = &self.settings_frame {
+                renderer.upload_card(gpu, &frame.pixels, frame.layout.image);
+            } else if let Some(image) = &self.card_image {
                 renderer.upload_card(gpu, &image.pixels, image.size);
             }
             self.card_dirty = false;
@@ -2027,6 +2074,8 @@ mod tests {
             items: Vec::new(),
             selected: None,
             morphs: None,
+            settings: false,
+            focus: None,
         }));
         let target = (1280, 720);
         let palette = tank.palette_layout(target).unwrap();
@@ -2584,6 +2633,8 @@ mod tests {
             items: Vec::new(),
             selected: None,
             morphs: None,
+            settings: false,
+            focus: None,
         }));
         let palette = tank.palette_layout(target).unwrap();
         let below = tank.card_layout(target).unwrap();
@@ -2604,6 +2655,8 @@ mod tests {
             items: Vec::new(),
             selected: None,
             morphs: None,
+            settings: false,
+            focus: None,
         }));
         let below = tank.card_layout((1280, 720)).unwrap();
         let palette = tank.palette_layout((1280, 720)).unwrap();

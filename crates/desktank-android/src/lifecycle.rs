@@ -86,6 +86,11 @@ impl Lifecycle {
         self.running.is_some()
     }
 
+    #[cfg(target_os = "android")]
+    pub(crate) fn kind(&self) -> Option<HostKind> {
+        self.running
+    }
+
     /// The nonzero surface size, including while its host is paused.
     pub(crate) fn surface_size(&self) -> Option<(u32, u32)> {
         self.surface.filter(|&(w, h)| w > 0 && h > 0)

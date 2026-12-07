@@ -4,18 +4,14 @@
     <!-- The name the screensaver picker shows. -->
     <string name="dream_name">DeskTank aquarium</string>
     <string name="tank_menu">Tank menu</string>
-    <string name="tank_tools">Tank tools</string>
-    <string name="active_tool">Active tool · %1$s</string>
     <string name="settings">Settings</string>
     <string name="scale">Scale</string>
-    <string name="scale_value">Scale · %1$s</string>
     <string name="scale_pending">The new scale applies when the tank next opens.</string>
     <string name="scale_confirm_title">Start a new tank?</string>
     <string name="scale_confirm">Starts a new tank. The current one is kept as a backup.</string>
     <string name="scale_failed">DeskTank could not start a new tank. The previous scale is still in use.</string>
     <string name="start_new_tank">Start new tank</string>
     <string name="backend">Rendering backend</string>
-    <string name="backend_value">Rendering backend · %1$s</string>
     <string name="backend_restart">Applies next time the app process starts.</string>
     <string name="auto">Auto</string>
     <string name="scale_factor" translatable="false">%1$d×</string>
