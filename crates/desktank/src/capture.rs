@@ -12,7 +12,7 @@ use desktank_render::{
     FieldOverlay, Gpu, GpuOptions, InspectPage, Inspected, Tank, TankConfig, wgpu,
 };
 use desktank_sim::script::InspectPageName;
-use desktank_sim::{CreatureId, MaterialTable, Script, World};
+use desktank_sim::{CreatureId, Script};
 
 use desktank_sim::scene;
 
@@ -72,7 +72,7 @@ pub fn run(opts: &Options) -> anyhow::Result<()> {
         },
     ))?;
 
-    let mut world = World::new(script.world_config(opts.seed), MaterialTable::builtin()?)?;
+    let mut world = script.build_world(opts.seed)?;
     if script.world.starter {
         scene::starter(&mut world, opts.seed)?;
     }
