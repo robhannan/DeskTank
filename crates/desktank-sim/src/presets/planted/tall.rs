@@ -91,21 +91,28 @@ fn climb(
 
 /// Fill gaps in the foreground after the rosettes are in, including the
 /// high side wherever the carpet can root on the bed in front of the stones.
+/// Where the water above the bed is deep, the bed is too dim for the carpets:
+/// space low-light cryptocorynes along it instead.
 fn carpet(
     world: &mut World,
     site: &mut Site,
     sand: std::ops::Range<usize>,
 ) -> Result<(), WorldError> {
-    let grass = species(world, "dwarf_hairgrass")?;
-    let monte = species(world, "monte_carlo")?;
     for u in 1..site.w - 1 {
         if !sand.contains(&u) {
-            let plant = if (u / 12).is_multiple_of(3) {
-                grass
+            let x = site.col(u);
+            let names: &[&str] = if (u / 12).is_multiple_of(3) {
+                &["dwarf_hairgrass"]
             } else {
-                monte
+                &["monte_carlo", "dwarf_hairgrass"]
             };
-            root(world, site, plant, site.col(u), true, FRONT)?;
+            if let Some(plant) = site.thrives(world, x, names)? {
+                root(world, site, plant, x, true, FRONT)?;
+            } else if u.is_multiple_of(3)
+                && let Some(plant) = site.thrives(world, x, &["cryptocoryne"])?
+            {
+                root(world, site, plant, x, true, FRONT)?;
+            }
         }
     }
     Ok(())
@@ -358,7 +365,6 @@ pub(super) fn iwagumi(
 /// Dutch tank. In a flat tank the shorter streets step down across the
 /// terraces; depth bands give the layered tank a shelf in front of them.
 pub(super) fn dutch(world: &mut World, site: &mut Site) -> Result<(), WorldError> {
-    let carpet = species(world, "monte_carlo")?;
     let width = (site.w / 7).clamp(8, 56);
     let rear = ["vallisneria", "hygrophila", "cabomba", "ludwigia"];
     let middle = ["cryptocoryne", "bacopa", "ludwigia"];
@@ -375,17 +381,25 @@ pub(super) fn dutch(world: &mut World, site: &mut Site) -> Result<(), WorldError
             start + (end - start).div_ceil(2)
         };
         let tall = site.layered || start < site.across(78);
-        let sp = species(world, rear[i % rear.len()])?;
+        // A street whose bed is too dim for its species grows the hardiest
+        // plant of its kind instead.
+        let street = site.col(start);
+        let sp = site
+            .thrives(world, street, &[rear[i % rear.len()], "hygrophila"])?
+            .map_or_else(|| species(world, "vallisneria"), Ok)?;
         for u in (start..rear_end).step_by(5) {
             root(world, site, sp, site.col(u), tall, (6, 7))?;
         }
 
         let mid_start = if site.layered { start } else { rear_end };
         let mid = middle[i % middle.len()];
-        let sp = species(world, mid)?;
+        let sp = site
+            .thrives(world, street, &[mid])?
+            .map_or_else(|| species(world, "cryptocoryne"), Ok)?;
+        let crypt = species(world, "cryptocoryne")? == sp;
         for u in (mid_start..end).step_by(4) {
             if site.layered {
-                dutch_root(world, site, sp, u, 3, mid == "cryptocoryne")?;
+                dutch_root(world, site, sp, u, 3, crypt)?;
             } else {
                 root(world, site, sp, site.col(u), false, MID)?;
             }
@@ -395,10 +409,14 @@ pub(super) fn dutch(world: &mut World, site: &mut Site) -> Result<(), WorldError
     }
 
     for u in (1..site.w - 1).step_by(2) {
+        let x = site.col(u);
+        let Some(carpet) = site.thrives(world, x, &["monte_carlo", "dwarf_hairgrass"])? else {
+            continue;
+        };
         if site.layered {
             dutch_root(world, site, carpet, u, 1, true)?;
         } else {
-            root(world, site, carpet, site.col(u), true, FRONT)?;
+            root(world, site, carpet, x, true, FRONT)?;
         }
     }
     Ok(())

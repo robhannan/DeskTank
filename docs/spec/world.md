@@ -93,9 +93,7 @@
   field cell gets the light left after the field cells above it (water
   absorbs a fraction per field cell, opaque cells block in proportion to
   how full the field cell is), recounted only where cells changed.
-  For portrait grids, diffuse side light increases from zero at 160
-  water rows to 24% of the surface light at 320 rows so the deep
-  foreground can support plants. Constants live in `assets/fields.toml`. The state hash includes the
+  Constants live in `assets/fields.toml`. The state hash includes the
   nutrient and CO₂ fields.
 - **Devices** (*T5*, placeables). The **bubbler** releases a bubble from
   each top cell with water above at a configured rate; to keep the water

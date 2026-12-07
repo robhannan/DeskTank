@@ -1921,7 +1921,6 @@ impl World {
     /// Recounts opaque and watery cells in the dirty field cells and
     /// recomputes light down every column that had one.
     fn update_light(&mut self) {
-        const SHALLOW_WATER_ROWS: usize = 20 * FIELD_SCALE;
         let life = &mut self.life;
         life.any_opacity_dirty = false;
         let (fw, fh) = (life.light.width(), life.light.height());
@@ -1965,28 +1964,13 @@ impl World {
             life.opacity[b] = frac;
         }
         let cfg = life.eco.light;
-        // As a portrait water column deepens, scattered light from the sides
-        // supplies part of the light that would otherwise be lost to depth.
-        let depth = self.height - self.surface_row;
-        let extra = depth
-            .saturating_sub(SHALLOW_WATER_ROWS)
-            .min(SHALLOW_WATER_ROWS);
-        #[allow(clippy::cast_precision_loss)] // Both numbers are at most 160.
-        let diffuse = if self.height > self.width {
-            0.24 * (extra as f32 / SHALLOW_WATER_ROWS as f32)
-        } else {
-            0.0
-        };
-        let side_light = cfg.surface * diffuse;
-        let direct = 1.0 - diffuse;
         let mut changed = false;
         for (fx, _) in columns.iter().enumerate().filter(|(_, d)| **d) {
             let mut l = cfg.surface;
             for fy in 0..fh {
                 let b = fy * fw + fx;
-                let lit = l * direct + side_light;
-                if life.light.values()[b].to_bits() != lit.to_bits() {
-                    life.light.set(b, lit);
+                if life.light.values()[b].to_bits() != l.to_bits() {
+                    life.light.set(b, l);
                     changed = true;
                 }
                 let (o, w, film) = life.opacity[b];

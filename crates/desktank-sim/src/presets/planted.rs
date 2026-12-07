@@ -26,6 +26,7 @@ use super::{
     BACK, Bands, Depth, FRONT, LAYOUT_SALT, Layering, MID, Plan, bed_profile, bed_range, between,
     device_y, fill_banded,
 };
+use crate::field::FIELD_SCALE;
 use crate::material::MaterialId;
 use crate::plants::{PlantSpeciesId, PlantStage};
 use crate::rng::splitmix64;
@@ -43,6 +44,11 @@ const STEMS: [&str; 5] = ["rotala", "ludwigia", "bacopa", "hygrophila", "cabomba
 /// plants grow around is sized to it, not only to the tank, so a big tank's
 /// wood doesn't dwarf its plants.
 const STEM_ROWS: usize = 48;
+
+/// How many times a species' lowest light the bed must receive before a
+/// preset plants it there: leaves shade one another and the bed's own
+/// hardscape and moss shade the rest.
+const LIGHT_MARGIN: f32 = 2.0;
 
 /// The highest top band where Nature plants its midground.
 const MIDGROUND_TOP: u8 = 4;
@@ -130,6 +136,58 @@ impl Site {
 
     fn tall(&self) -> bool {
         self.h > self.w
+    }
+
+    /// The light that reaches the top of the bed in column `x`, worked out
+    /// like the light field from the water, hardscape and plants painted
+    /// above it so far (not what grows later). A deep portrait tank is dim
+    /// at the bottom, so its presets plant what that light can keep alive.
+    fn bed_light(&self, world: &World, x: usize) -> f32 {
+        let cfg = world.ecology().light;
+        let water = world.materials().id("water");
+        let x0 = x - x % FIELD_SCALE;
+        let x1 = (x0 + FIELD_SCALE).min(self.w);
+        // The field cell holding the bed's top grain sees the light left by
+        // the whole field cells above it.
+        let above = self.bed_top(x).saturating_sub(1) / FIELD_SCALE * FIELD_SCALE;
+        let mut light = cfg.surface;
+        for y0 in (0..above).step_by(FIELD_SCALE) {
+            let (mut opaque, mut watery, mut area) = (0.0, 0.0, 0.0);
+            for cell in
+                (y0..y0 + FIELD_SCALE).flat_map(|y| (x0..x1).filter_map(move |x| world.cell(x, y)))
+            {
+                area += 1.0;
+                watery += f32::from(u8::from(Some(cell.material) == water));
+                opaque += world
+                    .materials()
+                    .get(cell.material)
+                    .map_or(1.0, |m| m.opacity);
+            }
+            light *= (1.0 - cfg.opaque * opaque / area) * (1.0 - cfg.water * watery / area);
+        }
+        light
+    }
+
+    /// The first of `names` whose lowest light is a safe margin under the
+    /// light at the bed in column `x`, if any.
+    fn thrives(
+        &self,
+        world: &World,
+        x: usize,
+        names: &[&str],
+    ) -> Result<Option<PlantSpeciesId>, WorldError> {
+        let light = self.bed_light(world, x);
+        for name in names {
+            let id = species(world, name)?;
+            let min = world
+                .plant_species()
+                .get(id)
+                .map_or(0.0, |s| s.prefer.light.min);
+            if light >= min * LIGHT_MARGIN {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
     }
 
     fn shorter_side(&self) -> usize {

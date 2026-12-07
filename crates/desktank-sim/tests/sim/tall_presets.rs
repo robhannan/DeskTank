@@ -238,29 +238,40 @@ fn portrait_dutch_backdrop_reaches_midwater_where_mature_plants_can_reach() {
 
 #[test]
 fn portrait_hardscapes_keep_their_foreground_planting() {
-    for preset in [TankPreset::Nature, TankPreset::Iwagumi] {
-        let mut world = config(preset, (90, 400), 7, true).build().unwrap();
-        let counts = |world: &World| {
-            let mut carpet = 0;
-            let mut rosettes = 0;
-            for plant in world.plants().filter(|plant| plant.health > 0.5) {
-                match world.plant_species().get(plant.species).unwrap().form {
-                    Form::Carpet(_) => carpet += 1,
-                    Form::Rosette(_) => rosettes += 1,
-                    _ => {}
+    // The bed of a deep tank is dim, and the light is the unchanged
+    // physics: its foreground is the low-light plants that bed can keep,
+    // and Monte Carlo and hairgrass carpets only where it is brighter.
+    for size in [(90, 400), (180, 400)] {
+        for preset in [TankPreset::Nature, TankPreset::Iwagumi] {
+            let mut world = config(preset, size, 7, true).build().unwrap();
+            let counts = |world: &World| {
+                let mut foreground = 0;
+                let mut rosettes = 0;
+                for plant in world.plants().filter(|plant| plant.health > 0.5) {
+                    match world.plant_species().get(plant.species).unwrap().form {
+                        Form::Carpet(_) => foreground += 1,
+                        Form::Rosette(_) => {
+                            foreground += 1;
+                            rosettes += 1;
+                        }
+                        _ => {}
+                    }
                 }
+                (foreground, rosettes)
+            };
+            let (foreground, rosettes) = counts(&world);
+            assert!(
+                foreground >= world.width() / 16 && rosettes >= 2,
+                "{preset:?} {size:?}: foreground {foreground}, rosettes {rosettes}"
+            );
+            for _ in 0..2_400 {
+                world.tick();
             }
-            (carpet, rosettes)
-        };
-        let (carpet, rosettes) = counts(&world);
-        assert!(carpet >= world.width() / 16 && rosettes >= 2, "{preset:?}");
-        for _ in 0..2_400 {
-            world.tick();
+            let (grown, grown_rosettes) = counts(&world);
+            assert!(
+                grown * 4 >= foreground * 3 && grown_rosettes * 4 >= rosettes * 3,
+                "{preset:?} {size:?}: foreground {foreground} to {grown}, rosettes {rosettes} to {grown_rosettes}"
+            );
         }
-        let (grown_carpet, grown_rosettes) = counts(&world);
-        assert!(
-            grown_carpet * 4 >= carpet * 3 && grown_rosettes * 4 >= rosettes * 3,
-            "{preset:?}: carpet {carpet} to {grown_carpet}, rosettes {rosettes} to {grown_rosettes}"
-        );
     }
 }
