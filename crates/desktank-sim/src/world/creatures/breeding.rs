@@ -240,6 +240,7 @@ pub(super) struct BreedTick {
 }
 
 /// An adult male at a breeding check.
+#[derive(Clone, Copy)]
 struct Male {
     id: CreatureId,
     species: SpeciesId,
@@ -248,6 +249,8 @@ struct Male {
     y: i32,
     /// Whether he is courting.
     courting: bool,
+    /// Where he is heading while he courts: the mate he aimed at.
+    target: (i32, i32),
 }
 
 /// The morph a creature with `alleles` shows: theirs if they match,
@@ -394,6 +397,7 @@ impl World {
                     x: c.x,
                     y: c.y,
                     courting: c.needs.action == Action::Court,
+                    target: (c.tx, c.ty),
                 })
                 .collect()
         });
@@ -471,7 +475,7 @@ impl World {
         let (cap, room) = (cap as u32, room as u32);
         // A pair that is courting conceives with better odds, and the male
         // that courted her is the sire.
-        let suitor = Self::suitor(k, c, males);
+        let suitor = self.suitor(k, c, males);
         let odds = if suitor.is_some() {
             COURTED_ODDS
         } else {
@@ -508,17 +512,39 @@ impl World {
         }
     }
 
-    /// The male courting `c`, if any: the nearest of her species within
-    /// reach of her whom she, or he, is courting.
-    fn suitor<'a>(k: &Kind, c: &Creature, males: &'a [Male]) -> Option<&'a Male> {
+    /// The male courting `c`, if any: the nearest within reach of her of the
+    /// pair she and he are courting as one. That is the male she is aiming
+    /// at, when she is courting, or a courting male aiming at her; a male
+    /// courting another female beside her, or a female courting another
+    /// male, is not her suitor.
+    fn suitor<'a>(&self, k: &Kind, c: &Creature, males: &'a [Male]) -> Option<&'a Male> {
         if k.needs.is_none_or(|w| w.breeding == 0) {
             return None;
         }
         let reach = court_reach(k);
-        let herself = c.needs.action == Action::Court;
-        males
-            .iter()
-            .filter(|m| m.species == c.species && (herself || m.courting))
+        let species = males.iter().filter(|m| m.species == c.species);
+        // The male she is aiming at, if she is courting.
+        let hers = (c.needs.action == Action::Court)
+            .then(|| {
+                species
+                    .clone()
+                    .min_by_key(|m| (dist(m.x - c.tx, m.y - c.ty), m.id))
+            })
+            .flatten();
+        let females = &self.creatures.mates[usize::from(c.species.0)].list;
+        // Whether `m` is aiming at her: she is the ready female nearest the
+        // mate he aimed at.
+        let aimed_at_by = |m: &Male| {
+            let at = |x: i32, y: i32| dist(m.target.0 - x, m.target.1 - y);
+            let hers = (at(c.x, c.y), c.id);
+            m.courting
+                && females
+                    .iter()
+                    .filter(|f| f.female && f.ready && f.id != c.id)
+                    .all(|f| hers < (at(f.x, f.y), f.id))
+        };
+        species
+            .filter(|m| hers.is_some_and(|h| h.id == m.id) || aimed_at_by(m))
             .map(|m| (dist(m.x - c.x, m.y - c.y), m))
             .filter(|&(d, _)| d <= reach)
             .min_by_key(|&(d, m)| (d, m.id))
@@ -912,6 +938,7 @@ impl World {
 )]
 mod tests {
     use super::*;
+    use crate::world::creatures::ONE;
 
     fn rng(n: u64) -> Pcg32 {
         chunk_stream(7, n, 3)
@@ -983,6 +1010,140 @@ mod tests {
             let clutches = if full { MAX_CLUTCHES } else { 1 };
             assert_eq!(w.creatures.clutches.len(), clutches, "{full}");
         }
+    }
+
+    /// Two guppy females, three cells apart and ready, in a world that has
+    /// taken its snapshot of mates.
+    struct Females {
+        world: World,
+        species: SpeciesId,
+        kind: Kind,
+        left: CreatureId,
+        right: CreatureId,
+        /// How far a female looks for a suitor.
+        reach: i64,
+    }
+
+    fn two_females() -> Females {
+        let mut world = tank();
+        let species = world.species().id("guppy").unwrap();
+        let traits = crate::Traits {
+            female: Some(true),
+            ..crate::Traits::default()
+        };
+        let left = world
+            .add_creature_with_traits(species, 20, 20, traits)
+            .unwrap();
+        let right = world
+            .add_creature_with_traits(species, 23, 20, traits)
+            .unwrap();
+        for id in [left, right] {
+            world.creature_mut(id).unwrap().rest = 0;
+            world.creature_mut(id).unwrap().held_until = 0;
+            world.set_creature_energy(id, ENERGY_RESERVE);
+        }
+        world.tick = 1;
+        let mut list = core::mem::take(&mut world.creatures.list);
+        world.note_mates(&list);
+        core::mem::swap(&mut world.creatures.list, &mut list);
+        let kind = *world.kind(species).unwrap();
+        Females {
+            world,
+            species,
+            kind,
+            left,
+            right,
+            reach: court_reach(&kind),
+        }
+    }
+
+    fn male(id: u32, species: SpeciesId, x: i32, courting: bool, target: (i32, i32)) -> Male {
+        Male {
+            id: CreatureId(id),
+            species,
+            alleles: [0; 2],
+            x,
+            y: 20 * ONE,
+            courting,
+            target,
+        }
+    }
+
+    /// A male courting a female beside her is not the suitor of the one
+    /// next to her: only the pair that courts as one is courted.
+    #[test]
+    fn a_male_courting_the_next_female_is_not_her_suitor() {
+        let mut f = two_females();
+        // The male is in reach of both, aimed at the left one.
+        let (lx, ly) = {
+            let c = f.world.creature(f.left).unwrap();
+            (c.x, c.y)
+        };
+        let courting = male(900, f.species, lx + ONE, true, (lx, ly));
+        let rx = f.world.creature(f.right).unwrap().x;
+        assert!(dist(courting.x - rx, 0) <= f.reach);
+        let males = [courting];
+        let (left, right) = (
+            f.world.creature(f.left).unwrap().clone(),
+            f.world.creature(f.right).unwrap().clone(),
+        );
+        assert_eq!(
+            f.world.suitor(&f.kind, &left, &males).map(|m| m.id),
+            Some(CreatureId(900))
+        );
+        assert!(
+            f.world.suitor(&f.kind, &right, &males).is_none(),
+            "he is not hers"
+        );
+        // Nor is a male who is not courting, unless she is courting.
+        let idle = [Male {
+            courting: false,
+            ..courting
+        }];
+        assert!(f.world.suitor(&f.kind, &left, &idle).is_none());
+        let c = f.world.creature_mut(f.left).unwrap();
+        c.needs.action = Action::Court;
+        (c.tx, c.ty) = (lx + ONE, ly);
+        let left = f.world.creature(f.left).unwrap().clone();
+        assert_eq!(
+            f.world.suitor(&f.kind, &left, &idle).map(|m| m.id),
+            Some(CreatureId(900))
+        );
+    }
+
+    /// A courting female's suitor is the male she is aiming at, not one
+    /// nearer who is courting another.
+    #[test]
+    fn a_courting_female_has_the_male_she_is_aiming_at() {
+        let mut f = two_females();
+        let (rx, ry) = {
+            let c = f.world.creature(f.right).unwrap();
+            (c.x, c.y)
+        };
+        let lx = f.world.creature(f.left).unwrap().x;
+        // `near` courts the left female (and is nearer the right one);
+        // `far` is the one the right female aims at, still in reach.
+        let near = male(901, f.species, lx + ONE, true, (lx, ry));
+        let far = male(902, f.species, rx + 3 * ONE, false, (0, 0));
+        assert!(dist(far.x - rx, 0) <= f.reach);
+        assert!(dist(near.x - rx, 0) < dist(far.x - rx, 0));
+        let c = f.world.creature_mut(f.right).unwrap();
+        c.needs.action = Action::Court;
+        (c.tx, c.ty) = (far.x, far.y);
+        let right = f.world.creature(f.right).unwrap().clone();
+        assert_eq!(
+            f.world.suitor(&f.kind, &right, &[near, far]).map(|m| m.id),
+            Some(CreatureId(902))
+        );
+        // Out of her reach, he is nobody's: she doesn't take the other.
+        let gone = Male {
+            x: rx + 3 * i32::try_from(f.reach).unwrap(),
+            ..far
+        };
+        let c = f.world.creature_mut(f.right).unwrap();
+        (c.tx, c.ty) = (gone.x, gone.y);
+        let right = f.world.creature(f.right).unwrap().clone();
+        assert!(f.world.suitor(&f.kind, &right, &[near, gone]).is_none());
     }
 
     #[test]
