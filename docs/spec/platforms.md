@@ -327,7 +327,7 @@ over the keyguard while charging).
     Dream start/stop and Activity resume/pause map to shared started/stopped
     events. Tokens from one increasing counter let the newest drawable host
     take over and scope each surface callback to its own host.
-  - The full-screen landscape Activity forwards touch actions with pointer IDs,
+  - The full-screen Activity forwards touch actions with pointer IDs,
     surface pixel coordinates and monotonic event times. Rust applies §3.5's
     gestures using an 8 dp slop and a 500 ms long-press deadline.
 
@@ -366,17 +366,43 @@ over the keyguard while charging).
   and at 4K the same tank is drawn at 8×, so a tank looks the same on any
   TV. Kotlin passes the device's TV status at initialization. Phones use
   the web's width rule (§3.5), with sides clamped to 16–2048 cells. A new
-  tank takes its grid from the first drawable surface and keeps it across
-  display changes and host handoffs, letterboxed at the largest even scale
-  that fits, or at 1× when needed.
+  tank takes its grid from the first drawable surface. On phones, compute
+  the scale and grid with the longer side as the width, then swap the
+  cell counts for a tall tank. A 1080×2400 surface gives 400×180 cells
+  wide or 180×400 cells tall, both at 6×. The tank keeps its grid across
+  display changes and host handoffs. Rendering uses the largest even
+  scale that fits, or 1× when needed.
   *A0:* both 4K TVs tried give the Dream a 1920×1080 surface when their UI
   runs at 1080p.
+- **Tank shape** (#572). The saved grid determines the shape. A grid with
+  more rows than columns is tall. A phone's Activity requests
+  `sensorPortrait` for tall tanks and `sensorLandscape` for wide tanks
+  using the last known shape and updates the request when the save
+  finishes loading. If the surface still differs after about 1.5 s,
+  the Activity crops and pans to fill it using the Dream's camera policy.
+  It does this immediately in multi-window mode. A surface resize keeps
+  the saved tank and its grid. New tanks default to wide, including when
+  the Dream draws first without a save. Until A3's New tank screen
+  (#404), use
+  `adb shell am start -n io.github.robhannan.desktank/.DeskTankActivity --es tank_shape tall`
+  or pass `wide`. A different shape starts a fresh tank after saving the
+  previous one in the rotating `before-shape-change` backups. The last
+  three shape changes are kept. A fourth drops the oldest backup. If the
+  fresh tank fails to save, the previous save remains and can return on
+  relaunch. A matching shape keeps the current tank. Android TV only
+  creates wide tanks and ignores the extra.
 - **Screensaver** (the Dream):
   - full screen, non-interactive (`isInteractive = false`), so any key or
     touch ends it, as a screensaver should; no tools or cheats (D20), and
     an inspect card only as the tour's option (D29);
   - it starts drawing on `onDreamingStarted` and stops, saves and
     releases the surface on `onDreamingStopped`;
+  - on a phone, when screen and tank shapes differ, the Dream and the
+    future live wallpaper crop to fill the screen with square texels and
+    pan along the cropped axis at minimum cover zoom. In the Dream, each
+    sweep takes about a minute. With the tour on, the pan is the
+    establishing view and resumes from the same point at each pull-back.
+    Every shot and glide stays at or above minimum cover zoom;
   - to protect OLED and plasma TVs from burn-in by the static bed and
     glass edges, it runs the camera tour (D29, on by default): the view
     zooms in on one creature at a time, follows it, glides to the next

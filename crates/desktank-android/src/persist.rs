@@ -2,16 +2,21 @@
 
 use std::io;
 use std::path::Path;
+#[cfg(any(target_os = "android", test))]
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use desktank_platform::SaveStore;
 use desktank_sim::{MaterialTable, World, save};
 
+#[cfg(any(target_os = "android", test))]
 use crate::{Grid, NewWorldError, new_world};
 
 /// Time between autosaves while a tank is drawing.
 pub const AUTOSAVE: Duration = Duration::from_mins(5);
 const TANK: &str = "main";
+#[cfg(any(target_os = "android", test))]
+const BEFORE_SHAPE_CHANGE: &str = "before-shape-change";
 
 /// Saved tank, ownership lock and autosave deadline.
 pub struct Persistence {
@@ -63,6 +68,25 @@ impl Persistence {
         Some(world)
     }
 
+    /// Keeps a snapshot outside the active tank's save rotation. The caller
+    /// leaves the active tank in place if the backup fails.
+    ///
+    /// # Errors
+    ///
+    /// Returns a lock or write error if the backup cannot be saved.
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn backup_for_shape_change(&self, world: &World) -> io::Result<PathBuf> {
+        if !self.store.owns() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "another process owns the active tank",
+            ));
+        }
+        let mut backup = SaveStore::open(self.store.dir(), BEFORE_SHAPE_CHANGE)?;
+        backup.try_lock()?;
+        backup.write(&save::encode(world))
+    }
+
     /// A tool edited the world without advancing the simulation tick.
     pub fn mark_edited(&mut self) {
         self.saved_tick = None;
@@ -108,8 +132,9 @@ fn decode(bytes: &[u8]) -> Result<World, String> {
 /// # Errors
 ///
 /// Returns an error if a new world is needed and cannot be created.
-pub fn start_world(persist: Option<&mut Persistence>, grid: Grid) -> Result<World, NewWorldError> {
-    if let Some(world) = persist.and_then(Persistence::load) {
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn start_world(saved: Option<World>, grid: Grid) -> Result<World, NewWorldError> {
+    if let Some(world) = saved {
         log::info!(
             "loaded tank {}x{} cells, tick {}",
             world.width(),
@@ -165,13 +190,13 @@ mod tests {
         let expected = new_world(grid).unwrap().state_hash();
         let mut persist = Persistence::open(&dir.0, Duration::ZERO).unwrap();
         assert_eq!(
-            start_world(Some(&mut persist), grid).unwrap().state_hash(),
+            start_world(persist.load(), grid).unwrap().state_hash(),
             expected,
         );
 
         persist.store.write(b"damaged").unwrap();
         assert_eq!(
-            start_world(Some(&mut persist), grid).unwrap().state_hash(),
+            start_world(persist.load(), grid).unwrap().state_hash(),
             expected,
         );
     }
@@ -197,11 +222,36 @@ mod tests {
         drop(store);
 
         let mut persist = Persistence::open(&dir.0, Duration::ZERO).unwrap();
-        let loaded = start_world(Some(&mut persist), tv_grid(1920, 1080)).unwrap();
+        let loaded = start_world(persist.load(), tv_grid(1920, 1080)).unwrap();
         assert_eq!((loaded.width(), loaded.height()), (96, 64));
         assert_eq!(loaded.state_hash(), world.state_hash());
         persist.save(&loaded, "unchanged after loading", Duration::ZERO);
         assert!(!dir.0.join("tanks/main-0000000004.dtank").exists());
+    }
+
+    #[test]
+    fn a_shape_change_backup_preserves_the_live_world_through_main_save_rotation() {
+        let dir = TempDir::new("shape-change");
+        let mut persist = Persistence::open(&dir.0, Duration::ZERO).unwrap();
+        let mut wide = new_world(tv_grid(640, 360)).unwrap();
+        persist.save(&wide, "before changing shape", Duration::ZERO);
+        wide.tick();
+        let backup = persist.backup_for_shape_change(&wide).unwrap();
+        assert!(backup.ends_with("before-shape-change-0000000001.dtank"));
+        assert_eq!(persist.load().unwrap().tick_count(), 0);
+
+        let mut tall = new_world(crate::TankShape::Tall.phone_grid((240, 480))).unwrap();
+        persist.mark_edited();
+        persist.save(&tall, "new tank", Duration::ZERO);
+        for _ in 0..3 {
+            tall.tick();
+            persist.save(&tall, "after changing shape", Duration::ZERO);
+        }
+        assert_eq!(persist.load().unwrap().state_hash(), tall.state_hash());
+        assert_eq!(
+            decode(&fs::read(backup).unwrap()).unwrap().state_hash(),
+            wide.state_hash()
+        );
     }
 
     #[test]

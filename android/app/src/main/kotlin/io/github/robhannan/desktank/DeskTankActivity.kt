@@ -2,6 +2,8 @@ package io.github.robhannan.desktank
 
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.view.MotionEvent
@@ -10,37 +12,74 @@ import android.view.SurfaceView
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import java.util.function.IntConsumer
 
 /** The launcher host for the shared tank. Rust handles all touch gestures. */
 class DeskTankActivity : Activity(), SurfaceHolder.Callback {
     private val token = Native.nextToken()
+    private var orientationRequest = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Native.initialize(this)
         // A restore or a relaunch from Recents replays the task's first intent;
-        // only a fresh launch may change the saved flag.
+        // only a fresh launch may apply its extras.
         val fresh = savedInstanceState == null &&
             (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
-        Native.applyOled(this, token, intent.takeIf { fresh })
+        val freshIntent = intent.takeIf { fresh }
+        Native.applyOled(this, token, freshIntent)
+        requestedOrientation = requestTankOrientation(freshIntent)
+        attachTankView()
+        enterImmersiveMode()
+    }
+
+    private fun attachTankView() {
         val view = SurfaceView(this)
         view.holder.addCallback(this)
         // Give the callback coordinates relative to the surface view.
         view.setOnTouchListener { _, event -> handleTouch(event) }
         setContentView(view)
-        enterImmersiveMode()
     }
 
-    /** `singleTask`: a later `am start --ez oled ...` arrives here, not in onCreate. */
+    /** `singleTask` delivers a later `am start` to the existing Activity. */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         Native.applyOled(this, token, intent)
+        requestTankOrientation(intent)
     }
+
+    private fun requestTankOrientation(intent: Intent?): Int {
+        val request = ++orientationRequest
+        val tall = Native.tankIsTall(token, intent?.getStringExtra("tank_shape"), IntConsumer {
+            val orientation = tankOrientation(it != 0)
+            runOnUiThread {
+                if (request == orientationRequest && !isDestroyed && orientation != requestedOrientation) {
+                    // Release the old surface and its last buffer before requesting rotation.
+                    attachTankView()
+                    requestedOrientation = orientation
+                }
+            }
+        })
+        return tankOrientation(tall)
+    }
+
+    private fun tankOrientation(tall: Boolean): Int =
+        if (tall) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
 
     override fun onResume() {
         super.onResume()
         Native.started(token, app = true, tour = false, tourCard = false)
+        Native.multiWindowMode(token, isInMultiWindowMode)
+    }
+
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        Native.multiWindowMode(token, isInMultiWindowMode)
     }
 
     override fun onPause() {

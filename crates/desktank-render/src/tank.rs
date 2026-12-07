@@ -14,7 +14,7 @@ use crate::layout::Layout;
 use crate::pacing::{FrameRequest, Pacer};
 use crate::renderer::{Building, Overlay, Renderer};
 use crate::timer::GpuTimer;
-use crate::tour::{Stage, Tour, TourCard};
+use crate::tour::{COVER_PAN_TICKS, Stage, Tour, TourCard};
 use crate::{Gpu, TankSurface};
 
 /// Frame-rate cap for optional plant sway (SPEC §2.7, T6d).
@@ -194,6 +194,8 @@ pub struct Tank {
     camera: Option<ViewRect>,
     /// The screensaver camera tour, if on (see [`Tank::set_tour`]).
     tour: Option<TourRun>,
+    /// The phase of the cover pan, when enabled by the host.
+    cover_pan_tick: Option<u32>,
     /// The size in pixels of the target the tank is shown in (zero until
     /// the host says, see [`Tank::set_target_size`]).
     target_size: (u32, u32),
@@ -257,6 +259,7 @@ impl Tank {
             magnifier: None,
             camera: None,
             tour: None,
+            cover_pan_tick: None,
             target_size: (0, 0),
             field_overlay: None,
             fields_drawn: 0,
@@ -315,9 +318,9 @@ impl Tank {
         self.sway.set_flag(SWAY_HIDDEN, hidden);
         if hidden {
             self.sway.last_frame = None;
-        } else if was && (self.sway.enabled() || self.tour.is_some()) {
+        } else if was && (self.sway.enabled() || self.camera_animates()) {
             // The last frame may be swayed and sway may have been turned
-            // off (battery, saver) while hidden, and the tour stood still:
+            // off (battery, saver) while hidden, and the camera stood still:
             // redraw once on return.
             self.needs_frame = true;
         }
@@ -944,8 +947,8 @@ impl Tank {
     /// [`Tank::set_inspect_name_edit`] change nothing), and shows a name
     /// only a creature already has.
     ///
-    /// `None` takes the camera away, and the tour's card with it (a card
-    /// pinned some other way stays).
+    /// `None` removes the tour's card (a card pinned some other way stays)
+    /// and returns to the host's default view, including any enabled cover pan.
     pub fn set_tour(&mut self, settings: Option<TourSettings>) {
         let Some(settings) = settings else {
             if let Some(run) = self.tour.take() {
@@ -953,7 +956,7 @@ impl Tank {
                     self.set_inspected(None);
                 }
                 self.needs_frame |= self.inspect.set_read_only(&self.world, false);
-                self.set_camera(None);
+                self.apply_camera(self.camera_stage());
             }
             return;
         };
@@ -969,7 +972,7 @@ impl Tank {
             }
         }
         self.needs_frame |= self.inspect.set_read_only(&self.world, settings.card);
-        self.apply_tour();
+        self.apply_camera(self.camera_stage());
     }
 
     /// The tour's settings, if it is on.
@@ -988,51 +991,93 @@ impl Tank {
         run.director.card()
     }
 
+    /// Lets hosts with free rotation fill the target when its orientation
+    /// differs from the tank's. Tall means higher than wide. The camera
+    /// slowly pans a minimum-cover view along the cropped axis, and the
+    /// tour uses it for its establishing view and fills in every phase.
+    /// The host leaves [`Tank::set_camera`] to the tank during the pan.
+    pub fn set_cover_on_shape_mismatch(&mut self, enabled: bool) {
+        if self.cover_pan_tick.is_some() == enabled {
+            return;
+        }
+        let was_panning = self.cover_pan_active();
+        self.cover_pan_tick = enabled.then_some(0);
+        if was_panning || self.cover_pan_active() {
+            self.apply_camera(self.camera_stage());
+        }
+    }
+
     /// Tells the tank the size in pixels of the target it is shown in, for
-    /// the tour to size its views (see [`Tank::set_tour`]). Call it at
-    /// start-up and on every resize; a draw sets it too. A zero size counts
-    /// as unknown: the tour keeps its last view until a size is known.
+    /// the tour and cover pan to size their views. Call it at start-up and
+    /// on every resize; a draw sets it too. A zero size counts as unknown:
+    /// the tour keeps its last view until a size is known.
     pub fn set_target_size(&mut self, size: (u32, u32)) {
         if self.target_size == size {
             return;
         }
+        let was_animated = self.camera_animates();
         self.target_size = size;
-        if self.tour.is_some() {
-            self.apply_tour();
+        if was_animated || self.camera_animates() {
+            self.apply_camera(self.camera_stage());
             self.needs_frame = true;
         }
     }
 
-    /// Where the tour is shown, once the target's size is known.
-    fn tour_stage(&self) -> Option<Stage> {
+    fn cover_pan_active(&self) -> bool {
+        let (w, h) = self.target_size;
+        self.cover_pan_tick.is_some()
+            && w > 0
+            && h > 0
+            && (h > w) != (self.world.height() > self.world.width())
+    }
+
+    fn camera_animates(&self) -> bool {
+        self.tour.is_some() || self.cover_pan_active()
+    }
+
+    /// Where the camera is shown, once the target's size is known.
+    fn camera_stage(&self) -> Option<Stage> {
         let target = self.target_size;
         (target.0 > 0 && target.1 > 0).then(|| Stage {
             layout: self.layout(target),
             target,
+            cover_pan_tick: self.cover_pan_tick.filter(|_| self.cover_pan_active()),
         })
     }
 
-    /// Moves the tour on by one simulation step. Nothing moves while hidden.
-    fn advance_tour(&mut self) {
-        if self.sway.hidden() {
+    /// Moves the camera on by one simulation step. Nothing moves while hidden.
+    fn advance_camera(&mut self) {
+        if self.sway.hidden() || !self.camera_animates() {
             return;
         }
-        let Some(stage) = self.tour_stage() else {
-            return;
-        };
-        if let Some(run) = self.tour.as_mut() {
-            run.director.advance(TOUR_STEP, &self.world, &stage);
-            self.apply_tour();
+        if self.cover_pan_active()
+            && self
+                .tour
+                .as_ref()
+                .is_none_or(|run| run.director.is_establishing())
+            && let Some(tick) = &mut self.cover_pan_tick
+        {
+            *tick = (*tick + 1) % COVER_PAN_TICKS;
         }
+        let stage = self.camera_stage();
+        if let (Some(run), Some(stage)) = (self.tour.as_mut(), stage.as_ref()) {
+            run.director.advance(TOUR_STEP, &self.world, stage);
+        }
+        self.apply_camera(stage);
     }
 
-    /// Points the camera at the tour's view and pins, turns or removes the
-    /// tour card to match. A view that hasn't moved asks for no frame.
-    fn apply_tour(&mut self) {
-        let Some(stage) = self.tour_stage() else {
+    /// Applies the camera and updates the tour card. A view that hasn't
+    /// moved asks for no frame.
+    fn apply_camera(&mut self, stage: Option<Stage>) {
+        let Some(run) = self.tour.as_ref() else {
+            self.set_camera(
+                stage
+                    .filter(|stage| stage.cover_pan_tick.is_some())
+                    .map(|stage| stage.establishing_view()),
+            );
             return;
         };
-        let Some(run) = self.tour.as_ref() else {
+        let Some(stage) = stage else {
             return;
         };
         let view = run.director.view(&stage);
@@ -1072,12 +1117,10 @@ impl Tank {
         let world_wanted = self.frame_wanted();
         let sway_on = self.sway_active();
         let sway_wanted = sway_on && self.sway.frame_due(now);
-        // Hiding gates sway (via `sway_active`) and a touring tank's frames
-        // (the tour's view is only worth drawing to be seen, and it keeps
-        // the frame waiting for the return); otherwise the host pauses the
-        // tank itself when hidden, and a world change still needs its frame.
-        let hidden_tour = self.tour.is_some() && self.sway.hidden();
-        let wanted = (world_wanted || sway_wanted) && !hidden_tour;
+        // Hiding leaves frames from an animated camera waiting until the
+        // tank is visible. Otherwise the host handles pausing the tank.
+        let hidden_camera = self.sway.hidden() && self.camera_animates();
+        let wanted = (world_wanted || sway_wanted) && !hidden_camera;
         let redraw = wanted && self.pacer.frame_allowed(now);
         if redraw {
             self.pacer.frame_drawn(now);
@@ -1121,7 +1164,7 @@ impl Tank {
             }
         }
         self.refresh_inspect();
-        self.advance_tour();
+        self.advance_camera();
         for r in self.world.dirty_rects() {
             self.dirty.add(r);
         }
@@ -1274,7 +1317,7 @@ impl Tank {
         // Fit the narrow/wide breakpoint before refreshing so a resize never
         // rebuilds the inspect card twice in one frame.
         self.fit_inspect(size);
-        // The tour's views are of this size from here on.
+        // The camera's animated views are of this size from here on.
         self.set_target_size(size);
         // Edits made through `world_mut` while paused may have removed it.
         self.refresh_inspect();
@@ -1322,6 +1365,7 @@ impl Tank {
         }
         self.flow_drawn = self.world.device_rebuilds();
         self.upload_hud(gpu);
+        let cover_pan = self.cover_pan_active();
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };
@@ -1338,6 +1382,7 @@ impl Tank {
             size,
             layout,
             self.camera,
+            cover_pan,
             self.overlay_water_alpha,
             self.world.surface_row(),
             daylight::tint_with_schedule(self.time_of_day, self.daylight_schedule),
@@ -2173,6 +2218,75 @@ mod tests {
             let mut still = settled_planted_tank();
             assert_eq!(count_frames_every(&mut still, Duration::ZERO, 20, 10), 0);
         }
+    }
+
+    #[test]
+    fn the_cover_pan_is_paced_pauses_when_hidden_and_clears_on_a_matching_resize() {
+        let mut tank = settled_planted_tank();
+        let target = (720, 1280);
+        tank.set_cover_on_shape_mismatch(true);
+        assert_eq!(tank.camera(), None, "wait for a size");
+        tank.set_target_size(target);
+        let start = tank.camera().unwrap();
+        let frames = count_frames_every(&mut tank, Duration::ZERO, 10, 10);
+        assert!((180..=201).contains(&frames), "{frames} frames in 10 s");
+        let moved = tank.camera().unwrap();
+        assert!(moved.x < start.x, "{start:?} to {moved:?}");
+        tank.set_hidden(true);
+        let frames = count_frames_every(&mut tank, Duration::from_secs(10), 5, 10);
+        assert_eq!(frames, 0);
+        assert_eq!(tank.camera(), Some(moved));
+        tank.set_hidden(false);
+        assert!(count_frames_every(&mut tank, Duration::from_secs(15), 5, 10) > 50);
+
+        tank.set_tour(Some(TourSettings::default()));
+        assert!(tank.camera().is_some());
+        tank.set_tour(None);
+        assert!(tank.camera().is_some(), "the cover pan remains");
+        tank.set_target_size(TOUR_TARGET);
+        assert_eq!(tank.camera(), None);
+        tank.mark_drawn();
+        assert_eq!(
+            count_frames_every(&mut tank, Duration::from_secs(20), 5, 10),
+            0
+        );
+    }
+
+    #[test]
+    fn enabling_cover_preserves_a_matching_tour_and_the_plain_view() {
+        let settings = TourSettings::default();
+        let mut standard = touring_tank(3, settings);
+        let mut cover = touring_tank(3, settings);
+        cover.set_cover_on_shape_mismatch(true);
+        for _ in 0..300 {
+            assert_eq!(cover.camera(), standard.camera());
+            standard.step();
+            cover.step();
+        }
+        cover.set_tour(None);
+        assert_eq!(cover.camera(), None);
+        assert_eq!(cover.view(TOUR_TARGET), cover.camera_fit(TOUR_TARGET));
+    }
+
+    #[test]
+    fn the_cover_pan_holds_its_place_while_the_tour_follows_a_creature() {
+        let mut tank = touring_tank(
+            1,
+            TourSettings {
+                card: true,
+                ..TourSettings::default()
+            },
+        );
+        tank.set_target_size((720, 1280));
+        tank.set_cover_on_shape_mismatch(true);
+        step_to_a_tour_card(&mut tank, 60);
+        let stage = tank.camera_stage().unwrap();
+        for _ in 0..TICKS_PER_SECOND {
+            tank.step();
+        }
+        assert_eq!(tank.camera_stage(), Some(stage));
+        tank.set_tour(None);
+        assert_eq!(tank.camera(), Some(stage.establishing_view()));
     }
 
     #[test]
