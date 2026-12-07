@@ -548,7 +548,7 @@ impl Host {
                 if let Some(session) = self.settings_for(old.id) {
                     session.touch = ModalTouch::default();
                 }
-                self.close_palette(old.id);
+                self.dismiss_palette(old.id);
             }
             if active.is_none()
                 && let Some(tank) = &mut self.tank
@@ -589,6 +589,8 @@ impl Host {
     ) {
         let id = ticket.owner;
         if self.is_app(id) {
+            // Settings is modal: it replaces an open palette.
+            self.dismiss_palette(id);
             if let Some(host) = previous.filter(|h| h.id == id) {
                 self.cancel_touch(host.size);
             }
@@ -807,6 +809,14 @@ impl Host {
                 tank.set_palette(None);
                 tank.set_card(None);
             }
+        }
+    }
+
+    /// Closes the host's open palette and tells Kotlin, so its menu button returns.
+    fn dismiss_palette(&mut self, id: HostId) {
+        if self.palette_for(id).is_some() {
+            self.close_palette(id);
+            self.palette_event(id, "closed");
         }
     }
 

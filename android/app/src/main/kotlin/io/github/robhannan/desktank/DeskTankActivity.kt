@@ -78,7 +78,8 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
             visibility = if (settings.isOpen || palette.isOpen) View.INVISIBLE else View.VISIBLE
         }
         menuButton = button
-        val buttonSize = icon.width
+        // At least a 48 dp touch target; the art stays centred at its whole-pixel scale.
+        val buttonSize = maxOf(icon.width, dp(48))
         val position = FrameLayout.LayoutParams(buttonSize, buttonSize, Gravity.TOP or Gravity.END)
         val margin = dp(if (television) 32 else 12)
         position.topMargin = margin
