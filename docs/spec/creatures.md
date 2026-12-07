@@ -575,18 +575,32 @@
     territory* below).
 
   Creatures collide with solid cells and with the substrate surface.
-  While swimming they point along their velocity in eighth turns
-  (level, diagonal or vertical), with separate entry and exit thresholds
-  to steady the pose and a low-speed dead zone that holds the last pitch.
+  While swimming they ease towards the angle of their velocity in whole
+  degrees, up to 4° per tick. They hold the pose within a dead band
+  around the heading of this tick and last tick. The band extends 3° beyond
+  the two headings, plus 8° for every degree between them, up to 32° in
+  all, so a heading that swings back and forth over a few ticks leaves
+  the pose alone. Once the pose is outside the band they ease towards the
+  heading itself, and their last step lands on it. If
+  the previous tick was too slow to have a heading, the pose holds for
+  one tick. They keep the last pitch if neither velocity component
+  reaches 12/256 of a cell per tick.
   Bottom dwellers that take short swims pitch during those bouts and
   return to their ground pose when they settle. Pitch rotates the sprite
   about its centre after mirroring and leaves its collision box upright.
-  Mirroring needs the same sideways speed as before, so a fish slowing on
-  arrival keeps its face. Each tick its art is levelled as far as needed
-  for the rotated box to lie in open water (clear of the bed, hardscape,
-  plants in its band and the air). Sleepers ease level an eighth turn a
-  tick where they settle, and on the way if they drift too slowly to pitch.
-  Save format v18 stores this pitch and older saves start level.
+  Mirroring requires sufficient sideways speed. At a pitch of 68° or
+  more in either direction, a fish needs two consecutive ticks of
+  sideways motion in its new direction. It eases all the way to vertical
+  before mirroring, then eases towards its heading. It re-checks the turn
+  each tick and eases back towards its heading if the sideways motion
+  falls below the turning threshold. If there is too little room for that
+  turn, it eases below 68° before
+  mirroring. If the rotated box intersects the bed, hardscape,
+  plants in its band or the air, the fish tries shallower angles in 4°
+  steps and takes the first that fits, down to level. Sleepers ease level
+  by up to 4° per tick where they settle, and on the way if they drift
+  too slowly to pitch. Save format v25 stores pitch in degrees. Versions
+  18–24 convert their eighth turns at 45° each. Earlier saves start level.
 
   The tank is 2.5D (D21): it is eight **depth bands** deep, front glass
   to back. Plant cells have a band (a plant's stem keeps one, its leaves

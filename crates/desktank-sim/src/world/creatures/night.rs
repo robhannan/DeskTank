@@ -266,10 +266,11 @@ impl World {
                     (c.tx, c.ty, c.vx, c.vy) = (c.x, c.y, 0, 0);
                     super::level_off(c);
                 } else {
+                    let prev_velocity = (c.vx, c.vy);
                     steer(k, c, c.tx, c.ty, (k.cruise / 3).max(1), false);
                     if self.try_move(k, c) == Move::Moved {
-                        // A drift to rest mirrors on any sideways motion.
-                        super::update_swim_heading(c, 0);
+                        // A shallow drift to rest mirrors on any sideways motion.
+                        self.update_swim_heading(k, c, prev_velocity, 0);
                         // Too slow to set a pitch, it eases level on the
                         // way rather than keeping its daytime one.
                         if c.vx.abs().max(c.vy.abs()) < super::PITCH_SPEED {

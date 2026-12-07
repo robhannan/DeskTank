@@ -9,7 +9,7 @@ use crate::material::{MaterialId, MaterialTable};
 use crate::plants::PlantSpeciesId;
 use crate::save::{
     SaveError, runs, unrun, v1, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21,
-    v22, v23, v24,
+    v22, v23, v24, v25,
 };
 use crate::species::SpeciesId;
 
@@ -115,13 +115,19 @@ impl World {
     pub(crate) fn to_v18(&self) -> v18::Save {
         v18::Save {
             base: self.to_v17(),
-            pitches: self.save_pitches(),
+            // The current format saves pitch in its own field.
+            pitches: vec![0; self.creatures().len()],
         }
     }
 
-    pub(crate) fn from_v18(s: v18::Save, materials: MaterialTable) -> Result<Self, SaveError> {
+    pub(crate) fn from_v18(mut s: v18::Save, materials: MaterialTable) -> Result<Self, SaveError> {
+        for pitch in &mut s.pitches {
+            *pitch = pitch
+                .checked_mul(45)
+                .ok_or_else(|| SaveError::Invalid("invalid eighth-turn swim pitch".into()))?;
+        }
         let mut world = Self::from_v17(s.base, materials)?;
-        world.load_pitches(&s.pitches)?;
+        world.load_pitch_degrees(&s.pitches)?;
         Ok(world)
     }
 
@@ -308,6 +314,19 @@ impl World {
         world.load_substrate_fronts(s.substrate_fronts)?;
         world.load_covered_substrate(s.covered_substrate)?;
         world.load_needs(&s.needs)?;
+        Ok(world)
+    }
+
+    pub(crate) fn to_v25(&self) -> v25::Save {
+        v25::Save {
+            base: self.to_v24(),
+            pitch_degrees: self.save_pitch_degrees(),
+        }
+    }
+
+    pub(crate) fn from_v25(s: v25::Save, materials: MaterialTable) -> Result<Self, SaveError> {
+        let mut world = Self::from_v24(s.base, materials)?;
+        world.load_pitch_degrees(&s.pitch_degrees)?;
         Ok(world)
     }
 

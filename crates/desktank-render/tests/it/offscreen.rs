@@ -1530,6 +1530,80 @@ fn a_tank_reusing_a_transferred_renderer_matches_a_fresh_tank() {
     }
 }
 
+/// A large swimmer keeps its silhouette and its night halo through a turn.
+#[test]
+fn pitched_blinker_keeps_its_art_and_halo_in_both_directions() {
+    let Some(gpu) = gpu() else { return };
+    let config = WorldConfig {
+        width: 96,
+        height: 56,
+        seed: 7,
+        water_level: 1.0,
+    };
+    let mut world = World::new(config, MaterialTable::builtin().unwrap()).unwrap();
+    let blinker = world.species().id("blinker").unwrap();
+    let id = world.add_creature(blinker, 48, 28).unwrap();
+    let mut tank = Tank::new(world, TankConfig::default());
+    tank.set_overlay_water_alpha(Some(0.0));
+    let measure = |tank: &mut Tank| {
+        let img = render_sized(gpu, tank, wgpu::TextureFormat::Rgba8Unorm, (384, 224));
+        let pixels = img.as_chunks::<4>().0;
+        let opaque = pixels.iter().filter(|p| p[3] == 255).count();
+        let halo = pixels.iter().filter(|p| (1..255).contains(&p[3])).count();
+        (opaque, halo)
+    };
+    let (level_art, _) = measure(&mut tank);
+    assert!(level_art > 4_000);
+    tank.set_time_of_day(0);
+    let (level_night_art, level_halo) = measure(&mut tank);
+    assert_eq!(level_night_art, level_art);
+    assert!(level_halo > 500);
+    tank.set_time_of_day(720);
+
+    // Find shallow, diagonal and steep pitches in both directions as
+    // the fish swims. Include 1° pitches to exercise the level-pose gate.
+    let mut poses = [
+        (28..=32, false),
+        (8..=12, false),
+        (8..=12, true),
+        (28..=32, true),
+        (-1..=-1, true),
+        (-1..=-1, false),
+        (-90..=-85, true),
+        (-75..=-58, false),
+    ]
+    .map(Some);
+    for _ in 0..4_000 {
+        tank.step();
+        let fish = tank.world().creature(id).unwrap();
+        let (pitch, left) = (fish.pitch_degrees(), fish.facing_left());
+        let Some(pose) = poses.iter_mut().find(|pose| {
+            pose.as_ref()
+                .is_some_and(|(degrees, facing)| degrees.contains(&pitch) && *facing == left)
+        }) else {
+            continue;
+        };
+        *pose = None;
+        let (art, _) = measure(&mut tank);
+        assert!(
+            art.abs_diff(level_art) * 100 <= level_art * 4,
+            "{pitch}°, left={left}: {art} opaque pixels vs {level_art} at level"
+        );
+        tank.set_time_of_day(0);
+        let (night_art, halo) = measure(&mut tank);
+        assert_eq!(night_art, art, "{pitch}°, left={left}");
+        assert!(
+            halo.abs_diff(level_halo) * 100 <= level_halo * 10,
+            "{pitch}°, left={left}: {halo} halo pixels vs {level_halo} at level"
+        );
+        if poses.iter().all(Option::is_none) {
+            return;
+        }
+        tank.set_time_of_day(720);
+    }
+    panic!("fish did not reach all required poses: {poses:?}");
+}
+
 #[test]
 fn overlay_aligns_to_the_floor_and_composites_water_and_sprites() {
     let format = wgpu::TextureFormat::Rgba8Unorm;

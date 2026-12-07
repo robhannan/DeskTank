@@ -26,7 +26,7 @@
 //! `save::v17::Save` for 17, `save::v18::Save` for 18,
 //! `save::v19::Save` for 19, `save::v20::Save` for 20, `save::v21::Save`
 //! for 21, `save::v22::Save` for 22, `save::v23::Save` for 23,
-//! `save::v24::Save` for 24).
+//! `save::v24::Save` for 24, `save::v25::Save` for 25).
 //! The grid inside it is stored
 //! as planes: material and state run-length encoded, colour noise as its
 //! difference from the noise a fresh tank has there (mostly zero runs for
@@ -56,7 +56,8 @@
 //! the pane each creature crawls (version 16), and surface and glass algae
 //! film, each byte a variety and a density (version 17). Earlier algae
 //! material cells become water and surfaces start bare. Version 18 adds
-//! each creature's swim pitch. Older saves start with level swim poses.
+//! each creature's swim pitch in eighth turns. Older saves start with level
+//! swim poses.
 //! Version 19 adds the time ratio and its fractional life-tick remainder;
 //! older saves run at ratio 1. Version 20 adds social satisfaction and
 //! action commitment. Older saves start without either. Version 21 adds the
@@ -67,6 +68,8 @@
 //! grains covered by nearer plants. Older saves start with no covered grains.
 //! Version 24 gives each slow creature need its own observation. In saves
 //! from versions 20–23 the shared observation goes to the applicable need.
+//! Version 25 stores swim pitch in whole degrees. Pitch from versions 18–24
+//! converts at 45 degrees per eighth turn.
 //! Random streams are derived from `(seed, tick, stream)` (SPEC
 //! §2.1), so no generator state is stored. Lookups built from the material,
 //! species and reaction tables are rebuilt on load; the tables come from
@@ -133,6 +136,7 @@ pub(crate) mod v21;
 pub(crate) mod v22;
 pub(crate) mod v23;
 pub(crate) mod v24;
+pub(crate) mod v25;
 pub(crate) mod v3;
 pub(crate) mod v4;
 pub(crate) mod v5;
@@ -144,7 +148,7 @@ pub(crate) mod v9;
 /// The first eight bytes of every save.
 pub const MAGIC: [u8; 8] = *b"DeskTank";
 /// The format version [`encode`] writes.
-pub const FORMAT_VERSION: u16 = 24;
+pub const FORMAT_VERSION: u16 = 25;
 /// Envelope header size in bytes.
 pub const HEADER_LEN: usize = 20;
 /// Largest uncompressed payload a save may declare (256 MiB): bounds the
@@ -191,7 +195,7 @@ pub enum SaveError {
 /// Encodes `world` as a save file of the current [`FORMAT_VERSION`].
 #[must_use]
 pub fn encode(world: &World) -> Vec<u8> {
-    let snapshot = world.to_v24();
+    let snapshot = world.to_v25();
     // Serialising plain data to a Vec can't fail.
     let raw = postcard::to_allocvec(&snapshot).unwrap_or_default();
     wrap(FORMAT_VERSION, &raw)
@@ -222,6 +226,7 @@ fn wrap(version: u16, raw: &[u8]) -> Vec<u8> {
 pub fn decode(bytes: &[u8], materials: MaterialTable) -> Result<World, SaveError> {
     let (version, payload) = open(bytes)?;
     let mut world = match version {
+        25 => World::from_v25(decode_snapshot(payload)?, materials)?,
         24 => World::from_v24(decode_snapshot(payload)?, materials)?,
         23 => World::from_v23(decode_snapshot(payload)?, materials)?,
         22 => World::from_v22(decode_snapshot(payload)?, materials)?,
@@ -444,13 +449,16 @@ mod tests {
         }
         // Saves before v24 held no roaming extents: they start anew.
         world.forget_roaming();
-        let before = world.to_v24().needs;
-        assert!(before[0].observations[0] > 0);
-        assert!(before[2].observations[1] > 0);
+        let mut before = world.to_v25();
+        assert!(before.base.needs[0].observations[0] > 0);
+        assert!(before.base.needs[2].observations[1] > 0);
         let old = wrap(23, &postcard::to_allocvec(&world.to_v23()).unwrap());
+        // The v23 fixture has level poses, so compare both worlds at level.
+        before.pitch_degrees.fill(0);
+        let level = World::from_v25(before.clone(), materials.clone()).unwrap();
         let migrated = decode(&old, materials).unwrap();
-        assert_eq!(migrated.to_v24().needs, before);
-        assert_eq!(migrated.state_hash(), world.state_hash());
+        assert_eq!(migrated.to_v24().needs, before.base.needs);
+        assert_eq!(migrated.state_hash(), level.state_hash());
     }
 
     #[test]
@@ -642,7 +650,7 @@ mod tests {
     }
 
     #[test]
-    fn v18_saves_and_hashes_swim_pitch_and_v17_starts_level() {
+    fn v18_swim_pitch_migrates_to_degrees_and_v17_starts_level() {
         let materials = MaterialTable::builtin().unwrap();
         let mut world = World::new(crate::WorldConfig::default(), materials.clone()).unwrap();
         let tetra = world.species().id("neon_tetra").unwrap();
@@ -652,7 +660,7 @@ mod tests {
 
         let old = wrap(17, &postcard::to_allocvec(&world.to_v17()).unwrap());
         let level = decode(&old, materials.clone()).unwrap();
-        assert!(level.creatures().iter().all(|c| c.pitch() == 0));
+        assert!(level.creatures().iter().all(|c| c.pitch_degrees() == 0));
         // v17 has no social observation. Compare the pitch hash against
         // the v18 migration of the same creatures, with the same needs.
         let unpitched = World::from_v18(world.to_v18(), materials.clone()).unwrap();
@@ -660,17 +668,64 @@ mod tests {
 
         let mut saved = world.to_v18();
         saved.pitches[0] = -1;
-        let posed = World::from_v18(saved.clone(), materials.clone()).unwrap();
+        let bytes = wrap(18, &postcard::to_allocvec(&saved).unwrap());
+        let posed = decode(&bytes, materials.clone()).unwrap();
         assert_ne!(posed.state_hash(), level.state_hash());
+        assert_eq!(posed.creatures()[0].pitch_degrees(), -45);
         let bytes = encode(&posed);
         assert_eq!(check(&bytes), Ok(FORMAT_VERSION));
         let loaded = decode(&bytes, materials.clone()).unwrap();
-        assert_eq!(loaded.creatures()[0].pitch(), -1);
+        assert_eq!(loaded.creatures()[0].pitch_degrees(), -45);
         assert_eq!(loaded.state_hash(), posed.state_hash());
 
         for invalid in [vec![-1], vec![3, 0], vec![0, -1]] {
             saved.pitches = invalid;
             let bytes = wrap(18, &postcard::to_allocvec(&saved).unwrap());
+            assert!(matches!(
+                decode(&bytes, materials.clone()),
+                Err(SaveError::Invalid(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn v24_pitch_upgrades_and_v25_round_trips_whole_degrees() {
+        let materials = MaterialTable::builtin().unwrap();
+        let mut world = World::new(crate::WorldConfig::default(), materials.clone()).unwrap();
+        for (name, x) in [("neon_tetra", 32), ("betta", 48), ("nerite", 64)] {
+            world
+                .add_creature(world.species().id(name).unwrap(), x, 30)
+                .unwrap();
+        }
+
+        let mut old = world.to_v24();
+        old.base.base.pitches = vec![-2, 1, 0];
+        let bytes = wrap(24, &postcard::to_allocvec(&old).unwrap());
+        let migrated = decode(&bytes, materials.clone()).unwrap();
+        assert_eq!(migrated.creatures()[0].pitch_degrees(), -90);
+        assert_eq!(migrated.creatures()[1].pitch_degrees(), 45);
+        assert_eq!(migrated.creatures()[2].pitch_degrees(), 0);
+
+        let mut saved = migrated.to_v25();
+        saved.pitch_degrees[1] = 20;
+        let mut posed = World::from_v25(saved.clone(), materials.clone()).unwrap();
+        assert_ne!(posed.state_hash(), migrated.state_hash());
+        let bytes = encode(&posed);
+        assert_eq!(check(&bytes), Ok(25));
+        let mut loaded = decode(&bytes, materials.clone()).unwrap();
+        assert_eq!(loaded.creatures()[0].pitch_degrees(), -90);
+        assert_eq!(loaded.creatures()[1].pitch_degrees(), 20);
+        assert_eq!(loaded.state_hash(), posed.state_hash());
+        assert_eq!(encode(&loaded), bytes);
+        for _ in 0..20 {
+            posed.tick();
+            loaded.tick();
+        }
+        assert_eq!(loaded.state_hash(), posed.state_hash());
+
+        for invalid in [vec![20, 0], vec![91, 0, 0], vec![-91, 0, 0], vec![0, 0, 20]] {
+            saved.pitch_degrees = invalid;
+            let bytes = wrap(25, &postcard::to_allocvec(&saved).unwrap());
             assert!(matches!(
                 decode(&bytes, materials.clone()),
                 Err(SaveError::Invalid(_))

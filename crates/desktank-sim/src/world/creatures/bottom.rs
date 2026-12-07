@@ -166,6 +166,7 @@ impl World {
             && top - ONE >= i32::try_from(self.surface_row + 2).unwrap_or(i32::MAX) * ONE
             && super::body(k, c.turn, ahead, c.y, self.width, self.height).is_some()
             && !self.fits(k, c.turn, ahead, c.y, c.band());
+        let prev_velocity = (c.vx, c.vy);
         if climb {
             super::steer(k, c, c.x, c.y - 4 * ONE, k.top, true);
         } else {
@@ -178,7 +179,7 @@ impl World {
         if k.live {
             c.face_along(c.vx, c.vy);
         } else {
-            super::update_swim_heading(c, super::TURN_SPEED);
+            self.update_swim_heading(k, c, prev_velocity, super::TURN_SPEED);
         }
         true
     }

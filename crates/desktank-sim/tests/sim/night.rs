@@ -193,23 +193,23 @@ fn a_swimmer_that_rises_or_sinks_to_rest_sleeps_level() {
     for _ in 0..90 * TICKS_PER_SECOND {
         w.tick();
         for id in [betta, goldfish, tetra] {
-            steepest = steepest.max(w.creature(id).unwrap().pitch().abs());
+            steepest = steepest.max(w.creature(id).unwrap().pitch_degrees().abs());
         }
     }
     for (id, from) in [betta, goldfish].into_iter().zip(start) {
         let fish = w.creature(id).unwrap();
         assert!(fish.asleep());
         assert!((fish.centre().1 - from).abs() > 10.0, "it swam to its spot");
-        assert_eq!(fish.pitch(), 0, "it sleeps level");
+        assert_eq!(fish.pitch_degrees(), 0, "it sleeps level");
     }
-    assert_eq!(w.creature(tetra).unwrap().pitch(), 0);
+    assert_eq!(w.creature(tetra).unwrap().pitch_degrees(), 0);
     assert!(steepest > 0, "it did pitch on the way");
     // And it stays level through the night.
     run(&mut w, 60);
     assert!(
         [betta, goldfish, tetra]
             .iter()
-            .all(|&id| w.creature(id).unwrap().pitch() == 0)
+            .all(|&id| w.creature(id).unwrap().pitch_degrees() == 0)
     );
 }
 

@@ -353,7 +353,7 @@ impl Atlas {
                 frame: e.size,
                 flip: c.facing_left(),
                 turn: c.turn() % 4,
-                pitch: c.pitch(),
+                pitch: c.pitch_degrees(),
                 look: [look, 0.0],
                 depth: c.depth(),
                 band: f32::from(c.band()),
@@ -664,6 +664,7 @@ pub struct Sprite {
     frame: (usize, usize),
     flip: bool,
     turn: u8,
+    /// Swim pitch in whole degrees, negative nose-up.
     pitch: i8,
     look: [f32; 2],
     /// Depth in bands from the front glass (D21).
@@ -684,17 +685,20 @@ impl Sprite {
         #[allow(clippy::cast_precision_loss)]
         let f = |v: usize| v as f32;
         let (body_w, body_h) = (f(self.size.0), f(self.size.1));
-        let diagonal = std::f32::consts::FRAC_1_SQRT_2;
-        let (cos, sin) = match self.pitch.abs() {
-            1 => (diagonal, diagonal * f32::from(self.pitch.signum())),
-            2 => (0.0, f32::from(self.pitch.signum())),
-            _ => (1.0, 0.0),
+        let (sin, cos) = match self.pitch.abs() {
+            0 => (0.0, 1.0),
+            90 => (f32::from(self.pitch.signum()), 0.0),
+            _ => f32::from(self.pitch).to_radians().sin_cos(),
         };
         // The rotation follows the mirror, so its direction reverses on
         // a left-facing sprite. The bounding box is the same either way.
         // (Not a negative zero when level: some GPUs' compares tell it apart.)
-        let sin = if self.flip && sin != 0.0 { -sin } else { sin };
-        let (w, h) = if sin != 0.0 {
+        let sin = if self.flip && self.pitch != 0 {
+            -sin
+        } else {
+            sin
+        };
+        let (w, h) = if self.pitch != 0 {
             (
                 cos * body_w + sin.abs() * body_h,
                 sin.abs() * body_w + cos * body_h,
@@ -862,23 +866,23 @@ mod tests {
         atlas.instances(&w, &mut sprites, &mut out);
         let mut sprite = sprites[0];
         let (width, height) = (out[2], out[3]);
-        let diagonal = std::f32::consts::FRAC_1_SQRT_2;
-
         for flip in [false, true] {
             sprite.flip = flip;
-            for pitch in [-1, 2] {
+            for (pitch, cos, sin) in [
+                (1, 0.999_847_7, 0.017_452_406_f32),
+                (7, 0.992_546_14, 0.121_869_34),
+                (30, 0.866_025_4, 0.5),
+                (-60, 0.5, -0.866_025_4),
+                (90, 0.0, 1.0),
+            ] {
                 sprite.pitch = pitch;
                 out.clear();
                 sprite.push(&mut out);
                 assert_eq!(out.len(), 24);
                 assert_eq!(out.len(), INSTANCE_FLOATS);
                 let instance = instance_at(&out, sprite.centre);
-                let side = (width + height) * diagonal;
-                let (box_w, box_h, cos, sin) = if pitch == -1 {
-                    (side, side, diagonal, -diagonal)
-                } else {
-                    (height, width, 0.0, 1.0)
-                };
+                let box_w = width * cos + height * sin.abs();
+                let box_h = width * sin.abs() + height * cos;
                 let sin = if flip { -sin } else { sin };
                 for (actual, expected) in instance[2..4]
                     .iter()
@@ -908,6 +912,7 @@ mod tests {
             // Chromium 68's SwiftShader reads -0.0 as non-zero, which sent
             // mirrored level fish down the pitched path in the shader.
             assert_eq!(out[20].to_bits(), 0.0f32.to_bits(), "flip {flip}");
+            assert_eq!(&out[2..4], &out[21..23], "flip {flip}");
         }
     }
 
@@ -1290,21 +1295,21 @@ mod tests {
             instance_at(&out, w.creature(old).unwrap().centre()),
             instance_at(&out, w.corpses()[0].centre()),
         );
-        // The fry: its smaller body on screen, the whole frame sampled.
+        // The fry: a smaller upright body size, the whole frame sampled.
         let fry = w.creature(fry).unwrap();
         let species = w.species().get(tetra).unwrap();
         let (full_w, full_h) = species.size_of(fry.female());
         let frame = [(full_w * 2) as f32, (full_h * 2) as f32];
         let (bw, bh) = w.creature_size(fry);
         assert!(bw < full_w && bh <= full_h);
-        assert_eq!(fry_i[2..4], [bw as f32, bh as f32]);
+        assert_eq!(fry_i[21..23], [bw as f32, bh as f32]);
         assert_eq!(fry_i[8..10], frame);
         assert_eq!(fry_i[12..14], [-1.0; 2], "a fry samples the coarse frame");
         assert!(old_i[12] >= 0.0);
         assert_eq!(fry_i[10], LOOK_ALIVE);
         assert_eq!(old_i[10], LOOK_ELDER);
         let (old_w, old_h) = species.size_of(w.creature(old).unwrap().female());
-        assert_eq!(old_i[2..4], [old_w as f32, old_h as f32]);
+        assert_eq!(old_i[21..23], [old_w as f32, old_h as f32]);
         // The corpse: full size, upside down on frame 0, not yet rotting.
         assert_eq!(dead_i[7], 2.0);
         assert_eq!(dead_i[10], LOOK_DEAD);
