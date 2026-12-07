@@ -2088,6 +2088,7 @@ fn settings_draw_over_the_tank_and_restore_the_species_card() {
 /// `PALETTE_SHOTS` to write `target/shots/palette-phone.png`.
 #[test]
 fn a_focused_palette_with_a_settings_slot_draws_at_the_preferred_scale() {
+    #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // pixel positions
     use desktank_render::{Card, Palette, PaletteHit, PaletteLayout};
     use desktank_sim::tools::Tools;
 

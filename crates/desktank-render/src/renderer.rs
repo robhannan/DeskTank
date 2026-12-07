@@ -13,7 +13,7 @@ use crate::algae;
 use crate::camera::ViewRect;
 use crate::card::{self, CardLayout};
 use crate::grid::{self, DirtyRects};
-use crate::hud::{self, BrushPreview, Magnifier, MagnifierLayout, PaletteLayout};
+use crate::hud::{BrushPreview, Magnifier, MagnifierLayout, PaletteLayout};
 use crate::layout::{Layout, even_scale};
 use crate::plants::{self, PlantTints};
 use crate::post::{Offscreen, Post};

@@ -1431,7 +1431,11 @@ mod tests {
         let changed = (0..w * h)
             .filter(|&i| img[(i * 4) as usize..][..4] != unfocused[(i * 4) as usize..][..4])
             .count();
-        assert_eq!(changed as u32, 4 * (SLOT + 1), "only the ring changed");
+        assert_eq!(
+            u32::try_from(changed).unwrap(),
+            4 * (SLOT + 1),
+            "only the ring changed"
+        );
 
         // A ring on the last row's slot and on the gear stays in the image.
         for hit in [
