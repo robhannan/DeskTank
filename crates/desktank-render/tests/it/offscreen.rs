@@ -2083,6 +2083,92 @@ fn settings_draw_over_the_tank_and_restore_the_species_card() {
     }
 }
 
+/// A palette at the preferred scale with a focus ring and the Settings slot
+/// draws over the tank, and nothing changes when it goes. Set
+/// `PALETTE_SHOTS` to write `target/shots/palette-phone.png`.
+#[test]
+fn a_focused_palette_with_a_settings_slot_draws_at_the_preferred_scale() {
+    use desktank_render::{Card, Palette, PaletteHit, PaletteLayout};
+    use desktank_sim::tools::Tools;
+
+    let Some(gpu) = gpu() else { return };
+    let mut world = World::new(
+        WorldConfig {
+            width: 180,
+            height: 400,
+            seed: 7,
+            water_level: 0.9,
+        },
+        MaterialTable::builtin().unwrap(),
+    )
+    .unwrap();
+    desktank_sim::scene::starter(&mut world, 7).unwrap();
+    desktank_sim::scene::stock(&mut world, 30, 7).unwrap();
+    let tree = Tools::palette_tree(&world);
+    let fish = tree.iter().position(|t| t.name == "fish").unwrap();
+    let items = tree[fish].subs[0].items.clone();
+    let first = |t: &desktank_sim::tools::PaletteTab| t.subs[0].items[0];
+    let palette = Palette {
+        tabs: tree.iter().map(first).collect(),
+        open: fish,
+        subs: tree[fish].subs.iter().map(|s| s.items[0]).collect(),
+        open_sub: 0,
+        items: items.clone(),
+        selected: Some((fish, 0, 1)),
+        morphs: None,
+        settings: true,
+        focus: Some(PaletteHit::Item(2)),
+    };
+    let species = Card::of(items[1]).unwrap();
+    let mut tank = Tank::new(world, TankConfig::default());
+    tank.set_saver_mode(true);
+    let target = (1080, 2400);
+    let before = tank.capture(gpu, target).unwrap();
+
+    tank.set_palette_scale(12);
+    tank.set_palette(Some(palette));
+    tank.set_card(Some(species));
+    let layout = tank.palette_layout(target).unwrap();
+    assert_eq!(layout.scale, 9, "ten tab slots fit 1080 px at 9×");
+    assert_eq!(layout.origin, (18, 18));
+    let image = tank.capture(gpu, target).unwrap();
+    if std::env::var_os("PALETTE_SHOTS").is_some() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("palette-phone.png"), testing::png(&image, target)).unwrap();
+    }
+    // The ring around the focused item, in the gap, at the palette's scale.
+    let (cx, cy) = layout.centre_of(PaletteHit::Item(2)).unwrap();
+    let ring = |dx: f64| {
+        let x = (cx + dx) as u32;
+        let y = cy as u32;
+        px_at(&image, target.0, x, y)
+    };
+    let half = 5.0 * f64::from(layout.scale) + f64::from(layout.scale) / 2.0;
+    assert_eq!(ring(-half - 1.0), [0xf2, 0xa8, 0x3c], "the ring, left");
+    assert_eq!(ring(half + 1.0), [0xf2, 0xa8, 0x3c], "the ring, right");
+    let (gx, gy) = layout.centre_of(PaletteHit::Settings).unwrap();
+    let gear = (0..9)
+        .flat_map(|d| (0..9).map(move |e| (d, e)))
+        .filter(|&(d, e)| {
+            px_at(
+                &image,
+                target.0,
+                gx as u32 + d * layout.scale - 4 * layout.scale,
+                gy as u32 + e * layout.scale - 4 * layout.scale,
+            ) == [0xd8, 0xe4, 0xf0]
+        })
+        .count();
+    assert!(gear >= 20, "the cog's ink is drawn: {gear}");
+    let card = tank.card_layout(target).unwrap();
+    assert!(card.origin.1 >= layout.origin.1 + layout.size().1);
+    let _: PaletteLayout = layout;
+
+    tank.set_palette(None);
+    tank.set_card(None);
+    assert_eq!(tank.capture(gpu, target).unwrap(), before);
+}
+
 // The camera (D29): the tank drawn offscreen at its integer layout, then a
 // view of it resampled over the target.
 

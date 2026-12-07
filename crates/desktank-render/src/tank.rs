@@ -166,6 +166,8 @@ pub struct Tank {
     palette: Option<Palette>,
     /// The palette image needs uploading.
     palette_dirty: bool,
+    /// The scale the palette is drawn at, where it fits (0: the grid's).
+    palette_scale: u32,
     /// The species card, if shown.
     card: Option<Card>,
     /// The card's image, built when it was set (`None` while no card is
@@ -246,6 +248,7 @@ impl Tank {
             gpu_time: None,
             palette: None,
             palette_dirty: false,
+            palette_scale: 0,
             card: None,
             card_image: None,
             card_dirty: false,
@@ -514,6 +517,18 @@ impl Tank {
         }
     }
 
+    /// Sets the scale (target pixels per palette pixel) the palette is drawn
+    /// at, or the largest below it at which it fits the canvas: for a host
+    /// whose slots must be big enough to touch or read from a sofa. 0 (the
+    /// default) draws it at the grid's cell scale. A change asks for a
+    /// frame; setting the same scale again costs nothing.
+    pub fn set_palette_scale(&mut self, scale: u32) {
+        if self.palette_scale != scale {
+            self.palette_scale = scale;
+            self.needs_frame = true;
+        }
+    }
+
     /// Shows (or with `None`, hides) the species card: a creature's or a
     /// plant's data, drawn below the palette (or top-left without one) on
     /// top of the tank. A change builds the card image once and asks for a
@@ -776,13 +791,11 @@ impl Tank {
     #[must_use]
     pub fn palette_layout(&self, target: (u32, u32)) -> Option<PaletteLayout> {
         let p = self.palette.as_ref()?;
-        Some(PaletteLayout::fit(
+        Some(PaletteLayout::fit_with(
             target,
             &self.layout(target),
-            p.tabs.len(),
-            p.subs.len(),
-            p.items.len(),
-            p.morphs.map_or(0, |m| m.count + usize::from(m.cycle)),
+            p.shape(),
+            self.palette_scale,
         ))
     }
 
@@ -2061,6 +2074,8 @@ mod tests {
             items: Vec::new(),
             selected: None,
             morphs: None,
+            settings: false,
+            focus: None,
         }));
         let target = (1280, 720);
         let palette = tank.palette_layout(target).unwrap();
@@ -2618,6 +2633,8 @@ mod tests {
             items: Vec::new(),
             selected: None,
             morphs: None,
+            settings: false,
+            focus: None,
         }));
         let palette = tank.palette_layout(target).unwrap();
         let below = tank.card_layout(target).unwrap();
@@ -2638,6 +2655,8 @@ mod tests {
             items: Vec::new(),
             selected: None,
             morphs: None,
+            settings: false,
+            focus: None,
         }));
         let below = tank.card_layout((1280, 720)).unwrap();
         let palette = tank.palette_layout((1280, 720)).unwrap();
