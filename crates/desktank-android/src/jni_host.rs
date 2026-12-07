@@ -14,10 +14,13 @@ use std::ffi::CString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
-use std::sync::{Mutex, Once, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use desktank_render::{Gpu, GpuOptions, Tank, TankConfig, TankSurface, TourSettings, wgpu};
+use desktank_render::{
+    Gpu, GpuOptions, SettingsContent, SettingsEvent, SettingsKey, SettingsWindow, Tank, TankConfig,
+    TankSurface, TourSettings, wgpu,
+};
 use desktank_sim::{World, scene};
 use jni::errors::ThrowRuntimeExAndDefault;
 use jni::objects::{Global, JClass, JObject, JObjectArray, JString, Reference as _};
@@ -29,6 +32,7 @@ use ndk::native_window::NativeWindow;
 use crate::brush::Brush;
 use crate::palette::Palette;
 use crate::persist::{BEFORE_SCALE_CHANGE, BEFORE_SHAPE_CHANGE, Persistence, start_world};
+use crate::settings::{self, ModalTouch};
 use crate::touch::{Touch, TouchEvent};
 use crate::{
     CellScale, Drawable, Event, Grid, HostId, HostKind, Hosts, NewWorldError, ROTATION_GRACE, SEED,
@@ -58,6 +62,10 @@ static TANK_IS_TALL: AtomicBool = AtomicBool::new(false);
 static PALETTE: OnceLock<Result<Palette, NewWorldError>> = OnceLock::new();
 /// A negative value means the brush still uses its default material, sand.
 static SELECTED: AtomicI32 = AtomicI32::new(-1);
+/// Lets the UI thread decide whether to consume a key without waiting for
+/// an in-flight draw. Each open has its own flag so a late close cannot
+/// clear a newer window, even for the same Activity.
+static OPEN_SETTINGS: Mutex<Option<(HostId, Arc<AtomicBool>)>> = Mutex::new(None);
 
 fn palette() -> Option<&'static Palette> {
     PALETTE
@@ -109,6 +117,11 @@ enum Callback {
     TankShape(Option<String>, IntReply),
     /// The Dream's tour preferences, sent just before it starts.
     Tour(TourPrefs),
+    SettingsListener(Option<SettingsListener>),
+    OpenSettings(SettingsContent, SettingsTicket),
+    UpdateSettings(SettingsContent),
+    CloseSettings,
+    SettingsKey(SettingsKey),
 }
 
 /// A Java `IntConsumer` retained until the render thread resolves the request.
@@ -139,6 +152,47 @@ impl IntReply {
             log::warn!("could not report the tank change: {e}");
         }
     }
+}
+
+/// A Java Consumer<String>; its local event string is scoped to the callback.
+struct SettingsListener {
+    vm: JavaVM,
+    target: Global<JObject<'static>>,
+}
+
+impl SettingsListener {
+    fn send(&self, event: &str) {
+        let result = self.vm.attach_current_thread(|env| {
+            let value = env.new_string(event)?;
+            env.call_method(
+                &self.target,
+                jni_str!("accept"),
+                jni_sig!((java.lang.Object) -> void),
+                &[JValue::Object(value.as_ref())],
+            )?;
+            Ok::<_, jni::errors::Error>(())
+        });
+        if let Err(e) = result {
+            log::warn!("could not report a settings event: {e}");
+        }
+    }
+}
+
+struct SettingsTicket {
+    owner: HostId,
+    open: Arc<AtomicBool>,
+}
+
+impl Drop for SettingsTicket {
+    fn drop(&mut self) {
+        self.open.store(false, Ordering::Relaxed);
+    }
+}
+
+struct SettingsSession {
+    ticket: SettingsTicket,
+    window: SettingsWindow,
+    touch: ModalTouch,
 }
 
 fn millis(time: jlong) -> Duration {
@@ -254,6 +308,8 @@ struct Host {
     /// The tour the Dream runs (D29): from the preferences it last started
     /// with, seeded once per start so a resize doesn't restart the tour.
     dream_tour: Option<TourSettings>,
+    settings_window: Option<SettingsSession>,
+    settings_listeners: HashMap<HostId, SettingsListener>,
 }
 
 /// The render thread: applies commands and draws until every sender is
@@ -318,6 +374,8 @@ impl Host {
             scale: settings.scale,
             pending_tank: None,
             dream_tour: None,
+            settings_window: None,
+            settings_listeners: HashMap::new(),
         }
     }
 
@@ -343,8 +401,7 @@ impl Host {
         let event = match callback {
             Callback::Touch(event, at) => {
                 if let Some(host) = previous.filter(|h| h.id == id && h.kind == HostKind::App) {
-                    self.prepare_active(host);
-                    self.touch_actions(host.size, |touch, emit| touch.handle(event, at, emit));
+                    self.touch_input(host, event, at);
                 }
                 return;
             }
@@ -382,6 +439,40 @@ impl Host {
                 self.drawn = None;
                 return;
             }
+            Callback::SettingsListener(listener) => {
+                if self.is_app(id)
+                    && let Some(listener) = listener
+                {
+                    self.settings_listeners.insert(id, listener);
+                } else {
+                    self.settings_listeners.remove(&id);
+                }
+                return;
+            }
+            Callback::OpenSettings(content, ticket) => {
+                self.open_settings(ticket, content, previous);
+                return;
+            }
+            Callback::UpdateSettings(content) => {
+                if let Some(session) = self.settings_for(id) {
+                    session.window.update(content);
+                }
+                return;
+            }
+            Callback::CloseSettings => {
+                self.close_settings(id);
+                return;
+            }
+            Callback::SettingsKey(key) => {
+                if let Some(session) = self.settings_for(id) {
+                    if let Some(active) = previous.filter(|h| h.id == id) {
+                        session.window.fit(active.size);
+                    }
+                    let event = session.window.key(key);
+                    self.settings_event(id, event);
+                }
+                return;
+            }
             Callback::Created(window) => {
                 if let Some(window) = window {
                     self.surface_created(id, window);
@@ -389,6 +480,9 @@ impl Host {
                 Event::SurfaceCreated
             }
             Callback::Destroyed(done) => {
+                if let Some(session) = self.settings_for(id) {
+                    session.touch = ModalTouch::default();
+                }
                 // Release the native window before acknowledging the callback
                 // or starting disk I/O.
                 self.surfaces.remove(&id);
@@ -397,12 +491,33 @@ impl Host {
             }
             Callback::Lifecycle(event) => event,
         };
+        self.apply_lifecycle(id, event, previous);
+    }
+
+    fn touch_input(&mut self, host: Drawable, event: TouchEvent, at: Duration) {
+        self.prepare_active(host);
+        if let Some(session) = self.settings_for(host.id) {
+            if let Some((x, y)) = session.touch.handle(event) {
+                session.window.fit(host.size);
+                let result = session.window.tap(x, y);
+                self.settings_event(host.id, result);
+            }
+        } else {
+            self.touch_actions(host.size, |touch, emit| touch.handle(event, at, emit));
+        }
+    }
+
+    fn apply_lifecycle(&mut self, id: HostId, event: Event, previous: Option<Drawable>) {
         if let Event::SurfaceChanged { width, height } = event
             && let (Some(s), Some((_, gpu))) = (self.surfaces.get_mut(&id), &self.gpu)
         {
             s.surface.resize(gpu, width, height);
         }
         self.hosts.handle(id, event);
+        if event == Event::Stopped {
+            self.close_settings(id);
+            self.settings_listeners.remove(&id);
+        }
         let now = self.settings.now();
         if let Some(surface) = self.surfaces.get_mut(&id) {
             surface.update_rotation_wait(
@@ -417,6 +532,9 @@ impl Host {
             self.drawn = None;
             if let Some(old) = previous.filter(|h| h.kind == HostKind::App) {
                 self.cancel_touch(old.size);
+                if let Some(session) = self.settings_for(old.id) {
+                    session.touch = ModalTouch::default();
+                }
             }
             if active.is_none()
                 && let Some(tank) = &mut self.tank
@@ -436,6 +554,55 @@ impl Host {
             (save_reason, &self.tank, &mut self.persistence)
         {
             persist.save(tank.world(), why, self.settings.now());
+        }
+    }
+
+    fn is_app(&self, id: HostId) -> bool {
+        self.hosts.get(id).and_then(crate::Lifecycle::kind) == Some(HostKind::App)
+    }
+
+    fn settings_for(&mut self, id: HostId) -> Option<&mut SettingsSession> {
+        self.settings_window
+            .as_mut()
+            .filter(|s| s.ticket.owner == id)
+    }
+
+    fn open_settings(
+        &mut self,
+        ticket: SettingsTicket,
+        content: SettingsContent,
+        previous: Option<Drawable>,
+    ) {
+        let id = ticket.owner;
+        if self.is_app(id) {
+            if let Some(host) = previous.filter(|h| h.id == id) {
+                self.cancel_touch(host.size);
+            }
+            self.settings_window = Some(SettingsSession {
+                ticket,
+                window: SettingsWindow::new(content),
+                touch: ModalTouch::default(),
+            });
+        }
+    }
+
+    fn close_settings(&mut self, id: HostId) {
+        if self.settings_for(id).is_some() {
+            self.settings_window = None;
+            if let Some(tank) = &mut self.tank {
+                tank.set_settings_frame(None);
+            }
+        }
+    }
+
+    fn settings_event(&mut self, id: HostId, event: SettingsEvent) {
+        if event == SettingsEvent::Closed {
+            self.close_settings(id);
+        }
+        if let Some(listener) = self.settings_listeners.get(&id)
+            && let Some(message) = settings::encode(event)
+        {
+            listener.send(&message);
         }
     }
 
@@ -742,8 +909,18 @@ impl Host {
         };
         self.prepare_active(active);
         let now = self.settings.now();
-        if active.kind == HostKind::App {
-            self.touch_actions(active.size, |touch, emit| touch.advance(now, emit));
+        let settings = if active.kind == HostKind::App {
+            if let Some(session) = self.settings_for(active.id) {
+                session.window.frame(active.size)
+            } else {
+                self.touch_actions(active.size, |touch, emit| touch.advance(now, emit));
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(tank) = &mut self.tank {
+            tank.set_settings_frame(settings);
         }
         let wake_at = self.draw_active(active, now);
         if wake_at.is_none() {
@@ -1121,6 +1298,131 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_setEasyMode<'loc
     forward(&mut env, id, Callback::EasyMode(enabled));
 }
 
+/// `Native.setSettingsListener(id, listener)`; null clears the listener.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_setSettingsListener<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    listener: JObject<'local>,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        let listener = if listener.is_null() {
+            None
+        } else {
+            Some(SettingsListener {
+                vm: env.get_java_vm()?,
+                target: env.new_global_ref(listener)?,
+            })
+        };
+        post(Command {
+            id,
+            callback: Callback::SettingsListener(listener),
+        });
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>();
+}
+
+fn settings_content(
+    env: &mut Env<'_>,
+    spec: &JString<'_>,
+) -> jni::errors::Result<Option<SettingsContent>> {
+    match settings::parse(&spec.try_to_string(env)?) {
+        Ok(content) => Ok(Some(content)),
+        Err(line) => {
+            init_logging();
+            log::warn!("ignoring invalid settings spec at line {line}");
+            Ok(None)
+        }
+    }
+}
+
+/// `Native.openSettings(id, rowsSpec)`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_openSettings<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    spec: JString<'local>,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        if let Some(content) = settings_content(env, &spec)? {
+            let mut active = OPEN_SETTINGS.lock().unwrap_or_else(PoisonError::into_inner);
+            let open = Arc::new(AtomicBool::new(true));
+            *active = Some((id, Arc::clone(&open)));
+            let ticket = SettingsTicket { owner: id, open };
+            post(Command {
+                id,
+                callback: Callback::OpenSettings(content, ticket),
+            });
+        }
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// `Native.updateSettings(id, rowsSpec)`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_updateSettings<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    spec: JString<'local>,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        if let Some(content) = settings_content(env, &spec)? {
+            post(Command {
+                id,
+                callback: Callback::UpdateSettings(content),
+            });
+        }
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// `Native.closeSettings(id)`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_closeSettings<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+) {
+    let mut active = OPEN_SETTINGS.lock().unwrap_or_else(PoisonError::into_inner);
+    if active.as_ref().is_some_and(|(owner, _)| *owner == id) {
+        active.take();
+    }
+    forward(&mut env, id, Callback::CloseSettings);
+}
+
+/// `Native.settingsKey(id, keyCode)`; enqueue recognized keys for an open modal.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_settingsKey<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    key_code: jint,
+) -> jboolean {
+    env.with_env(|_| -> jni::errors::Result<jboolean> {
+        let Some(key) = settings::key(key_code) else {
+            return Ok(false);
+        };
+        let active = OPEN_SETTINGS.lock().unwrap_or_else(PoisonError::into_inner);
+        let consumed = active
+            .as_ref()
+            .is_some_and(|(owner, open)| *owner == id && open.load(Ordering::Relaxed));
+        if consumed {
+            post(Command {
+                id,
+                callback: Callback::SettingsKey(key),
+            });
+        }
+        Ok(consumed)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 /// `Native.touch(id, action, pointerId, x, y, eventTimeMs, density)`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_robhannan_desktank_Native_touch<'local>(
@@ -1143,7 +1445,10 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_touch<'local>(
             point,
             density: f64::from(density),
         },
-        1 => TouchEvent::Up(pointer_id),
+        1 => TouchEvent::Up {
+            id: pointer_id,
+            point,
+        },
         2 => TouchEvent::Move {
             id: pointer_id,
             point,

@@ -10,6 +10,7 @@ import android.os.SystemClock
 import android.view.Surface
 import android.widget.Toast
 import java.util.concurrent.atomic.AtomicLong
+import java.util.function.Consumer
 import java.util.function.IntConsumer
 
 /**
@@ -151,6 +152,30 @@ internal object Native {
     @JvmStatic external fun stopped(id: Long)
 
     @JvmStatic external fun multiWindowMode(id: Long, enabled: Boolean)
+
+    /**
+     * Register after [started]. Events come from the render thread and UI handlers must post
+     * to the main thread. Records are `toggle\tkey\t0|1`, `choice\tkey\t-1|1`, `press\tkey`
+     * or `closed` (Back or an outside tap). Null or [stopped] clears the listener.
+     */
+    @JvmStatic external fun setSettingsListener(id: Long, listener: Consumer<String>?)
+
+    /**
+     * Start a fresh window for a running Activity. The first line is `title\tTitle`, followed
+     * by one row per line: `heading|button|text\tkey\tlabel`, `toggle\tkey\tlabel\t0|1`,
+     * or `choice\tkey\tlabel\tvalue`. Keys are unique and nonempty. Fields are literal
+     * text without tabs or newlines. A malformed spec is ignored.
+     */
+    @JvmStatic external fun openSettings(id: Long, rowsSpec: String)
+
+    /** Replace the rows and keep focus by key. Pass updated values after handling an event. */
+    @JvmStatic external fun updateSettings(id: Long, rowsSpec: String)
+
+    /** Close without an event. [stopped] also closes the Activity's window. */
+    @JvmStatic external fun closeSettings(id: Long)
+
+    /** True if the open window owns this Android key-down event. */
+    @JvmStatic external fun settingsKey(id: Long, keyCode: Int): Boolean
 
     /** One pointer sample in surface pixels and milliseconds since boot (uptime). */
     @JvmStatic external fun touch(

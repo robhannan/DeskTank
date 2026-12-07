@@ -5,11 +5,11 @@ use std::time::Duration;
 
 use desktank_sim::tools::Button;
 
-type Point = (f64, f64);
+pub(super) type Point = (f64, f64);
 type PointerId = i32;
 
 const LONG_PRESS: Duration = Duration::from_millis(500);
-const TOUCH_SLOP: f64 = 8.0;
+pub(super) const TOUCH_SLOP: f64 = 8.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TouchEvent {
@@ -22,7 +22,10 @@ pub enum TouchEvent {
         id: PointerId,
         point: Point,
     },
-    Up(PointerId),
+    Up {
+        id: PointerId,
+        point: Point,
+    },
     Cancel,
 }
 
@@ -85,7 +88,7 @@ impl Touch {
         match event {
             TouchEvent::Down { id, point, density } => self.down(id, point, density, at, emit),
             TouchEvent::Move { id, point } => self.moved(id, point, emit),
-            TouchEvent::Up(id) => self.up(id, emit),
+            TouchEvent::Up { id, .. } => self.up(id, emit),
             TouchEvent::Cancel => {}
         }
     }
@@ -204,6 +207,10 @@ mod tests {
         }
     }
 
+    fn up(id: PointerId) -> TouchEvent {
+        TouchEvent::Up { id, point: START }
+    }
+
     fn moved(id: PointerId, point: Point) -> TouchEvent {
         TouchEvent::Move { id, point }
     }
@@ -215,7 +222,7 @@ mod tests {
         assert_eq!(touch.deadline(), Some(Duration::from_millis(600)));
         assert_eq!(send(&mut touch, moved(7, (29.0, 49.0)), 200), []);
         assert_eq!(
-            send(&mut touch, TouchEvent::Up(7), 300),
+            send(&mut touch, up(7), 300),
             [Press(Primary, START), Release(Primary), Leave]
         );
         assert_eq!(touch.deadline(), None);
@@ -233,10 +240,7 @@ mod tests {
         );
         assert_eq!(touch.deadline(), None);
         assert_eq!(send(&mut touch, moved(7, START), 700), [Move(START)]);
-        assert_eq!(
-            send(&mut touch, TouchEvent::Up(7), 750),
-            [Release(Primary), Leave]
-        );
+        assert_eq!(send(&mut touch, up(7), 750), [Release(Primary), Leave]);
     }
 
     #[test]
@@ -253,18 +257,15 @@ mod tests {
         assert_eq!(touch.deadline(), None);
         assert_eq!(send(&mut touch, moved(7, (70.0, 40.0)), 650), []);
         assert_eq!(send(&mut touch, down(2, (80.0, 40.0)), 680), []);
-        assert_eq!(send(&mut touch, TouchEvent::Up(7), 700), []);
-        assert_eq!(send(&mut touch, TouchEvent::Up(2), 710), [Leave]);
+        assert_eq!(send(&mut touch, up(7), 700), []);
+        assert_eq!(send(&mut touch, up(2), 710), [Leave]);
     }
 
     #[test]
     fn an_up_queued_past_the_deadline_is_a_long_press() {
         let mut touch = Touch::default();
         send(&mut touch, down(7, START), 100);
-        assert_eq!(
-            send(&mut touch, TouchEvent::Up(7), 600),
-            [InspectAt(START), Leave]
-        );
+        assert_eq!(send(&mut touch, up(7), 600), [InspectAt(START), Leave]);
     }
 
     #[test]
@@ -289,13 +290,10 @@ mod tests {
             );
             // Extra fingers don't change the midpoint. Any lift ends the scoop.
             assert_eq!(send(&mut touch, down(4, START), 725), []);
-            assert_eq!(
-                send(&mut touch, TouchEvent::Up(4), 750),
-                [Release(Secondary)]
-            );
+            assert_eq!(send(&mut touch, up(4), 750), [Release(Secondary)]);
             assert_eq!(send(&mut touch, moved(7, START), 775), []);
-            assert_eq!(send(&mut touch, TouchEvent::Up(2), 800), []);
-            assert_eq!(send(&mut touch, TouchEvent::Up(7), 850), [Leave]);
+            assert_eq!(send(&mut touch, up(2), 800), []);
+            assert_eq!(send(&mut touch, up(7), 850), [Leave]);
         }
     }
 
@@ -306,7 +304,7 @@ mod tests {
         send(&mut touch, down(7, START), 100);
         assert_eq!(send(&mut touch, TouchEvent::Cancel, 599), [Leave]);
         assert_eq!(touch.deadline(), None);
-        assert_eq!(send(&mut touch, TouchEvent::Up(7), 610), []);
+        assert_eq!(send(&mut touch, up(7), 610), []);
 
         send(&mut touch, down(7, START), 620);
         send(&mut touch, down(2, (60.0, 80.0)), 630);

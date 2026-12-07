@@ -18,6 +18,8 @@ mod lifecycle;
 mod palette;
 pub mod persist;
 #[cfg(any(target_os = "android", test))]
+mod settings;
+#[cfg(any(target_os = "android", test))]
 mod touch;
 
 #[cfg(target_os = "android")]
