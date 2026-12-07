@@ -3,8 +3,9 @@
 //!
 //! The shim initializes the process before forwarding host callbacks.
 //! The render thread owns the GPU device, surfaces, tank and save store.
-//! `surfaceDestroyed` alone waits for the surface to be dropped (up to
-//! [`DESTROY_WAIT`]). The render thread blocks on its channel while idle
+//! `surfaceDestroyed` waits for the surface to be dropped (up to
+//! [`DESTROY_WAIT`]); `tankIsTall` waits for the Activity's orientation.
+//! The render thread blocks on its channel while idle
 //! and wakes on the tank's existing frame schedule while drawing (20 Hz
 //! simulation, frames capped at 30 fps). Autosave uses those same wakeups.
 
@@ -16,10 +17,10 @@ use std::sync::{Mutex, Once, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use desktank_render::{Gpu, GpuOptions, Tank, TankConfig, TankSurface, TourSettings, wgpu};
-use desktank_sim::scene;
+use desktank_sim::{World, scene};
 use jni::EnvUnowned;
 use jni::errors::ThrowRuntimeExAndDefault;
-use jni::objects::{JClass, JObject, JString};
+use jni::objects::{JClass, JObject, JString, Reference as _};
 use jni::sys::{jboolean, jfloat, jint, jlong};
 use log::{Level, LevelFilter};
 use ndk::native_window::NativeWindow;
@@ -28,8 +29,8 @@ use crate::brush::Brush;
 use crate::persist::{Persistence, start_world};
 use crate::touch::{Touch, TouchEvent};
 use crate::{
-    Drawable, Event, HostId, HostKind, Hosts, SEED, TourPrefs, backend_order, log_enabled,
-    log_override, phone_grid, tour_seed, tv_grid,
+    Drawable, Event, HostId, HostKind, Hosts, SEED, TankShape, TourPrefs, backend_order,
+    log_enabled, log_override, tour_seed, tv_grid,
 };
 
 /// Logcat tag for everything this crate logs, wgpu's lines included.
@@ -78,6 +79,8 @@ enum Callback {
     Touch(TouchEvent, Duration),
     /// OLED mode on or off for the shared tank.
     Oled(bool),
+    /// The Activity needs to know which orientation to request before attaching its view.
+    TankShape(Option<String>, SyncSender<TankShape>),
     /// The Dream's tour preferences, sent just before it starts.
     Tour(TourPrefs),
 }
@@ -145,9 +148,11 @@ struct Host {
     /// the process's life so later surfaces start faster.
     gpu: Option<(wgpu::Instance, Gpu)>,
     surfaces: HashMap<HostId, HostSurface>,
-    /// The shared tank, loaded or created on the first drawable surface
-    /// and kept across hosts for the process's life.
+    /// The shared tank, initialized on the first drawable surface and kept across hosts.
     tank: Option<Tank>,
+    /// A save can determine the orientation before a drawable surface exists.
+    saved_world: Option<World>,
+    shape: TankShape,
     persistence: Option<Persistence>,
     /// The host and size last drawn, so a change redraws.
     drawn: Option<Drawable>,
@@ -194,12 +199,26 @@ fn run(rx: &Receiver<Command>, settings: &'static Settings) {
 
 impl Host {
     fn new(settings: &'static Settings) -> Self {
+        let dir = &settings.files_dir;
+        let mut persistence = match Persistence::open(dir, settings.now()) {
+            Ok(persist) => Some(persist),
+            Err(e) => {
+                log::warn!("could not open the tank store under {}: {e}", dir.display());
+                None
+            }
+        };
+        let saved_world = persistence.as_mut().and_then(Persistence::load);
+        let shape = saved_world.as_ref().map_or(TankShape::Wide, |world| {
+            TankShape::from_grid(world.width(), world.height())
+        });
         Self {
             hosts: Hosts::default(),
             gpu: None,
             surfaces: HashMap::new(),
             tank: None,
-            persistence: None,
+            saved_world,
+            shape,
+            persistence,
             drawn: None,
             settings,
             touch: Touch::default(),
@@ -210,8 +229,14 @@ impl Host {
     }
 
     fn active(&self) -> Option<Drawable> {
-        self.hosts
-            .active_with_surface(|id| self.surfaces.contains_key(&id))
+        self.hosts.active_if(|host| {
+            // While Android rotates the Activity, its previous surface
+            // size can still arrive or be registered as drawable.
+            self.surfaces.contains_key(&host.id)
+                && (self.settings.television
+                    || host.kind == HostKind::Dream
+                    || self.shape.matches_surface(host.size))
+        })
     }
 
     fn apply(&mut self, Command { id, callback }: Command) {
@@ -228,6 +253,11 @@ impl Host {
                 if let Some(tank) = &mut self.tank {
                     tank.set_oled(enabled);
                 }
+                return;
+            }
+            Callback::TankShape(extra, reply) => {
+                self.apply_tank_shape(extra.as_deref());
+                let _ = reply.send(self.shape);
                 return;
             }
             Callback::Tour(prefs) => {
@@ -378,25 +408,55 @@ impl Host {
         Err(format!("no backend worked: {errors:?}"))
     }
 
-    fn init_tank(&mut self, (width, height): (u32, u32)) {
+    fn apply_tank_shape(&mut self, extra: Option<&str>) {
+        let Some(shape) = self.shape.replacement(extra, self.settings.television) else {
+            return;
+        };
+        if let Some(world) = self
+            .tank
+            .as_ref()
+            .map(Tank::world)
+            .or(self.saved_world.as_ref())
+        {
+            let Some(persist) = &self.persistence else {
+                log::warn!("tank shape unchanged: the current tank has no backup store");
+                return;
+            };
+            match persist.backup_for_shape_change(world) {
+                Ok(path) => log::info!("tank shape backup: {}", path.display()),
+                Err(e) => {
+                    log::warn!("tank shape unchanged: could not back up the current tank: {e}");
+                    return;
+                }
+            }
+        }
+        self.shape = shape;
+        self.saved_world = None;
+        self.tank = None;
+        self.brush = None;
+        self.touch = Touch::default();
+        self.drawn = None;
+    }
+
+    fn init_tank(&mut self, size: (u32, u32)) {
         if self.tank.is_some() {
             return;
         }
         let grid = if self.settings.television {
-            tv_grid(width, height)
+            tv_grid(size.0, size.1)
         } else {
-            phone_grid(width, height)
+            self.shape.phone_grid(size)
         };
-        let dir = &self.settings.files_dir;
-        self.persistence = match Persistence::open(dir, self.settings.now()) {
-            Ok(persist) => Some(persist),
-            Err(e) => {
-                log::warn!("could not open the tank store under {}: {e}", dir.display());
-                None
-            }
-        };
-        match start_world(self.persistence.as_mut(), grid) {
+        let saved = self.saved_world.take();
+        let new_phone_tank = saved.is_none() && !self.settings.television;
+        match start_world(saved, grid) {
             Ok(world) => {
+                if new_phone_tank && let Some(persist) = &mut self.persistence {
+                    // Persist the new grid before drawing it. Two different
+                    // worlds can start at the same tick.
+                    persist.mark_edited();
+                    persist.save(&world, "new tank", self.settings.now());
+                }
                 match scene::material(&world, "sand") {
                     Ok(sand) => self.brush = Some(Brush::new(sand)),
                     Err(e) => log::error!("touch tools unavailable: {e}"),
@@ -548,6 +608,31 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_init<'local>(
         Ok(())
     })
     .resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// `Native.tankIsTall(id, requested)` (the extra is absent on relaunch).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_tankIsTall<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    requested: JString<'local>,
+) -> jboolean {
+    env.with_env(|env| -> jni::errors::Result<jboolean> {
+        if SETTINGS.get().is_some_and(|settings| settings.television) {
+            return Ok(false);
+        }
+        let extra = (!requested.is_null())
+            .then(|| requested.try_to_string(env))
+            .transpose()?;
+        let (reply, shape) = mpsc::sync_channel(1);
+        post(Command {
+            id,
+            callback: Callback::TankShape(extra, reply),
+        });
+        Ok(shape.recv().is_ok_and(|shape| shape == TankShape::Tall))
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 /// `Native.surfaceCreated(id, Surface)`.

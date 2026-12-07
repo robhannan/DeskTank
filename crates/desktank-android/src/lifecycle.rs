@@ -107,17 +107,14 @@ impl Hosts {
     /// The newest host that can draw.
     #[must_use]
     pub fn active(&self) -> Option<Drawable> {
-        self.active_with_surface(|_| true)
+        self.active_if(|_| true)
     }
 
-    pub(crate) fn active_with_surface(
-        &self,
-        has_surface: impl Fn(HostId) -> bool,
-    ) -> Option<Drawable> {
+    pub(crate) fn active_if(&self, can_draw: impl Fn(&Drawable) -> bool) -> Option<Drawable> {
         self.hosts
             .iter()
             .rev()
-            .find_map(|(&id, lifecycle)| lifecycle.drawable(id).filter(|_| has_surface(id)))
+            .find_map(|(&id, lifecycle)| lifecycle.drawable(id).filter(&can_draw))
     }
 
     /// Host `id`'s state, if it has a surface or is running.
@@ -244,7 +241,7 @@ mod tests {
         };
         assert_eq!(d.active(), Some(app));
         assert_eq!(
-            d.active_with_surface(|id| id != 2),
+            d.active_if(|host| host.id != 2),
             Some(dream(1, HD)),
             "fall back while the app has no native surface"
         );

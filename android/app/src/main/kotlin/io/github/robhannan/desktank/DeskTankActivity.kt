@@ -2,6 +2,7 @@ package io.github.robhannan.desktank
 
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.os.Build
 import android.os.Bundle
 import android.view.MotionEvent
@@ -19,24 +20,44 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         super.onCreate(savedInstanceState)
         Native.initialize(this)
         // A restore or a relaunch from Recents replays the task's first intent;
-        // only a fresh launch may change the saved flag.
+        // only a fresh launch may apply its extras.
         val fresh = savedInstanceState == null &&
             (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
-        Native.applyOled(this, token, intent.takeIf { fresh })
+        val freshIntent = intent.takeIf { fresh }
+        Native.applyOled(this, token, freshIntent)
+        requestedOrientation = tankOrientation(freshIntent)
+        attachTankView()
+        enterImmersiveMode()
+    }
+
+    private fun attachTankView() {
         val view = SurfaceView(this)
         view.holder.addCallback(this)
         // Give the callback coordinates relative to the surface view.
         view.setOnTouchListener { _, event -> handleTouch(event) }
         setContentView(view)
-        enterImmersiveMode()
     }
 
-    /** `singleTask`: a later `am start --ez oled ...` arrives here, not in onCreate. */
+    /** `singleTask` delivers a later `am start` to the existing Activity. */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         Native.applyOled(this, token, intent)
+        val orientation = tankOrientation(intent)
+        if (orientation != requestedOrientation) {
+            // Release the old surface and its last buffer before the new
+            // orientation can display it. Rust waits for the new size.
+            attachTankView()
+            requestedOrientation = orientation
+        }
     }
+
+    private fun tankOrientation(intent: Intent?): Int =
+        if (Native.tankIsTall(token, intent?.getStringExtra("tank_shape"))) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
 
     override fun onResume() {
         super.onResume()

@@ -60,6 +60,9 @@ internal object Native {
 
     @JvmStatic private external fun init(path: String, television: Boolean, uptimeMs: Long)
 
+    /** Resolves the shared tank's shape before the Activity attaches its surface. */
+    @JvmStatic external fun tankIsTall(id: Long, requested: String?): Boolean
+
     @JvmStatic external fun surfaceCreated(id: Long, surface: Surface)
 
     @JvmStatic external fun surfaceChanged(id: Long, width: Int, height: Int)
