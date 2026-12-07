@@ -379,6 +379,13 @@ test("confirming an in-app scale change replaces the tank while the Activity sta
   expect((await logcat(confirmed)).main).not.toMatch(/ I DeskTank\s*: host: Stopped/);
   await key("BACK");
   await expect(device.getByDescription("Tank menu")).toBeVisible({ timeout: SLOW });
+  await expect.poll(async () => {
+    const shot = await device.takeScreenshot();
+    if (!shot.success) throw new Error(`screenshot failed: ${shot.errorMessage}`);
+    const image = decodePng(shot.data);
+    const { water, sand } = tankShares(image);
+    return settingsWindow(image) === undefined && water >= 0.5 && sand >= 0.1;
+  }, { timeout: SLOW }).toBe(true);
   expect(await recordedFatals(opened)).toEqual([]);
 });
 
