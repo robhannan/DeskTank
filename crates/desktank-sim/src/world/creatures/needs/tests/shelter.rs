@@ -8,6 +8,8 @@ const FED_AND_SHY: &[&str] = &[
     "bristlenose_pleco",
     "thai_micro_crab",
     "axolotl",
+    // The cheat-only medical crab: Hunger and a light Shelter.
+    "medical_crab",
 ];
 const LIVE: &[&str] = &["live_bloodworm", "live_brine_shrimp"];
 const GRAZERS: &[&str] = &[
@@ -121,10 +123,13 @@ fn shelter_by_the_bed(world: &mut World, id: CreatureId) {
 
 #[test]
 fn all_new_hunger_species_find_food_and_their_readings_rise_when_they_feed() {
-    for &name in GRAZERS
-        .iter()
-        .chain(&["thai_micro_crab", "axolotl", "fancy_goldfish"])
-    {
+    for &name in GRAZERS.iter().chain(&[
+        "thai_micro_crab",
+        "axolotl",
+        "fancy_goldfish",
+        "blinker",
+        "medical_crab",
+    ]) {
         let (mut world, id) = tank(name, 48);
         let creature = world.creature_mut(id).unwrap();
         creature.satiety = 0;
@@ -135,7 +140,7 @@ fn all_new_hunger_species_find_food_and_their_readings_rise_when_they_feed() {
             vec!["Hunger", "Shelter", "Air"]
         } else if FED_AND_SHY.contains(&name) {
             vec!["Hunger", "Shelter"]
-        } else if name == "fancy_goldfish" {
+        } else if matches!(name, "fancy_goldfish" | "blinker") {
             vec!["Hunger", "Space"]
         } else {
             vec!["Hunger"]
@@ -796,4 +801,38 @@ fn a_species_without_needs_still_goes_straight_to_the_sponge() {
     let (tx, ty, _) = world.steering_target(&kind, &mut creature, &mut sponge, &mut rng);
     assert_eq!((tx, ty), (gx, gy));
     assert!(sponge.is_some());
+}
+
+#[test]
+fn a_medical_crab_dances_out_in_the_open_but_goes_under_cover_when_it_has_been_there_long() {
+    // Shelter is a light pull (60, below Hunger's 165) for the cheat-only
+    // crab: with cover in reach, a fed crab long exposed seeks it, a hungry
+    // one beside a meal eats first, and with no cover to find it does
+    // neither.
+    let name = "medical_crab";
+    let (mut world, id) = cover_tank(name);
+    let creature = world.creature_mut(id).unwrap();
+    creature.satiety = FULL;
+    creature.needs.exposure = 95;
+    creature.needs.action = Action::Wander;
+    let fed = world.creature(id).unwrap().clone();
+    assert_eq!(choose(&world, &fed, None, 1), Action::Idle, "no cover");
+    shelter_by_the_bed(&mut world, id);
+    assert_eq!(choose(&world, &fed, None, 1), Action::Cover);
+    // A creature that has only just come out does not go looking.
+    let mut fresh = fed.clone();
+    fresh.needs.exposure = 0;
+    assert_ne!(choose(&world, &fresh, None, 1), Action::Cover);
+    // A hungry crab with a meal six cells off eats it.
+    let mut hungry = fed.clone();
+    hungry.satiety = 0;
+    let kind = world.grown_kind(&hungry).unwrap();
+    let food = (hungry.x - 6 * ONE, hungry.y, kind.top);
+    assert_eq!(choose(&world, &hungry, Some(food), 1), Action::Forage);
+    // It is no recluse: its pull is lighter than the amano shrimp's.
+    let weight = |name: &str| {
+        let species = world.species().id(name).unwrap();
+        world.species().get(species).unwrap().needs.unwrap().shelter
+    };
+    assert!(weight(name) < weight("amano_shrimp"));
 }

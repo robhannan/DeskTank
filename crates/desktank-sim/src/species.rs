@@ -2051,6 +2051,120 @@ mod tests {
         assert!(oto.grazes_algae);
     }
 
+    /// Species the owner chose to leave without a `[needs]` table (#437). A
+    /// new species that is not listed here must have one, so a future
+    /// species added without needs fails this test. Empty: every shipped
+    /// species has needs, the live food (Shelter only) and the cheat-only
+    /// creatures included.
+    const WITHOUT_NEEDS: &[&str] = &[];
+
+    /// The needs every shipped species weights (#437), in the order of
+    /// [`Need`]'s variants. Weights are in each species' own file; this
+    /// pins which needs a species has, so adding or dropping one is a
+    /// deliberate change here too. Left out on purpose: live food has no
+    /// Hunger (worms burrow, brine shrimp flee to cover: Shelter only);
+    /// corydoras and kuhli loach have no Space (bottom dwellers).
+    const SPECIES_NEEDS: &[(&str, &[crate::Need])] = {
+        use crate::Need::{Air, Breeding, Home, Hunger, Shelter, Social, Space, Territory};
+        &[
+            ("african_dwarf_frog", &[Hunger, Air, Breeding]),
+            ("amano_shrimp", &[Hunger, Shelter]),
+            ("angelfish", &[Hunger, Territory, Space, Breeding]),
+            ("axolotl", &[Hunger, Shelter, Air, Breeding]),
+            ("betta", &[Hunger, Territory, Air, Space, Breeding]),
+            ("blinker", &[Hunger, Space]),
+            ("bristlenose_pleco", &[Hunger, Shelter, Breeding]),
+            ("cherry_shrimp", &[Hunger, Shelter, Breeding]),
+            ("common_frog", &[Hunger, Air]),
+            ("common_goldfish", &[Hunger, Social, Space, Breeding]),
+            ("corydoras", &[Hunger, Social, Breeding]),
+            ("fancy_goldfish", &[Hunger, Space, Breeding]),
+            ("flowerhorn", &[Hunger, Territory, Space]),
+            ("guppy", &[Hunger, Social, Space, Breeding]),
+            ("harlequin_rasbora", &[Hunger, Social, Space, Breeding]),
+            ("home_owning_crab", &[Hunger, Home]),
+            ("honey_gourami", &[Hunger, Shelter, Air, Space, Breeding]),
+            ("kuhli_loach", &[Hunger, Social, Shelter, Breeding]),
+            ("live_bloodworm", &[Shelter]),
+            ("live_brine_shrimp", &[Shelter]),
+            ("medical_crab", &[Hunger, Shelter]),
+            ("mystery_snail", &[Hunger]),
+            ("neon_tetra", &[Hunger, Social, Space, Breeding]),
+            ("nerite", &[Hunger]),
+            ("otocinclus", &[Hunger, Social, Breeding]),
+            ("pea_puffer", &[Hunger, Territory, Space, Breeding]),
+            ("ramshorn_snail", &[Hunger, Breeding]),
+            ("thai_micro_crab", &[Hunger, Shelter]),
+        ]
+    };
+
+    /// Every species file in `assets/species` is in the catalogue and has
+    /// individual needs, bar the explicit exceptions in [`WITHOUT_NEEDS`]
+    /// (#437's catalogue reconciliation).
+    #[test]
+    fn every_shipped_species_has_needs() {
+        let m = materials();
+        let t = SpeciesTable::builtin_for(&m).unwrap();
+        // Each file on disk is built in (a species added without being
+        // listed in BUILTIN would otherwise be skipped by the checks below).
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/species");
+        let mut files: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "toml"))
+            .map(|p| p.file_stem().unwrap().to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        let mut names: Vec<_> = t.iter().map(|s| s.name.clone()).collect();
+        names.sort();
+        assert_eq!(files, names, "every species file is built in, and back");
+        for name in WITHOUT_NEEDS {
+            assert!(names.contains(&(*name).to_owned()), "{name} is a species");
+        }
+        for s in t.iter() {
+            let exempt = WITHOUT_NEEDS.contains(&s.name.as_str());
+            assert_eq!(
+                s.needs.is_none(),
+                exempt,
+                "{}: needs are required unless listed in WITHOUT_NEEDS",
+                s.name
+            );
+        }
+        // The pinned table covers exactly the catalogue and matches each
+        // species' weights.
+        let mut pinned: Vec<_> = SPECIES_NEEDS.iter().map(|(n, _)| (*n).to_owned()).collect();
+        pinned.sort();
+        let expected: Vec<_> = names
+            .iter()
+            .filter(|n| !WITHOUT_NEEDS.contains(&n.as_str()))
+            .cloned()
+            .collect();
+        assert_eq!(pinned, expected, "SPECIES_NEEDS lists every species");
+        for &(name, needs) in SPECIES_NEEDS {
+            let w = t.get(t.id(name).unwrap()).unwrap().needs.unwrap();
+            for need in [
+                crate::Need::Hunger,
+                crate::Need::Social,
+                crate::Need::Shelter,
+                crate::Need::Territory,
+                crate::Need::Air,
+                crate::Need::Home,
+                crate::Need::Space,
+                crate::Need::Breeding,
+            ] {
+                assert_eq!(w.supports(need), needs.contains(&need), "{name}: {need:?}");
+            }
+        }
+        // The cheat-only and live-food species keep their specialities.
+        for name in ["blinker", "medical_crab"] {
+            assert!(t.get(t.id(name).unwrap()).unwrap().cheat_only);
+        }
+        for name in ["live_bloodworm", "live_brine_shrimp"] {
+            let w = t.get(t.id(name).unwrap()).unwrap().needs.unwrap();
+            assert_eq!((w.hunger, w.shelter > 0), (0, true), "{name}");
+        }
+    }
+
     /// The cheat-only crabs (SPEC §2.5): peaceful bottom walkers that never
     /// breed, eat everything edible that isn't alive and leave far more
     /// waste than any stocked species; the home owner plants a carpet.

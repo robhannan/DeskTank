@@ -434,5 +434,73 @@ fn bench_tick(c: &mut Criterion) {
     g.finish();
 }
 
-criterion_group!(benches, bench_tick);
+/// #437: the settled living tank planted with a plant of every species and
+/// stocked with every species of creature, round and round, to the default
+/// population cap (60), so every need and species is in the mix. Compare
+/// against `settled_with_fish` (30 creatures) and the 0.5 ms settled budget.
+fn mixed_at_cap() -> World {
+    let mut w = settled_living();
+    let plants: Vec<_> = w
+        .plant_species()
+        .iter()
+        .map(|s| (s.id, s.default_propagule()))
+        .collect();
+    for (k, (species, propagule)) in plants.into_iter().enumerate() {
+        let x = i64::try_from(30 + 40 * k).expect("x") % 600;
+        let _ = w.paint_plant(x, 345, 2, species, propagule);
+    }
+    let species: Vec<_> = w.species().iter().map(|s| s.id).collect();
+    let (mut column, mut tries) = (12, 0);
+    while w.stock_count() < w.creature_cap() {
+        tries += 1;
+        assert!(tries < 3000, "room for the whole population");
+        let kind = species[tries % species.len()];
+        let (top, bottom) = w.zone_rows(kind).expect("zone");
+        let row = i64::try_from(usize::midpoint(top, bottom)).expect("row");
+        let _ = w.add_creature(kind, column, row);
+        column = (column + 37) % 620 + 10;
+    }
+    advance(w, 200)
+}
+
+fn bench_mixed_at_cap(c: &mut Criterion) {
+    let mut g = c.benchmark_group("tick");
+    let mut mixed = mixed_at_cap();
+    let before = mixed.creatures().len();
+    let mut since_fed = 0_u32;
+    g.bench_function("mixed_at_cap", |b| {
+        b.iter(|| tick_fed(&mut mixed, &mut since_fed));
+    });
+    println!(
+        "mixed_at_cap: {before} creatures at the start, {} at the end",
+        mixed.creatures().len()
+    );
+    // The same tank after twenty minutes of world time with a pinch of food
+    // every 30 seconds: its creatures are hungry, foraging and weighing
+    // every need against the others, and the food falls and settles.
+    let flake = mixed.materials().id("flake_food").expect("flake_food");
+    let feed = |w: &mut World, tick: u32| {
+        if tick.is_multiple_of(600) {
+            let x = i64::from(40 + tick / 600 * 97 % 560);
+            w.paint(x, 30, 1, flake, Brush::Pour).expect("food");
+        }
+    };
+    let mut tick = 0_u32;
+    while tick < 24_000 {
+        feed(&mut mixed, tick);
+        mixed.tick();
+        tick += 1;
+    }
+    let mut since_fed = 0_u32;
+    g.bench_function("mixed_at_cap_active", |b| {
+        b.iter(|| {
+            feed(&mut mixed, tick);
+            tick += 1;
+            tick_fed(&mut mixed, &mut since_fed);
+        });
+    });
+    g.finish();
+}
+
+criterion_group!(benches, bench_mixed_at_cap, bench_tick);
 criterion_main!(benches);

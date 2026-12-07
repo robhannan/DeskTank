@@ -35,6 +35,23 @@ waste_every = 3.0
 # stocking, and it never breeds (a lone mutant).
 cheat_only = true
 
+# How far it wants to range (cm of recent extent): a bit more than a common
+# goldfish's 100, for a 15 cm mutant that makes use of a whole tank. In a
+# tank under a metre or so across it stays short of it, which Inspect shows.
+space_cm = 110
+
+# It lives like a goldfish, so it needs like one, less its company: a lone
+# mutant (never a shoaler, so no Social) that never breeds (no Breeding) and
+# is bold and lit, so it hides from nothing (no Shelter).
+# Hunger (180) is the strongest pull: it eats almost anything, so a meal in
+# sight always wins. Space (55) is the same as a goldfish's, below a meal and
+# above an idle wander: it roams once it has covered under about half of its
+# range, and the roam is a bounded trip. Neither touches the night glow,
+# which is the species' own `[glow]` table below.
+[needs]
+hunger = 180
+space = 55
+
 # Night glow: an emissive green added after the night tint, so it shows in
 # the dark and not by day, pulsing slowly. The eye whites glow more than
 # the body, the pupils not at all; the outline glows most and a soft halo
