@@ -390,8 +390,11 @@ over the keyguard while charging).
   - it starts drawing on `onDreamingStarted` and stops, saves and
     releases the surface on `onDreamingStopped`;
   - on a phone, when screen and tank shapes differ, the Dream and the
-    future live wallpaper use the camera's minimum cover zoom and pan
-    slowly along the cropped axis to fill the screen edge to edge;
+    future live wallpaper crop to fill the screen with square texels and
+    pan along the cropped axis at minimum cover zoom. In the Dream, each
+    sweep takes about a minute. With the tour on, the pan is the
+    establishing view and resumes from the same point at each pull-back.
+    Every shot and glide stays at or above minimum cover zoom;
   - to protect OLED and plasma TVs from burn-in by the static bed and
     glass edges, it runs the camera tour (D29, on by default): the view
     zooms in on one creature at a time, follows it, glides to the next

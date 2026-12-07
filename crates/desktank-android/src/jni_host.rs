@@ -527,6 +527,7 @@ impl Host {
             // The camera tour is the Dream's alone, and the size is known
             // before its first frame.
             tank.set_target_size(active.size);
+            tank.set_cover_on_shape_mismatch(dream && !self.settings.television);
             tank.set_tour(self.dream_tour.filter(|_| dream));
             tank.invalidate();
             self.drawn = Some(active);
