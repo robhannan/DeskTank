@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.SystemClock
 import android.view.Surface
 import java.util.concurrent.atomic.AtomicLong
+import java.util.function.IntConsumer
 
 /**
  * JNI bridge to the shared Rust render thread and tank (SPEC §3.6).
@@ -60,8 +61,8 @@ internal object Native {
 
     @JvmStatic private external fun init(path: String, television: Boolean, uptimeMs: Long)
 
-    /** Resolves the shared tank's shape before the Activity attaches its surface. */
-    @JvmStatic external fun tankIsTall(id: Long, requested: String?): Boolean
+    /** Returns the last published shape and reports the resolved shape from the render thread. */
+    @JvmStatic external fun tankIsTall(id: Long, requested: String?, resolved: IntConsumer): Boolean
 
     @JvmStatic external fun surfaceCreated(id: Long, surface: Surface)
 

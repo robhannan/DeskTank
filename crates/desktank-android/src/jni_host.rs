@@ -4,7 +4,7 @@
 //! The shim initializes the process before forwarding host callbacks.
 //! The render thread owns the GPU device, surfaces, tank and save store.
 //! `surfaceDestroyed` waits for the surface to be dropped (up to
-//! [`DESTROY_WAIT`]); `tankIsTall` waits for the Activity's orientation.
+//! [`DESTROY_WAIT`]); `tankIsTall` reads the last published shape.
 //! The render thread blocks on its channel while idle
 //! and wakes on the tank's existing frame schedule while drawing (20 Hz
 //! simulation, frames capped at 30 fps). Autosave uses those same wakeups.
@@ -12,16 +12,17 @@
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Mutex, Once, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use desktank_render::{Gpu, GpuOptions, Tank, TankConfig, TankSurface, TourSettings, wgpu};
 use desktank_sim::{World, scene};
-use jni::EnvUnowned;
 use jni::errors::ThrowRuntimeExAndDefault;
-use jni::objects::{JClass, JObject, JString, Reference as _};
+use jni::objects::{Global, JClass, JObject, JString, Reference as _};
 use jni::sys::{jboolean, jfloat, jint, jlong};
+use jni::{EnvUnowned, JValue, JavaVM, jni_sig, jni_str};
 use log::{Level, LevelFilter};
 use ndk::native_window::NativeWindow;
 
@@ -50,6 +51,8 @@ const DESTROY_WAIT: Duration = Duration::from_secs(2);
 /// The render thread's inbox; spawned on the first callback.
 static RENDER: Mutex<Option<Sender<Command>>> = Mutex::new(None);
 static SETTINGS: OnceLock<Settings> = OnceLock::new();
+/// The Activity can start with Wide while the render thread loads the save.
+static TANK_IS_TALL: AtomicBool = AtomicBool::new(false);
 
 struct Settings {
     files_dir: PathBuf,
@@ -79,8 +82,8 @@ enum Callback {
     Touch(TouchEvent, Duration),
     /// OLED mode on or off for the shared tank.
     Oled(bool),
-    /// The Activity needs to know which orientation to request before attaching its view.
-    TankShape(Option<String>, SyncSender<TankShape>),
+    /// Resolve the Activity's orientation once the save or replacement is ready.
+    TankShape(Option<String>, JavaVM, Global<JObject<'static>>),
     /// The Dream's tour preferences, sent just before it starts.
     Tour(TourPrefs),
 }
@@ -211,6 +214,7 @@ impl Host {
         let shape = saved_world.as_ref().map_or(TankShape::Wide, |world| {
             TankShape::from_grid(world.width(), world.height())
         });
+        TANK_IS_TALL.store(shape == TankShape::Tall, Ordering::Relaxed);
         Self {
             hosts: Hosts::default(),
             gpu: None,
@@ -255,9 +259,20 @@ impl Host {
                 }
                 return;
             }
-            Callback::TankShape(extra, reply) => {
+            Callback::TankShape(extra, vm, reply) => {
                 self.apply_tank_shape(extra.as_deref());
-                let _ = reply.send(self.shape);
+                let result = vm.attach_current_thread(|env| {
+                    env.call_method(
+                        &reply,
+                        jni_str!("accept"),
+                        jni_sig!((int) -> void),
+                        &[JValue::Int(i32::from(self.shape == TankShape::Tall))],
+                    )?;
+                    Ok::<_, jni::errors::Error>(())
+                });
+                if let Err(e) = result {
+                    log::warn!("could not report the tank orientation: {e}");
+                }
                 return;
             }
             Callback::Tour(prefs) => {
@@ -431,6 +446,7 @@ impl Host {
             }
         }
         self.shape = shape;
+        TANK_IS_TALL.store(shape == TankShape::Tall, Ordering::Relaxed);
         self.saved_world = None;
         self.tank = None;
         self.brush = None;
@@ -451,6 +467,8 @@ impl Host {
         let new_phone_tank = saved.is_none() && !self.settings.television;
         match start_world(saved, grid) {
             Ok(world) => {
+                self.shape = TankShape::from_grid(world.width(), world.height());
+                TANK_IS_TALL.store(self.shape == TankShape::Tall, Ordering::Relaxed);
                 if new_phone_tank && let Some(persist) = &mut self.persistence {
                     // Persist the new grid before drawing it. Two different
                     // worlds can start at the same tick.
@@ -611,13 +629,14 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_init<'local>(
     .resolve::<ThrowRuntimeExAndDefault>();
 }
 
-/// `Native.tankIsTall(id, requested)` (the extra is absent on relaunch).
+/// `Native.tankIsTall(id, requested, resolved)` (the extra is absent on relaunch).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_robhannan_desktank_Native_tankIsTall<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     id: jlong,
     requested: JString<'local>,
+    resolved: JObject<'local>,
 ) -> jboolean {
     env.with_env(|env| -> jni::errors::Result<jboolean> {
         if SETTINGS.get().is_some_and(|settings| settings.television) {
@@ -626,12 +645,11 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_tankIsTall<'loca
         let extra = (!requested.is_null())
             .then(|| requested.try_to_string(env))
             .transpose()?;
-        let (reply, shape) = mpsc::sync_channel(1);
         post(Command {
             id,
-            callback: Callback::TankShape(extra, reply),
+            callback: Callback::TankShape(extra, env.get_java_vm()?, env.new_global_ref(resolved)?),
         });
-        Ok(shape.recv().is_ok_and(|shape| shape == TankShape::Tall))
+        Ok(TANK_IS_TALL.load(Ordering::Relaxed))
     })
     .resolve::<ThrowRuntimeExAndDefault>()
 }

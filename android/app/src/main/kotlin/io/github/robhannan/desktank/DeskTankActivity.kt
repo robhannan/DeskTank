@@ -11,10 +11,12 @@ import android.view.SurfaceView
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import java.util.function.IntConsumer
 
 /** The launcher host for the shared tank. Rust handles all touch gestures. */
 class DeskTankActivity : Activity(), SurfaceHolder.Callback {
     private val token = Native.nextToken()
+    private var orientationRequest = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -25,7 +27,7 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
             (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
         val freshIntent = intent.takeIf { fresh }
         Native.applyOled(this, token, freshIntent)
-        requestedOrientation = tankOrientation(freshIntent)
+        requestedOrientation = requestTankOrientation(freshIntent)
         attachTankView()
         enterImmersiveMode()
     }
@@ -43,17 +45,26 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         super.onNewIntent(intent)
         setIntent(intent)
         Native.applyOled(this, token, intent)
-        val orientation = tankOrientation(intent)
-        if (orientation != requestedOrientation) {
-            // Release the old surface and its last buffer before the new
-            // orientation can display it. Rust waits for the new size.
-            attachTankView()
-            requestedOrientation = orientation
-        }
+        requestTankOrientation(intent)
     }
 
-    private fun tankOrientation(intent: Intent?): Int =
-        if (Native.tankIsTall(token, intent?.getStringExtra("tank_shape"))) {
+    private fun requestTankOrientation(intent: Intent?): Int {
+        val request = ++orientationRequest
+        val tall = Native.tankIsTall(token, intent?.getStringExtra("tank_shape"), IntConsumer {
+            val orientation = tankOrientation(it != 0)
+            runOnUiThread {
+                if (request == orientationRequest && !isDestroyed && orientation != requestedOrientation) {
+                    // Release the old surface and its last buffer before requesting rotation.
+                    attachTankView()
+                    requestedOrientation = orientation
+                }
+            }
+        })
+        return tankOrientation(tall)
+    }
+
+    private fun tankOrientation(tall: Boolean): Int =
+        if (tall) {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
         } else {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
