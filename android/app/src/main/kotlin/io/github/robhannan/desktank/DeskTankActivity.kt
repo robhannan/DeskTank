@@ -29,7 +29,9 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
     private val television by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) }
     private var orientationRequest = 0
     private lateinit var menuButton: ImageButton
-    private val settings by lazy { TankSettings(this, token, television, ::modalChanged) }
+    private val settings by lazy {
+        TankSettings(this, token, television, ::modalChanged, ::changeTankOrientation)
+    }
     private val palette by lazy { TankPalette(this, token, ::modalChanged, ::openSettings) }
     private val modalBack by lazy { OnBackInvokedCallback { back() } }
     private var modalBackRegistered = false
@@ -44,12 +46,14 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         val freshIntent = intent.takeIf { fresh }
         Native.applyOled(this, token, freshIntent)
         Native.applyEasyMode(this, token)
-        requestedOrientation = requestTankOrientation(freshIntent)
+        requestedOrientation = requestTankOrientation(freshIntent?.getStringExtra("tank_shape"))
         attachTankView()
         if (savedInstanceState?.getBoolean(OPEN_SETTINGS) == true ||
             freshIntent?.getBooleanExtra(OPEN_SETTINGS, false) == true
         ) {
-            openSettings()
+            val deferScale = savedInstanceState?.getBoolean(DEFER_SCALE)
+                ?: freshIntent?.getBooleanExtra(DEFER_SCALE, false) ?: false
+            settings.open(deferScale)
         }
         enterImmersiveMode()
     }
@@ -57,6 +61,7 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(OPEN_SETTINGS, settings.isOpen)
+        outState.putBoolean(DEFER_SCALE, settings.deferScale)
     }
 
     private fun attachTankView() {
@@ -166,22 +171,34 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         setIntent(intent)
         Native.applyOled(this, token, intent)
         Native.applyEasyMode(this, token)
-        requestTankOrientation(intent)
-        if (intent.getBooleanExtra(OPEN_SETTINGS, false)) openSettings()
+        requestTankOrientation(intent.getStringExtra("tank_shape"))
+        if (intent.getBooleanExtra(OPEN_SETTINGS, false)) {
+            settings.open(intent.getBooleanExtra(DEFER_SCALE, false))
+        }
     }
 
-    private fun requestTankOrientation(intent: Intent?): Int {
+    private fun changeTankOrientation(tall: Boolean) {
+        requestTankOrientation(if (tall) "tall" else "wide", onResolved = settings::orientationResolved)
+    }
+
+    private fun requestTankOrientation(shape: String?, onResolved: ((Boolean) -> Unit)? = null): Int {
         val request = ++orientationRequest
-        val tall = Native.tankIsTall(token, intent?.getStringExtra("tank_shape"), IntConsumer {
-            val orientation = tankOrientation(it != 0)
+        val tall = Native.tankIsTall(token, shape, IntConsumer {
+            val tall = it != 0
+            val orientation = tankOrientation(tall)
             runOnUiThread {
-                if (request == orientationRequest && !isDestroyed && orientation != requestedOrientation) {
+                if (isDestroyed) return@runOnUiThread
+                onResolved?.invoke(tall)
+                if (request != orientationRequest) return@runOnUiThread
+                settings.setTankOrientation(tall)
+                if (orientation != requestedOrientation) {
                     // Release the old surface and its last buffer before requesting rotation.
                     attachTankView()
                     requestedOrientation = orientation
                 }
             }
         })
+        settings.setTankOrientation(tall)
         return tankOrientation(tall)
     }
 
@@ -266,6 +283,7 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
 
     companion object {
         internal const val OPEN_SETTINGS = "open_settings"
+        internal const val DEFER_SCALE = "defer_scale"
         private val TV_SELECT_KEYS = setOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A)
         private val SETTINGS_KEYS = TV_SELECT_KEYS + setOf(
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT,

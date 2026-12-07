@@ -8,7 +8,9 @@ import android.os.Bundle
 class SettingsActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        startActivity(Intent(this, DeskTankActivity::class.java).putExtra(DeskTankActivity.OPEN_SETTINGS, true))
+        startActivity(Intent(this, DeskTankActivity::class.java)
+            .putExtra(DeskTankActivity.OPEN_SETTINGS, true)
+            .putExtra(DeskTankActivity.DEFER_SCALE, true))
         finish()
     }
 }
