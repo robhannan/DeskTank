@@ -44,8 +44,9 @@ internal class TankSettings(
         val current = Any()
         session = current
         Native.setSettingsListener(token, Consumer { event ->
-            // Drop callbacks queued by the render thread before a pause.
-            main.post { if (session === current && isOpen) handle(event) }
+            // Drop callbacks queued by the render thread before a pause,
+            // except a close: the window is already gone in Rust.
+            main.post { if (isOpen && (session === current || event == "closed")) handle(event) }
         })
         prefs.registerOnSharedPreferenceChangeListener(scaleListener)
         if (isOpen) Native.openSettings(token, rows())
@@ -64,7 +65,14 @@ internal class TankSettings(
         if (session != null) Native.openSettings(token, rows())
     }
 
-    fun key(keyCode: Int) = Native.settingsKey(token, keyCode)
+    /** Forwards a key; if Rust has no window to take it, settings are closed here too. */
+    fun key(keyCode: Int) {
+        if (!Native.settingsKey(token, keyCode) && isOpen) {
+            confirmScale = null
+            isOpen = false
+            visibilityChanged(false)
+        }
+    }
 
     private fun handle(event: String) {
         val fields = event.split('\t')

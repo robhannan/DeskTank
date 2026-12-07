@@ -120,7 +120,6 @@ enum Callback {
     SettingsListener(Option<SettingsListener>),
     OpenSettings(SettingsContent, SettingsTicket),
     UpdateSettings(SettingsContent),
-    CloseSettings,
     SettingsKey(SettingsKey),
 }
 
@@ -457,10 +456,6 @@ impl Host {
                 if let Some(session) = self.settings_for(id) {
                     session.window.update(content);
                 }
-                return;
-            }
-            Callback::CloseSettings => {
-                self.close_settings(id);
                 return;
             }
             Callback::SettingsKey(key) => {
@@ -1380,20 +1375,6 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_updateSettings<'
         Ok(())
     })
     .resolve::<ThrowRuntimeExAndDefault>();
-}
-
-/// `Native.closeSettings(id)`.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_robhannan_desktank_Native_closeSettings<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    id: jlong,
-) {
-    let mut active = OPEN_SETTINGS.lock().unwrap_or_else(PoisonError::into_inner);
-    if active.as_ref().is_some_and(|(owner, _)| *owner == id) {
-        active.take();
-    }
-    forward(&mut env, id, Callback::CloseSettings);
 }
 
 /// `Native.settingsKey(id, keyCode)`; enqueue recognized keys for an open modal.

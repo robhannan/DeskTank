@@ -171,8 +171,6 @@ internal object Native {
     /** Replace the rows and keep focus by key. Pass updated values after handling an event. */
     @JvmStatic external fun updateSettings(id: Long, rowsSpec: String)
 
-    /** Close without an event. [stopped] also closes the Activity's window. */
-    @JvmStatic external fun closeSettings(id: Long)
 
     /** True if the open window owns this Android key-down event. */
     @JvmStatic external fun settingsKey(id: Long, keyCode: Int): Boolean

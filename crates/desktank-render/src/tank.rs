@@ -1352,7 +1352,12 @@ impl Tank {
             .as_ref()
             .map(|frame| frame.layout)
             .or_else(|| self.card_layout(size));
-        let inspect = self.inspect_layout(size);
+        // The settings window is modal: no inspect card shows under or over it.
+        let inspect = if self.settings_frame.is_some() {
+            None
+        } else {
+            self.inspect_layout(size)
+        };
         let sway_on = self.sway_active();
         let oled = self.oled();
         let ripples = self.world.surface_ripples();

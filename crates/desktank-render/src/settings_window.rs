@@ -248,10 +248,13 @@ impl SettingsWindow {
 
     fn step(&self, i: usize, by: i8) -> SettingsEvent {
         let row = &self.content.rows[i];
-        if matches!(row.kind, SettingsRowKind::Choice(_)) {
-            SettingsEvent::ChoiceStep(row.key.clone(), by)
-        } else {
-            SettingsEvent::None
+        match row.kind {
+            SettingsRowKind::Choice(_) => SettingsEvent::ChoiceStep(row.key.clone(), by),
+            // Left turns a toggle off and Right turns it on.
+            SettingsRowKind::Toggle(on) if on != (by > 0) => {
+                SettingsEvent::Toggled(row.key.clone(), by > 0)
+            }
+            _ => SettingsEvent::None,
         }
     }
 
@@ -684,7 +687,12 @@ mod tests {
             SettingsEvent::ChoiceStep("scale".into(), 1)
         );
         window.key(Down);
+        // Left and Right set a toggle off and on; already there, they do nothing.
         assert_eq!(window.key(Left), SettingsEvent::None);
+        assert_eq!(
+            window.key(Right),
+            SettingsEvent::Toggled("oled".into(), true)
+        );
         assert_eq!(
             window.key(Select),
             SettingsEvent::Toggled("oled".into(), true)
@@ -694,6 +702,11 @@ mod tests {
         next.rows[3].kind = SettingsRowKind::Toggle(true);
         next.rows.rotate_right(3);
         window.update(next);
+        assert_eq!(window.key(Right), SettingsEvent::None);
+        assert_eq!(
+            window.key(Left),
+            SettingsEvent::Toggled("oled".into(), false)
+        );
         assert_eq!(
             window.key(Select),
             SettingsEvent::Toggled("oled".into(), false)
