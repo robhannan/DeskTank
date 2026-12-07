@@ -52,7 +52,7 @@ fn top_bands(w: &World) -> Vec<Option<u8>> {
 
 /// Every column's bands never decrease going up, so no grain can fall
 /// through another, and a grain on the floor is in band 0, at the front glass.
-fn assert_band_sorted(w: &World, what: &str) {
+pub(super) fn assert_band_sorted(w: &World, what: &str) {
     let floor = (w.height() - 1) * w.width();
     for x in 0..w.width() {
         let bands = column_bands(w, x);
@@ -375,9 +375,17 @@ fn planted_tanks_fit_a_low_water_level() {
 #[test]
 fn planted_tanks_keep_the_bed_under_water_at_extremes() {
     for preset in PLANTED {
-        for (size, deep) in [(1, 1), (24, 16), (25, 17), (128, 72), (320, 180)]
-            .into_iter()
-            .flat_map(|size| [(size, false), (size, true)])
+        for (size, deep) in [
+            (1, 1),
+            (24, 16),
+            (25, 17),
+            (24, 120),
+            (65, 120),
+            (128, 72),
+            (320, 180),
+        ]
+        .into_iter()
+        .flat_map(|size| [(size, false), (size, true)])
         {
             for water_level in [0.0, 0.05, 0.7] {
                 let mut c = config(preset, size, 7);

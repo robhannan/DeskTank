@@ -320,6 +320,15 @@
   - **Artificial**: the gravel tops out at band 3, and the gravel poured up
     to an ornament's base goes in by row in the same bands.
 
+For both flat and layered portrait tanks (height greater than width), bed
+depth follows the shorter side. Nature builds either a forked spider-wood
+tree or a tall trunk on a root mass, with moss and epiphytes climbing the
+wood and open water alongside. Iwagumi's mossy stone ridges lean towards
+one another over a sand lane and carpet, leaving water open above. Dutch
+keeps its taller plants in the back streets, and Artificial sizes its rock
+accents to the width. Starter internal filters hang in the upper third of
+the water and bubblers rest on the bed.
+
 ### 2.6 Time and persistence
 
 - **World time advances only while a tank is being simulated**: while it

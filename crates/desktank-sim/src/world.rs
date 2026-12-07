@@ -1417,7 +1417,7 @@ fn float_ticks(seconds: f32) -> u16 {
     clippy::cast_sign_loss,
     clippy::cast_precision_loss
 )] // height ≤ 8192 and level in 0..=1
-fn water_rows(height: usize, level: f32) -> usize {
+pub(super) fn water_rows(height: usize, level: f32) -> usize {
     ((height as f64) * f64::from(level))
         .round()
         .clamp(0.0, height as f64) as usize

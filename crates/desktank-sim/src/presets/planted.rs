@@ -17,16 +17,19 @@
 //! exposed at their own depth, so lower plants can stand in front of the
 //! deeper bank.
 
+mod tall;
+
 use rand_core::Rng;
 use rand_pcg::Pcg32;
 
 use super::{
-    BACK, Bands, Depth, FRONT, LAYOUT_SALT, Layering, MID, Plan, bed_profile, between, fill_banded,
+    BACK, Bands, Depth, FRONT, LAYOUT_SALT, Layering, MID, Plan, bed_profile, bed_range, between,
+    device_y, fill_banded,
 };
 use crate::material::MaterialId;
 use crate::plants::{PlantSpeciesId, PlantStage};
 use crate::rng::splitmix64;
-use crate::{Brush, DeviceKind, World, WorldError};
+use crate::{BodyId, Brush, DeviceKind, Rect, World, WorldError};
 
 /// Mixed into the layout seed so each planted style has its own stream.
 const NATURE_SALT: u64 = 0x4E41_5455_5245_0001;
@@ -83,10 +86,12 @@ struct Site {
     surface: usize,
     /// The bed's height above the floor in each column.
     profile: Vec<usize>,
+    /// Maximum depth of any column in the bed.
+    bed_cap: usize,
     /// Whether the high side (bed, tall plants) is on the left.
     high_left: bool,
-    /// Column spans hardscape keeps clear of (the devices).
-    keep_clear: Vec<(usize, usize)>,
+    /// Device footprints hardscape keeps clear of.
+    keep_clear: Vec<Rect>,
     /// Every hardscape dab painted so far, so new pieces keep apart.
     dabs: Vec<Dab>,
     /// Picks the depth bands of a layered tank.
@@ -109,6 +114,7 @@ impl Site {
             h: world.height(),
             surface: world.surface_row(),
             profile: vec![0; world.width()],
+            bed_cap: plan.bed_cap,
             high_left,
             keep_clear: Vec::new(),
             dabs: Vec::new(),
@@ -120,6 +126,14 @@ impl Site {
 
     fn water_rows(&self) -> usize {
         self.h - self.surface
+    }
+
+    fn tall(&self) -> bool {
+        self.h > self.w
+    }
+
+    fn shorter_side(&self) -> usize {
+        self.w.min(self.h)
     }
 
     /// Whether the tank is big enough to scape at all.
@@ -148,12 +162,9 @@ impl Site {
     }
 
     /// The bed's lowest and highest heights for `lo`..`hi` percent of the
-    /// tank, never more than a third of the water.
+    /// shorter side, up to the landscape bed cap.
     fn bed_range(&self, lo: usize, hi: usize) -> (usize, usize) {
-        let cap = self.water_rows() / 3;
-        let low = (self.h * lo / 100).max(2).min(cap);
-        let high = (self.h * hi / 100).max(low).min(cap).max(low);
-        (low, high)
+        bed_range(self.shorter_side(), self.bed_cap, lo, hi)
     }
 
     /// The first bed row of column `x` (the floor row if there is no bed).
@@ -164,7 +175,7 @@ impl Site {
     /// A bed falling from `high` at the high side to `low` at the low side
     /// with a gentle seeded wobble of up to `wobble` rows on top.
     fn slope(&mut self, low: usize, high: usize, wobble: usize) {
-        let cap = self.water_rows() / 3;
+        let cap = self.bed_cap;
         let ripple = bed_profile(&mut self.rng, self.w, 0, wobble);
         let span = self.w.saturating_sub(1).max(1);
         for x in 0..self.w {
@@ -211,25 +222,30 @@ impl Site {
 
     /// The starter devices: an internal filter on the low side's glass
     /// (over the short plants, so it doesn't stunt the tall ones) and, if
-    /// `bubbler`, an air stone on the low side's bed. Their columns go in
-    /// `keep_clear`.
-    fn devices(&mut self, world: &mut World, bubbler: bool) -> Result<(), WorldError> {
+    /// `bubbler`, an air stone in the given part of the bed. Their footprints
+    /// go in `keep_clear`.
+    fn devices(
+        &mut self,
+        world: &mut World,
+        bubbler: bool,
+        (lo, hi): (usize, usize),
+    ) -> Result<(), WorldError> {
         // Devices keep their default place against the back glass.
         world.set_build_band(None);
-        let mid = int(self.surface + self.water_rows() / 2);
         let filter_x = int(self.col(self.w - 1));
-        let bubbler_u = self.pct_between(58, 82);
+        let bubbler_u = self.pct_between(lo, hi);
         let bubbler_x = int(self.col(bubbler_u));
         let mut kinds = vec![(DeviceKind::InternalFilter, filter_x)];
         if bubbler {
             kinds.push((DeviceKind::Bubbler, bubbler_x));
         }
         for (kind, x) in kinds {
-            if let Some(id) = world.add_device(kind, x, mid, false)?
+            if let Some(id) = world.add_device(kind, x, device_y(world, kind), false)?
                 && let Some(d) = world.device(id)
             {
                 let width = world.device_kinds().get(kind).size.0;
-                self.keep_clear.push((d.x, d.x + width));
+                self.keep_clear
+                    .push(super::rect(d.x, d.y, d.x + width, d.y + d.height));
             }
         }
         Ok(())
@@ -239,20 +255,25 @@ impl Site {
     /// under the water with room above, clear of the devices and `gap`
     /// cells apart from every piece already painted.
     fn fits(&self, dabs: &[Dab], gap: i64) -> bool {
-        let (w, h, top) = (int(self.w), int(self.h), int(self.surface) + 2);
         dabs.iter().all(|d| {
-            let inside = d.x - d.r >= 1 && d.x + d.r <= w - 2 && d.y - d.r >= top && d.y < h;
-            let clear = self
-                .keep_clear
-                .iter()
-                .all(|&(a, b)| d.x + d.r + 2 <= int(a) || int(b) + d.r + 2 <= d.x);
-            let apart = self.dabs.iter().all(|o| {
-                let (dx, dy) = (d.x - o.x, d.y - o.y);
-                let reach = d.r + o.r + gap;
-                dx * dx + dy * dy > reach * reach
-            });
-            inside && clear && apart
+            self.fits_tank_and_devices(d)
+                && self.dabs.iter().all(|o| {
+                    let (dx, dy) = (d.x - o.x, d.y - o.y);
+                    let reach = d.r + o.r + gap;
+                    dx * dx + dy * dy > reach * reach
+                })
         })
+    }
+
+    fn fits_tank_and_devices(&self, d: &Dab) -> bool {
+        let (w, h, top) = (int(self.w), int(self.h), int(self.surface) + 2);
+        let inside = d.x - d.r >= 1 && d.x + d.r <= w - 2 && d.y - d.r >= top && d.y < h;
+        inside
+            && self.keep_clear.iter().all(|dev| {
+                d.x + d.r + 2 <= int(dev.x0)
+                    || int(dev.x1) + d.r + 2 <= d.x
+                    || (self.tall() && (d.y + d.r < int(dev.y0) || int(dev.y1) + d.r <= d.y))
+            })
     }
 
     /// Paints `dabs` of `material` as one glued body, built in `band` if
@@ -263,12 +284,13 @@ impl Site {
         material: MaterialId,
         dabs: &[Dab],
         band: Option<u8>,
-    ) -> Result<(), WorldError> {
+        brush: Brush,
+    ) -> Result<Option<BodyId>, WorldError> {
         let mut body = None;
         world.set_build_band(band);
         for d in dabs {
             let r = u32::try_from(d.r.max(1)).unwrap_or(1);
-            let into = world.paint_into(d.x, d.y, r, material, Brush::Replace, body);
+            let into = world.paint_into(d.x, d.y, r, material, brush, body);
             if let Ok((_, into)) = into {
                 body = into.or(body);
             } else {
@@ -281,7 +303,7 @@ impl Site {
             world.set_anchored(b, true);
         }
         self.dabs.extend_from_slice(dabs);
-        Ok(())
+        Ok(body)
     }
 
     /// The top cell of `material` in column `x`, below the surface.
@@ -416,15 +438,25 @@ fn cling(
             continue;
         }
         let (sp, mature) = species[placed % species.len()];
-        let flip = site.coin();
-        world.set_build_band(band);
-        let put = place(world, sp, (x, y - 1), mature, flip);
-        world.set_build_band(None);
-        if put? {
+        if cling_at(world, site, (x, y - 1), (sp, mature), band)? {
             placed += 1;
         }
     }
     Ok(())
+}
+
+fn cling_at(
+    world: &mut World,
+    site: &mut Site,
+    at: (usize, usize),
+    (species, mature): (PlantSpeciesId, bool),
+    band: Option<u8>,
+) -> Result<bool, WorldError> {
+    let flip = site.coin();
+    world.set_build_band(band);
+    let put = place(world, species, at, mature, flip);
+    world.set_build_band(None);
+    put
 }
 
 /// Shuffles `items` with the layout stream.
@@ -449,7 +481,7 @@ pub(super) fn nature(world: &mut World, plan: Plan) -> Result<(), WorldError> {
     let stone_mat = crate::scene::material(world, stone_name)?;
 
     let (low, high) = site.bed_range(6, 17);
-    let wobble = (site.h / 45).max(1);
+    let wobble = (site.shorter_side() / 45).max(1);
     site.slope(low, high, wobble);
     // The soil climbs the bands to the stems at the high side: band 5 there.
     site.layer(5);
@@ -459,9 +491,13 @@ pub(super) fn nature(world: &mut World, plan: Plan) -> Result<(), WorldError> {
     }
     // A sand beach over the low side's soil on some seeds.
     let beach = site.coin();
-    let beach_from = site.pct_between(68, 76);
+    let beach_from = if site.tall() {
+        site.pct_between(80, 88)
+    } else {
+        site.pct_between(68, 76)
+    };
     if beach {
-        let depth = (site.h / 50).max(2);
+        let depth = (site.shorter_side() / 50).max(2);
         let fade = (site.w / 24).max(2);
         for u in beach_from..site.w {
             let x = site.col(u);
@@ -473,17 +509,18 @@ pub(super) fn nature(world: &mut World, plan: Plan) -> Result<(), WorldError> {
     }
     if include_devices {
         let bubbler = site.coin();
-        site.devices(world, bubbler)?;
+        let columns = if site.tall() { (78, 88) } else { (58, 82) };
+        site.devices(world, bubbler, columns)?;
     }
 
-    let focal = site.pct_between(32, 42);
+    let focal_pct = between(&mut site.rng, 32, 42);
+    let beach = beach.then_some(beach_from).ok_or(beach_from);
+    if site.tall() {
+        return tall::nature(world, &mut site, focal_pct, wood, stone_mat, beach);
+    }
+    let focal = site.across(focal_pct);
     let (wood_span, rock_spans) = nature_hardscape(world, &mut site, focal, wood, stone_mat)?;
-    let stems_end = nature_plants(
-        world,
-        &mut site,
-        focal,
-        beach.then_some(beach_from).ok_or(beach_from),
-    )?;
+    let stems_end = nature_plants(world, &mut site, focal, beach)?;
 
     // Epiphytes and moss on the wood, anubias on the rocks.
     let fern = species(world, "java_fern")?;
@@ -579,7 +616,7 @@ fn nature_hardscape(
         if site.fits(&dabs, 1) {
             let x0 = dabs.iter().map(|d| d.x - d.r).min().unwrap_or(0);
             let x1 = dabs.iter().map(|d| d.x + d.r).max().unwrap_or(0);
-            site.paint(world, wood, &dabs, focal_band)?;
+            site.paint(world, wood, &dabs, focal_band, Brush::Replace)?;
             wood_span = Some(((uint(x0), uint(x1) + 1), focal_band));
             break;
         }
@@ -607,7 +644,7 @@ fn nature_hardscape(
             let dabs = stone(uint(cx), top, hgt, 2 * r, lean);
             if site.fits(&dabs, 1) {
                 let band = site.bands.companion(focal_band);
-                site.paint(world, stone_mat, &dabs, band)?;
+                site.paint(world, stone_mat, &dabs, band, Brush::Replace)?;
                 rock_spans.push(((uint(cx - int(r)), uint(cx + int(r)) + 1), band));
                 break;
             }
@@ -647,7 +684,12 @@ fn nature_plants(
     }
 
     // Rosettes in the middle: an Amazon sword on some seeds, then crypts.
-    let mid_end = beach_from.max(stem_end + 1).min(site.w);
+    let middle = if site.tall() {
+        site.across(64)
+    } else {
+        beach_from
+    };
+    let mid_end = middle.max(stem_end + 1).min(site.w);
     if site.coin() && mid_end > stem_end + 4 {
         let u = between(&mut site.rng, stem_end, mid_end - 1);
         let sp = species(world, "amazon_sword")?;
@@ -670,14 +712,20 @@ fn nature_plants(
             let x = site.col(u);
             root(world, site, crypt, x, false, FRONT)?;
         }
-    } else {
+    }
+    if beach.is_err() || site.tall() {
         let name = if site.coin() {
             "dwarf_hairgrass"
         } else {
             "monte_carlo"
         };
         let carpet = species(world, name)?;
-        for u in (mid_end.saturating_sub(2)..site.w.saturating_sub(1)).step_by(2) {
+        let end = if beach.is_ok() {
+            beach_from
+        } else {
+            site.w - 1
+        };
+        for u in (mid_end.saturating_sub(2)..end).step_by(2) {
             let x = site.col(u);
             // A layered bed too high here for the front bands grades into
             // the carpet with juvenile crypts instead.
@@ -762,7 +810,7 @@ pub(super) fn iwagumi(world: &mut World, plan: Plan) -> Result<(), WorldError> {
     let stone_mat = crate::scene::material(world, stone_name)?;
 
     let (low, high) = site.bed_range(5, 22);
-    let wobble = (site.h / 60).max(1);
+    let wobble = (site.shorter_side() / 60).max(1);
     site.slope(low, high, wobble);
     // The soil rises from band 0 at the glass to band 2 at the stones, so the
     // whole carpet roots in the front bands and nearer soil wraps the stones.
@@ -773,7 +821,12 @@ pub(super) fn iwagumi(world: &mut World, plan: Plan) -> Result<(), WorldError> {
     }
     if include_devices {
         let bubbler = site.coin();
-        site.devices(world, bubbler)?;
+        let columns = if site.tall() { (46, 52) } else { (58, 82) };
+        site.devices(world, bubbler, columns)?;
+    }
+
+    if site.tall() {
+        return tall::iwagumi(world, &mut site, stone_mat);
     }
 
     // The stones lean the same way, with the flow toward the low side.
@@ -791,7 +844,7 @@ pub(super) fn iwagumi(world: &mut World, plan: Plan) -> Result<(), WorldError> {
         let lean = toward_low * int(main_h * between(&mut site.rng, 10, 30) / 100);
         let dabs = stone(mx, site.bed_top(mx), main_h, width, lean);
         if site.fits(&dabs, 1) {
-            site.paint(world, stone_mat, &dabs, focal_band)?;
+            site.paint(world, stone_mat, &dabs, focal_band, Brush::Replace)?;
             main = Some((main_h, width));
             break;
         }
@@ -832,7 +885,7 @@ pub(super) fn iwagumi(world: &mut World, plan: Plan) -> Result<(), WorldError> {
             let dabs = stone(x, site.bed_top(x), hgt, width, lean);
             if site.fits(&dabs, 1) {
                 let band = site.bands.companion(focal_band);
-                site.paint(world, stone_mat, &dabs, band)?;
+                site.paint(world, stone_mat, &dabs, band, Brush::Replace)?;
                 break;
             }
         }
@@ -884,7 +937,7 @@ pub(super) fn dutch(world: &mut World, plan: Plan) -> Result<(), WorldError> {
     }
     if include_devices {
         let bubbler = site.coin();
-        site.devices(world, bubbler)?;
+        site.devices(world, bubbler, (58, 82))?;
     }
 
     // Street widths: about a seventh of the tank each, narrower in big
@@ -896,7 +949,7 @@ pub(super) fn dutch(world: &mut World, plan: Plan) -> Result<(), WorldError> {
     let mut u = 0;
     let mut since_rosette = 1;
     let mut stem_i = 0;
-    if site.coin() {
+    if site.tall() || site.coin() {
         // A tall vallisneria backdrop against the high side's glass.
         let width = target * between(&mut site.rng, 50, 80) / 100;
         streets.push((Street::Rosettes("vallisneria", 3), width));
@@ -983,7 +1036,7 @@ fn layered_dutch(
     }
     if include_devices {
         let bubbler = site.coin();
-        site.devices(world, bubbler)?;
+        site.devices(world, bubbler, (58, 82))?;
     }
 
     // Set the carpet first so the taller plants cannot crowd it out.
@@ -1003,7 +1056,7 @@ fn layered_dutch(
     while start < site.w - 1 {
         let width = (target * between(&mut site.rng, 75, 125) / 100).max(6);
         let end = (start + width).min(site.w - 1);
-        let name = if street == 0 && site.water_rows() >= 90 && site.coin() {
+        let name = if street == 0 && site.water_rows() >= 90 && (site.tall() || site.coin()) {
             "vallisneria"
         } else {
             stems[street % stems.len()]
@@ -1112,12 +1165,13 @@ fn terraces(site: &mut Site, low: usize, high: usize) {
         }
     }
     let span = site.w / steps.max(1);
-    let wobble = bed_profile(&mut site.rng, site.w, 0, (site.h / 90).max(1));
+    let wobble = (site.shorter_side() / 90).max(1);
+    let wobble = bed_profile(&mut site.rng, site.w, 0, wobble);
     // Never more than a third of the water, wobble included, like `slope`.
     let cap = if site.layered {
         high
     } else {
-        (site.water_rows() / 3).max(low)
+        site.bed_cap.max(low)
     };
     for x in 0..site.w {
         let u = if site.high_left { x } else { site.w - 1 - x };
