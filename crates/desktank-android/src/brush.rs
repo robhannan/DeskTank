@@ -78,7 +78,13 @@ impl Brush {
     }
 
     fn cell(&self, tank: &Tank, size: (u32, u32), p: (f64, f64)) -> (i64, i64) {
-        let (x, y) = tank.layout(size).cell_at(p.0, p.1);
+        let (x, y) = if tank.camera().is_some() {
+            let (x, y) = tank.screen_to_grid(size, p);
+            #[allow(clippy::cast_possible_truncation)] // floor selects the cell under the touch
+            (x.floor() as i64, y.floor() as i64)
+        } else {
+            tank.layout(size).cell_at(p.0, p.1)
+        };
         // As on the web, bound the work of an off-surface drag.
         let pad = i64::from(self.tools.radius()) + 1;
         let clamp = |v: i64, len: usize| {

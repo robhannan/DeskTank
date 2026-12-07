@@ -25,6 +25,8 @@ pub struct Drawable {
     pub kind: HostKind,
     /// Surface size in pixels.
     pub size: (u32, u32),
+    /// The Activity is in split-screen or another multi-window mode.
+    pub multi_window: bool,
 }
 
 /// A callback the Kotlin shim forwards over JNI.
@@ -45,6 +47,8 @@ pub enum Event {
     Started(HostKind),
     /// `DreamService.onDreamingStopped` or `Activity.onPause`.
     Stopped,
+    /// The Activity's current multi-window mode, reported on resume and on changes.
+    MultiWindowMode(bool),
 }
 
 /// One host's surface and running state.
@@ -53,6 +57,7 @@ pub struct Lifecycle {
     /// The surface exists; its size once known (zero until `surfaceChanged`).
     surface: Option<(u32, u32)>,
     running: Option<HostKind>,
+    multi_window: bool,
 }
 
 impl Lifecycle {
@@ -64,6 +69,7 @@ impl Lifecycle {
             Event::SurfaceDestroyed => self.surface = None,
             Event::Started(kind) => self.running = Some(kind),
             Event::Stopped => self.running = None,
+            Event::MultiWindowMode(enabled) => self.multi_window = enabled,
         }
     }
 
@@ -81,10 +87,15 @@ impl Lifecycle {
     }
 
     /// Draws only while running with a surface of nonzero size (SPEC §3.6).
-    fn drawable(&self, id: HostId) -> Option<Drawable> {
+    pub(crate) fn drawable(&self, id: HostId) -> Option<Drawable> {
         let kind = self.running?;
         let size = self.surface.filter(|&(w, h)| w > 0 && h > 0)?;
-        Some(Drawable { id, kind, size })
+        Some(Drawable {
+            id,
+            kind,
+            size,
+            multi_window: self.multi_window,
+        })
     }
 }
 
@@ -142,6 +153,7 @@ mod tests {
             id,
             kind: HostKind::Dream,
             size,
+            multi_window: false,
         }
     }
 
@@ -238,6 +250,7 @@ mod tests {
             id: 2,
             kind: HostKind::App,
             size: HD,
+            multi_window: false,
         };
         assert_eq!(d.active(), Some(app));
         assert_eq!(

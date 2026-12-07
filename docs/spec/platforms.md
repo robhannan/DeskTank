@@ -377,9 +377,13 @@ over the keyguard while charging).
 - **Tank shape** (#572). The saved grid determines the shape. A grid with
   more rows than columns is tall. A phone's Activity requests
   `sensorPortrait` for tall tanks and `sensorLandscape` for wide tanks
-  before attaching its surface. It waits for a matching surface size
-  before creating or drawing the tank. New tanks default to wide. Until
-  A3's New tank screen (#404), use
+  using the last known shape and updates the request when the save
+  finishes loading. If the surface still differs after about 1.5 s,
+  the Activity crops and pans to fill it using the Dream's camera policy.
+  It does this immediately in multi-window mode. A surface resize keeps
+  the saved tank and its grid. New tanks default to wide, including when
+  the Dream draws first without a save. Until A3's New tank screen
+  (#404), use
   `adb shell am start -n io.github.robhannan.desktank/.DeskTankActivity --es tank_shape tall`
   or pass `wide`. A different shape starts a fresh tank after saving the
   previous one in the rotating `before-shape-change` backups. The last

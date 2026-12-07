@@ -80,6 +80,8 @@ internal object Native {
 
     @JvmStatic external fun stopped(id: Long)
 
+    @JvmStatic external fun multiWindowMode(id: Long, enabled: Boolean)
+
     /** One pointer sample in surface pixels and milliseconds since boot (uptime). */
     @JvmStatic external fun touch(
         id: Long,

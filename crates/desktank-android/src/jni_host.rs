@@ -30,8 +30,8 @@ use crate::brush::Brush;
 use crate::persist::{Persistence, start_world};
 use crate::touch::{Touch, TouchEvent};
 use crate::{
-    Drawable, Event, HostId, HostKind, Hosts, SEED, TankShape, TourPrefs, backend_order,
-    log_enabled, log_override, tour_seed, tv_grid,
+    Drawable, Event, HostId, HostKind, Hosts, ROTATION_GRACE, SEED, TankShape, TourPrefs,
+    backend_order, can_draw, log_enabled, log_override, tour_seed, tv_grid,
 };
 
 /// Logcat tag for everything this crate logs, wgpu's lines included.
@@ -142,6 +142,34 @@ struct HostSurface {
     surface: TankSurface,
     /// When the surface was created, until its first frame is logged.
     created_at: Option<Instant>,
+    /// The first observation of a drawable but mismatched Activity surface.
+    mismatch_since: Option<Duration>,
+}
+
+impl HostSurface {
+    fn update_rotation_wait(
+        &mut self,
+        host: Option<Drawable>,
+        shape: TankShape,
+        television: bool,
+        now: Duration,
+    ) {
+        let waiting = host.is_some_and(|h| {
+            !can_draw(
+                shape,
+                television,
+                h.kind,
+                h.size,
+                Duration::ZERO,
+                h.multi_window,
+            )
+        });
+        if waiting {
+            self.mismatch_since.get_or_insert(now);
+        } else {
+            self.mismatch_since = None;
+        }
+    }
 }
 
 /// The render thread's state.
@@ -232,23 +260,30 @@ impl Host {
         }
     }
 
-    fn active(&self) -> Option<Drawable> {
+    fn active(&self, now: Duration) -> Option<Drawable> {
         self.hosts.active_if(|host| {
-            // While Android rotates the Activity, its previous surface
-            // size can still arrive or be registered as drawable.
-            self.surfaces.contains_key(&host.id)
-                && (self.settings.television
-                    || host.kind == HostKind::Dream
-                    || self.shape.matches_surface(host.size))
+            self.surfaces.get(&host.id).is_some_and(|surface| {
+                can_draw(
+                    self.shape,
+                    self.settings.television,
+                    host.kind,
+                    host.size,
+                    surface
+                        .mismatch_since
+                        .map_or(Duration::ZERO, |at| now.saturating_sub(at)),
+                    host.multi_window,
+                )
+            })
         })
     }
 
     fn apply(&mut self, Command { id, callback }: Command) {
-        let previous = self.active();
+        let previous = self.active(self.settings.now());
         let event = match callback {
             Callback::Touch(event, at) => {
                 if let Some(host) = previous.filter(|h| h.id == id && h.kind == HostKind::App) {
-                    self.apply_touch(host.size, event, at);
+                    self.prepare_active(host);
+                    self.touch_actions(host.size, |touch, emit| touch.handle(event, at, emit));
                 }
                 return;
             }
@@ -306,7 +341,16 @@ impl Host {
             s.surface.resize(gpu, width, height);
         }
         self.hosts.handle(id, event);
-        let active = self.active();
+        let now = self.settings.now();
+        if let Some(surface) = self.surfaces.get_mut(&id) {
+            surface.update_rotation_wait(
+                self.hosts.get(id).and_then(|h| h.drawable(id)),
+                self.shape,
+                self.settings.television,
+                now,
+            );
+        }
+        let active = self.active(now);
         if previous.map(|h| h.id) != active.map(|h| h.id) {
             self.drawn = None;
             if let Some(old) = previous.filter(|h| h.kind == HostKind::App) {
@@ -343,6 +387,7 @@ impl Host {
                     HostSurface {
                         surface,
                         created_at: Some(created_at),
+                        mismatch_since: None,
                     },
                 );
             }
@@ -452,6 +497,16 @@ impl Host {
         self.brush = None;
         self.touch = Touch::default();
         self.drawn = None;
+        let now = self.settings.now();
+        for (&id, surface) in &mut self.surfaces {
+            surface.mismatch_since = None;
+            surface.update_rotation_wait(
+                self.hosts.get(id).and_then(|h| h.drawable(id)),
+                self.shape,
+                self.settings.television,
+                now,
+            );
+        }
     }
 
     fn init_tank(&mut self, size: (u32, u32)) {
@@ -487,11 +542,6 @@ impl Host {
         }
     }
 
-    fn apply_touch(&mut self, size: (u32, u32), event: TouchEvent, at: Duration) {
-        self.init_tank(size);
-        self.touch_actions(size, |touch, emit| touch.handle(event, at, emit));
-    }
-
     fn cancel_touch(&mut self, size: (u32, u32)) {
         self.touch_actions(size, |touch, emit| touch.cancel(emit));
     }
@@ -515,8 +565,17 @@ impl Host {
     /// Advances and draws the active host's tank. Returns the next wake
     /// time, or `None` to idle until a callback.
     fn frame(&mut self) -> Option<Duration> {
-        let active = self.active()?;
-        self.init_tank(active.size);
+        let now = self.settings.now();
+        let rotation_wake = self
+            .surfaces
+            .values()
+            .filter_map(|surface| surface.mismatch_since.map(|start| start + ROTATION_GRACE))
+            .filter(|&deadline| deadline > now)
+            .min();
+        let Some(active) = self.active(now) else {
+            return rotation_wake;
+        };
+        self.prepare_active(active);
         let now = self.settings.now();
         if active.kind == HostKind::App {
             self.touch_actions(active.size, |touch, emit| touch.advance(now, emit));
@@ -529,27 +588,60 @@ impl Host {
             if let Some(tank) = &mut self.tank {
                 tank.pause();
             }
-            return self.active().filter(|h| h.id != active.id).map(|_| now);
+            return self
+                .active(now)
+                .filter(|h| h.id != active.id)
+                .map(|_| now)
+                .or(rotation_wake);
         }
-        wake_at.map(|wake| self.touch.deadline().map_or(wake, |touch| wake.min(touch)))
+        wake_at
+            .into_iter()
+            .chain(self.touch.deadline())
+            .chain(rotation_wake)
+            .min()
+    }
+
+    fn prepare_active(&mut self, active: Drawable) {
+        if self.drawn == Some(active) {
+            return;
+        }
+        if let Some(old) = self
+            .drawn
+            .filter(|h| h.id != active.id && h.kind == HostKind::App)
+        {
+            self.cancel_touch(old.size);
+        }
+        self.init_tank(active.size);
+        let Some(tank) = &mut self.tank else {
+            return;
+        };
+        let dream = active.kind == HostKind::Dream;
+        let fallback =
+            !self.settings.television && !dream && !self.shape.matches_surface(active.size);
+        if fallback {
+            let (w, h) = active.size;
+            let reason = if active.multi_window {
+                "multi-window"
+            } else {
+                "rotation grace elapsed"
+            };
+            log::info!(
+                "Activity orientation fallback: {:?} tank covers {w}x{h} ({reason})",
+                self.shape
+            );
+        }
+        tank.set_saver_mode(dream);
+        tank.set_target_size(active.size);
+        tank.set_cover_on_shape_mismatch(fallback || (dream && !self.settings.television));
+        tank.set_tour(self.dream_tour.filter(|_| dream));
+        tank.invalidate();
+        self.drawn = Some(active);
     }
 
     fn draw_active(&mut self, active: Drawable, now: Duration) -> Option<Duration> {
         let tank = self.tank.as_mut()?;
         let (_, gpu) = self.gpu.as_ref()?;
         let s = self.surfaces.get_mut(&active.id)?;
-        if self.drawn != Some(active) {
-            // A different host or size needs a frame on this surface.
-            let dream = active.kind == HostKind::Dream;
-            tank.set_saver_mode(dream);
-            // The camera tour is the Dream's alone, and the size is known
-            // before its first frame.
-            tank.set_target_size(active.size);
-            tank.set_cover_on_shape_mismatch(dream && !self.settings.television);
-            tank.set_tour(self.dream_tour.filter(|_| dream));
-            tank.invalidate();
-            self.drawn = Some(active);
-        }
         let request = tank.tick(now);
         if active.kind == HostKind::App
             && let Some(brush) = &mut self.brush
@@ -752,6 +844,21 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_stopped<'local>(
     id: jlong,
 ) {
     forward(&mut env, id, Callback::Lifecycle(Event::Stopped));
+}
+
+/// `Native.multiWindowMode(id, enabled)`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_multiWindowMode<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    enabled: jboolean,
+) {
+    forward(
+        &mut env,
+        id,
+        Callback::Lifecycle(Event::MultiWindowMode(enabled)),
+    );
 }
 
 /// `Native.setOled(id, enabled)`.

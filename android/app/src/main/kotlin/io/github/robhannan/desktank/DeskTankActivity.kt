@@ -3,6 +3,7 @@ package io.github.robhannan.desktank
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.view.MotionEvent
@@ -73,6 +74,12 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
     override fun onResume() {
         super.onResume()
         Native.started(token, app = true, tour = false, tourCard = false)
+        Native.multiWindowMode(token, isInMultiWindowMode)
+    }
+
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        Native.multiWindowMode(token, isInMultiWindowMode)
     }
 
     override fun onPause() {

@@ -26,6 +26,8 @@ mod jni_host;
 use desktank_render::{TourSettings, even_scale, wgpu};
 use desktank_sim::{MaterialError, MaterialTable, World, WorldConfig, WorldError, scene};
 use log::{Level, LevelFilter};
+#[cfg(any(target_os = "android", test))]
+use std::time::Duration;
 
 pub use lifecycle::{Drawable, Event, HostId, HostKind, Hosts, Lifecycle};
 
@@ -40,6 +42,9 @@ const SCALES: (u32, u32) = (2, 8);
 const MIN_SIDE: u32 = 16;
 /// The web's cap on either grid side, also used on phones.
 const PHONE_MAX_SIDE: u32 = 2048;
+
+#[cfg(any(target_os = "android", test))]
+const ROTATION_GRACE: Duration = Duration::from_millis(1500);
 
 /// Seed for a new tank, the desktop's default.
 pub const SEED: u64 = 7;
@@ -150,6 +155,23 @@ impl TankShape {
             }
         }
     }
+}
+
+/// Give Android time to rotate a phone Activity to the tank's shape.
+#[cfg(any(target_os = "android", test))]
+fn can_draw(
+    shape: TankShape,
+    television: bool,
+    kind: HostKind,
+    size: (u32, u32),
+    waited: Duration,
+    multi_window: bool,
+) -> bool {
+    television
+        || kind == HostKind::Dream
+        || shape.matches_surface(size)
+        || multi_window
+        || waited >= ROTATION_GRACE
 }
 
 /// The grid for a new tank on a `width`×`height` pixel surface (SPEC §3.6):
@@ -324,6 +346,30 @@ mod tests {
         assert!(TankShape::Tall.matches_surface((1080, 2400)));
         assert!(!TankShape::Tall.matches_surface((2400, 1080)));
         assert!(!TankShape::Wide.matches_surface((1080, 2400)));
+    }
+
+    #[test]
+    fn phones_wait_for_activity_rotation_with_a_bounded_escape() {
+        use HostKind::{App, Dream};
+        use TankShape::{Tall, Wide};
+
+        let start = Duration::ZERO;
+        let almost = ROTATION_GRACE.saturating_sub(Duration::from_millis(1));
+        let portrait = (1080, 2400);
+        let landscape = (2400, 1080);
+        let square = (1080, 1080);
+
+        assert!(can_draw(Wide, true, App, portrait, start, false));
+        assert!(can_draw(Wide, false, Dream, portrait, start, false));
+        assert!(can_draw(Tall, false, Dream, landscape, start, false));
+        assert!(can_draw(Tall, false, App, portrait, start, false));
+        assert!(can_draw(Wide, false, App, landscape, start, false));
+        assert!(can_draw(Wide, false, App, square, start, false));
+        assert!(!can_draw(Tall, false, App, square, almost, false));
+        assert!(can_draw(Tall, false, App, square, ROTATION_GRACE, false));
+        assert!(!can_draw(Wide, false, App, portrait, almost, false));
+        assert!(can_draw(Wide, false, App, portrait, ROTATION_GRACE, false));
+        assert!(can_draw(Wide, false, App, portrait, start, true));
     }
 
     #[test]
