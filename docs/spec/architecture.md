@@ -262,6 +262,13 @@ Linux numbers are recorded and tracked, but not gated in v1.
 - GPU frame time;
 - RSS.
 
+The tick budget also holds at the creature cap (#437): `cargo bench -p
+desktank-sim --bench tick -- mixed_at_cap` times a planted tank with every
+species stocked to the default cap of 60, with every need in play, at about
+0.13 ms a tick on an M3 Max (the 30-creature `settled_with_fish` is about
+0.03 ms, a bare settled tank 0.005 ms). A unit test bounds the creatures'
+search work per tick (`needs::tests::mixed`) rather than wall time.
+
 Any PR that touches the simulation, render loop, pacing or assets
 includes before-and-after numbers.
 
