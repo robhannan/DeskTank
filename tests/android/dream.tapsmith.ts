@@ -73,15 +73,18 @@ afterAll(async () => {
   await writeFile(`${OUT}/logcat-crash.txt`, crash);
 });
 
-test("the Dream starts, draws the full tank and ends on a key", async ({ device }) => {
+test("the Dream draws with the tour off and ends on a key", async ({ device }) => {
   await setTour(false);
+  const started = await logcatTime();
   // IDreamManager.dream(): the shell user may call it, unlike
   // `cmd dreams start-dreaming` (PROGRESS, A0).
   await shell("service", "call", "dreams", "1");
   await expect.poll(currentDream, { timeout: 30_000 }).toBe(DREAM_FULL);
   // The first draw compiles the pipelines (seconds on a device). Fail at
   // once, with the lines, if the app crashes meanwhile.
-  expect((await waitForFirstFrame("Dream", logStart, 120_000)).camera).toBe(false);
+  const frame = await waitForFirstFrame("Dream", started, 120_000);
+  // The wide tank still uses the crop camera for a portrait Dream.
+  expect(frame.camera).toBe(frame.height > frame.width);
 
   // The tank is drawn: mostly water, with sand along the bottom. The Dream
   // window fades in over what was on screen, so poll until the frame

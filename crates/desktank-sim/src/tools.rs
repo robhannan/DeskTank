@@ -110,6 +110,81 @@ pub enum PaletteItem {
     Tool(Tool),
 }
 
+impl PaletteItem {
+    /// The item kind and asset name used by frontends. Unavailable assets
+    /// have an empty name.
+    #[must_use]
+    pub fn kind_and_name(self, world: &World) -> (&'static str, &str) {
+        match self {
+            Self::Material(m) => (
+                "material",
+                world.materials().get(m).map_or("", |m| m.name.as_str()),
+            ),
+            Self::Tool(Tool::Place(p)) => {
+                let kind = if p.device().is_some() {
+                    "device"
+                } else {
+                    "ornament"
+                };
+                (kind, p.name())
+            }
+            Self::Tool(Tool::AddCreature(s)) => {
+                world.species().get(s).map_or(("creature", ""), |s| {
+                    let kind = if s.live_food { "live_food" } else { "creature" };
+                    (kind, s.name.as_str())
+                })
+            }
+            Self::Tool(Tool::Plant(s)) => (
+                "plant",
+                world.plant_species().get(s).map_or("", |s| s.name.as_str()),
+            ),
+            Self::Tool(tool) => (
+                "tool",
+                match tool {
+                    Tool::Scoop => "scoop",
+                    Tool::Glue => "glue",
+                    Tool::Net => "net",
+                    Tool::Inspect => "inspect",
+                    Tool::Magnify => "magnify",
+                    Tool::Pour | Tool::Place(_) | Tool::AddCreature(_) | Tool::Plant(_) => "pour",
+                },
+            ),
+        }
+    }
+
+    /// The swatch as `#rrggbb`, or an empty string for items without one.
+    #[must_use]
+    pub fn swatch(self, world: &World) -> String {
+        let table = world.materials();
+        let colour = match self {
+            Self::Material(m) => table.get(m).map(|m| m.colour),
+            Self::Tool(Tool::Place(p)) => table
+                .id(p.material_name())
+                .and_then(|id| table.get(id))
+                .map(|m| m.colour),
+            Self::Tool(Tool::AddCreature(s)) => world.species().get(s).map(|s| s.colour),
+            Self::Tool(Tool::Plant(s)) => world
+                .plant_species()
+                .get(s)
+                .map(crate::PlantSpecies::colour),
+            Self::Tool(_) => None,
+        };
+        colour.map_or_else(String::new, |[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"))
+    }
+
+    /// The plant description, or an empty string for other items.
+    #[must_use]
+    pub fn description(self, world: &World) -> &str {
+        match self {
+            Self::Tool(Tool::Plant(s)) => world
+                .plant_species()
+                .get(s)
+                .map_or("", |s| s.description.as_str()),
+            _ => "",
+        }
+    }
+}
+
 /// A pointer button, as the host maps it: left (or a one-finger touch) is
 /// primary, right (or two fingers) secondary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -458,11 +533,19 @@ impl Tools {
     /// items, sub-category after sub-category.
     #[must_use]
     pub fn palette(world: &World) -> Vec<PaletteItem> {
+        Self::palette_with_paths(world)
+            .map(|(_, item)| item)
+            .collect()
+    }
+
+    /// The flat palette with the category path for each item.
+    pub fn palette_with_paths(
+        world: &World,
+    ) -> impl Iterator<Item = (PalettePath, PaletteItem)> + use<> {
         Self::palette_tree(world)
             .into_iter()
             .flat_map(|tab| tab.subs)
-            .flat_map(|sub| sub.items)
-            .collect()
+            .flat_map(|sub| sub.items.into_iter().map(move |item| (sub.path, item)))
     }
 
     /// The selected tool.

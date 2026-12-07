@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- TV first, phones too (D23): neither a TV nor a touchscreen is required. -->
     <uses-feature
@@ -12,6 +13,15 @@
     <uses-feature
         android:glEsVersion="0x00030000"
         android:required="true" />
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+
+    <queries>
+        <intent>
+            <action android:name="android.settings.DREAM_SETTINGS" />
+        </intent>
+    </queries>
 
     <application
         android:allowBackup="false"
@@ -39,6 +49,13 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".SettingsActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:exported="true"
+            android:label="@string/settings"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+
         <!-- The screensaver. Only the system may bind it (BIND_DREAM_SERVICE),
              and the intent filter lists it in Settings and for
              `screensaver_components`. -->
@@ -47,6 +64,9 @@
             android:exported="true"
             android:label="@string/dream_name"
             android:permission="android.permission.BIND_DREAM_SERVICE">
+            <meta-data
+                android:name="android.service.dream"
+                android:resource="@xml/dream" />
             <intent-filter>
                 <action android:name="android.service.dreams.DreamService" />
                 <category android:name="android.intent.category.DEFAULT" />

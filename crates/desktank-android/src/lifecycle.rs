@@ -86,10 +86,15 @@ impl Lifecycle {
         self.running.is_some()
     }
 
+    /// The nonzero surface size, including while its host is paused.
+    pub(crate) fn surface_size(&self) -> Option<(u32, u32)> {
+        self.surface.filter(|&(w, h)| w > 0 && h > 0)
+    }
+
     /// Draws only while running with a surface of nonzero size (SPEC §3.6).
     pub(crate) fn drawable(&self, id: HostId) -> Option<Drawable> {
         let kind = self.running?;
-        let size = self.surface.filter(|&(w, h)| w > 0 && h > 0)?;
+        let size = self.surface_size()?;
         Some(Drawable {
             id,
             kind,

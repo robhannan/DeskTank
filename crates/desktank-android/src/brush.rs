@@ -19,6 +19,12 @@ impl Brush {
         }
     }
 
+    pub fn select(&mut self, item: PaletteItem, tank: &mut Tank) {
+        self.tools.leave(tank.world_mut());
+        self.tools.select(item);
+        self.sync_cursor(tank);
+    }
+
     /// Applies an action and reports whether it changed the saved world.
     pub fn apply(&mut self, action: TouchAction, tank: &mut Tank, size: (u32, u32)) -> bool {
         let outcome = match action {

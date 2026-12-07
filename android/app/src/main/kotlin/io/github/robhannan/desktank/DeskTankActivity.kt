@@ -1,23 +1,32 @@
 package io.github.robhannan.desktank
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.widget.FrameLayout
+import android.widget.ImageButton
 import java.util.function.IntConsumer
 
 /** The launcher host for the shared tank. Rust handles all touch gestures. */
 class DeskTankActivity : Activity(), SurfaceHolder.Callback {
     private val token = Native.nextToken()
+    private val television by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) }
     private var orientationRequest = 0
+    private var menu: AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -28,17 +37,63 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
             (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
         val freshIntent = intent.takeIf { fresh }
         Native.applyOled(this, token, freshIntent)
+        Native.applyEasyMode(this, token)
         requestedOrientation = requestTankOrientation(freshIntent)
         attachTankView()
         enterImmersiveMode()
     }
 
     private fun attachTankView() {
-        val view = SurfaceView(this)
-        view.holder.addCallback(this)
-        // Give the callback coordinates relative to the surface view.
-        view.setOnTouchListener { _, event -> handleTouch(event) }
-        setContentView(view)
+        val tank = SurfaceView(this).apply {
+            holder.addCallback(this@DeskTankActivity)
+            // Give the callback coordinates relative to the surface view.
+            setOnTouchListener { _, event -> handleTouch(event) }
+        }
+        val button = ImageButton(this).apply {
+            setImageResource(R.drawable.ic_tank_menu)
+            contentDescription = getString(R.string.tank_menu)
+            tooltipText = contentDescription
+            setOnClickListener { openMenu() }
+        }
+        val buttonSize = dp(48)
+        val position = FrameLayout.LayoutParams(buttonSize, buttonSize, Gravity.TOP or Gravity.END)
+        val margin = dp(if (television) 32 else 12)
+        position.topMargin = margin
+        position.marginEnd = margin
+        setContentView(FrameLayout(this).apply {
+            addView(tank, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(button, position)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                setOnApplyWindowInsetsListener { _, insets ->
+                    val cutout = insets.getInsets(WindowInsets.Type.displayCutout())
+                    val end = if (layoutDirection == View.LAYOUT_DIRECTION_RTL) cutout.left else cutout.right
+                    position.topMargin = margin + cutout.top
+                    position.marginEnd = margin + end
+                    button.layoutParams = position
+                    insets
+                }
+            }
+        })
+    }
+
+    private fun openMenu() {
+        if (menu != null) return
+        menu = tankMenu(
+            onSelect = { Native.select(token, it) },
+            onSettings = { startActivity(Intent(this, SettingsActivity::class.java)) },
+        ).apply {
+            setOnDismissListener { menu = null }
+            show()
+        }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val keyCode = event.keyCode
+        if (keyCode != KeyEvent.KEYCODE_MENU && (!television || keyCode !in TV_SELECT_KEYS)) {
+            return super.dispatchKeyEvent(event)
+        }
+        if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) openMenu()
+        return true
     }
 
     /** `singleTask` delivers a later `am start` to the existing Activity. */
@@ -46,6 +101,7 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         super.onNewIntent(intent)
         setIntent(intent)
         Native.applyOled(this, token, intent)
+        Native.applyEasyMode(this, token)
         requestTankOrientation(intent)
     }
 
@@ -73,6 +129,7 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onResume() {
         super.onResume()
+        Native.applyPendingScale(this, token)
         Native.started(token, app = true, tour = false, tourCard = false)
         Native.multiWindowMode(token, isInMultiWindowMode)
     }
@@ -85,6 +142,11 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
     override fun onPause() {
         Native.stopped(token)
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        menu?.dismiss()
+        super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -136,5 +198,9 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
             else -> return false
         }
         return true
+    }
+
+    private companion object {
+        val TV_SELECT_KEYS = setOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A)
     }
 }

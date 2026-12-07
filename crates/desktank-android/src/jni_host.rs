@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Mutex, Once, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -20,18 +20,19 @@ use std::time::{Duration, Instant};
 use desktank_render::{Gpu, GpuOptions, Tank, TankConfig, TankSurface, TourSettings, wgpu};
 use desktank_sim::{World, scene};
 use jni::errors::ThrowRuntimeExAndDefault;
-use jni::objects::{Global, JClass, JObject, JString, Reference as _};
-use jni::sys::{jboolean, jfloat, jint, jlong};
-use jni::{EnvUnowned, JValue, JavaVM, jni_sig, jni_str};
+use jni::objects::{Global, JClass, JObject, JObjectArray, JString, Reference as _};
+use jni::sys::{jboolean, jfloat, jint, jlong, jobjectArray};
+use jni::{Env, EnvUnowned, JValue, JavaVM, jni_sig, jni_str};
 use log::{Level, LevelFilter};
 use ndk::native_window::NativeWindow;
 
 use crate::brush::Brush;
-use crate::persist::{Persistence, start_world};
+use crate::palette::Palette;
+use crate::persist::{BEFORE_SCALE_CHANGE, BEFORE_SHAPE_CHANGE, Persistence, start_world};
 use crate::touch::{Touch, TouchEvent};
 use crate::{
-    Drawable, Event, HostId, HostKind, Hosts, ROTATION_GRACE, SEED, TankShape, TourPrefs,
-    backend_order, can_draw, log_enabled, log_override, tour_seed, tv_grid,
+    CellScale, Drawable, Event, Grid, HostId, HostKind, Hosts, NewWorldError, ROTATION_GRACE, SEED,
+    TankShape, TourPrefs, backend_order, can_draw, log_enabled, log_override, tour_seed,
 };
 
 /// Logcat tag for everything this crate logs, wgpu's lines included.
@@ -53,10 +54,29 @@ static RENDER: Mutex<Option<Sender<Command>>> = Mutex::new(None);
 static SETTINGS: OnceLock<Settings> = OnceLock::new();
 /// The Activity can start with Wide while the render thread loads the save.
 static TANK_IS_TALL: AtomicBool = AtomicBool::new(false);
+/// The built-in asset palette is available even before the render thread starts.
+static PALETTE: OnceLock<Result<Palette, NewWorldError>> = OnceLock::new();
+/// A negative value means the brush still uses its default material, sand.
+static SELECTED: AtomicI32 = AtomicI32::new(-1);
+
+fn palette() -> Option<&'static Palette> {
+    PALETTE
+        .get_or_init(|| {
+            let result = Palette::builtin();
+            if let Err(e) = &result {
+                log::error!("could not load the palette: {e}");
+            }
+            result
+        })
+        .as_ref()
+        .ok()
+}
 
 struct Settings {
     files_dir: PathBuf,
     television: bool,
+    backend: Option<String>,
+    scale: CellScale,
     /// Relates Android's uptime clock (`MotionEvent` timestamps) to `Instant`.
     uptime: Duration,
     epoch: Instant,
@@ -82,10 +102,43 @@ enum Callback {
     Touch(TouchEvent, Duration),
     /// OLED mode on or off for the shared tank.
     Oled(bool),
+    EasyMode(bool),
+    Select(jint),
+    NewTank(jint, IntReply),
     /// Resolve the Activity's orientation once the save or replacement is ready.
-    TankShape(Option<String>, JavaVM, Global<JObject<'static>>),
+    TankShape(Option<String>, IntReply),
     /// The Dream's tour preferences, sent just before it starts.
     Tour(TourPrefs),
+}
+
+/// A Java `IntConsumer` retained until the render thread resolves the request.
+struct IntReply {
+    vm: JavaVM,
+    target: Global<JObject<'static>>,
+}
+
+impl IntReply {
+    fn new(env: &mut Env<'_>, target: JObject<'_>) -> jni::errors::Result<Self> {
+        Ok(Self {
+            vm: env.get_java_vm()?,
+            target: env.new_global_ref(target)?,
+        })
+    }
+
+    fn send(self, value: jint) {
+        let result = self.vm.attach_current_thread(|env| {
+            env.call_method(
+                &self.target,
+                jni_str!("accept"),
+                jni_sig!((int) -> void),
+                &[JValue::Int(value)],
+            )?;
+            Ok::<_, jni::errors::Error>(())
+        });
+        if let Err(e) = result {
+            log::warn!("could not report the tank change: {e}");
+        }
+    }
 }
 
 fn millis(time: jlong) -> Duration {
@@ -193,6 +246,11 @@ struct Host {
     /// OLED mode (true black water and air), from the shim's saved flag; kept
     /// here because it can arrive before the tank exists.
     oled: bool,
+    /// Keep a loaded world's setting until Kotlin sends the saved preference.
+    easy_mode: Option<bool>,
+    scale: CellScale,
+    /// A replacement requested before a surface has a usable size.
+    pending_tank: Option<(CellScale, IntReply)>,
     /// The tour the Dream runs (D29): from the preferences it last started
     /// with, seeded once per start so a resize doesn't restart the tour.
     dream_tour: Option<TourSettings>,
@@ -256,6 +314,9 @@ impl Host {
             touch: Touch::default(),
             brush: None,
             oled: false,
+            easy_mode: None,
+            scale: settings.scale,
+            pending_tank: None,
             dream_tour: None,
         }
     }
@@ -294,20 +355,21 @@ impl Host {
                 }
                 return;
             }
-            Callback::TankShape(extra, vm, reply) => {
+            Callback::EasyMode(enabled) => {
+                self.set_easy_mode(enabled);
+                return;
+            }
+            Callback::Select(index) => {
+                self.select(index);
+                return;
+            }
+            Callback::NewTank(scale, reply) => {
+                self.request_new_tank(id, scale, reply);
+                return;
+            }
+            Callback::TankShape(extra, reply) => {
                 self.apply_tank_shape(extra.as_deref());
-                let result = vm.attach_current_thread(|env| {
-                    env.call_method(
-                        &reply,
-                        jni_str!("accept"),
-                        jni_sig!((int) -> void),
-                        &[JValue::Int(i32::from(self.shape == TankShape::Tall))],
-                    )?;
-                    Ok::<_, jni::errors::Error>(())
-                });
-                if let Err(e) = result {
-                    log::warn!("could not report the tank orientation: {e}");
-                }
+                reply.send(i32::from(self.shape == TankShape::Tall));
                 return;
             }
             Callback::Tour(prefs) => {
@@ -412,7 +474,7 @@ impl Host {
         }
         let property = system_property(BACKEND_PROPERTY);
         let mut errors = Vec::new();
-        for &backends in backend_order(property.as_deref()) {
+        for &backends in backend_order(property.as_deref(), self.settings.backend.as_deref()) {
             let mut desc =
                 wgpu::InstanceDescriptor::new_with_display_handle(Box::new(AndroidDisplay));
             desc.backends = backends;
@@ -446,12 +508,13 @@ impl Host {
             let info = gpu.adapter.get_info();
             log::info!(
                 "adapter: backend={:?} name={:?} type={:?} driver={:?} driver_info={:?} \
-                 (property {BACKEND_PROPERTY}={property:?}; failed before it: {errors:?})",
+                 (property {BACKEND_PROPERTY}={property:?}, preference={:?}; failed before it: {errors:?})",
                 info.backend,
                 info.name,
                 info.device_type,
                 info.driver,
-                info.driver_info
+                info.driver_info,
+                self.settings.backend,
             );
             // wgpu's default handler panics, which aborts the app. A surface
             // Android has already destroyed (a release that outlived
@@ -472,23 +535,9 @@ impl Host {
         let Some(shape) = self.shape.replacement(extra, self.settings.television) else {
             return;
         };
-        if let Some(world) = self
-            .tank
-            .as_ref()
-            .map(Tank::world)
-            .or(self.saved_world.as_ref())
-        {
-            let Some(persist) = &self.persistence else {
-                log::warn!("tank shape unchanged: the current tank has no backup store");
-                return;
-            };
-            match persist.backup_for_shape_change(world) {
-                Ok(path) => log::info!("tank shape backup: {}", path.display()),
-                Err(e) => {
-                    log::warn!("tank shape unchanged: could not back up the current tank: {e}");
-                    return;
-                }
-            }
+        if let Err(e) = self.backup_current(BEFORE_SHAPE_CHANGE) {
+            log::warn!("tank shape unchanged: {e}");
+            return;
         }
         self.shape = shape;
         TANK_IS_TALL.store(shape == TankShape::Tall, Ordering::Relaxed);
@@ -509,36 +558,152 @@ impl Host {
         }
     }
 
+    fn current_world(&self) -> Option<&World> {
+        self.tank
+            .as_ref()
+            .map(Tank::world)
+            .or(self.saved_world.as_ref())
+    }
+
+    fn backup_current(&self, name: &str) -> Result<(), String> {
+        let Some(world) = self.current_world() else {
+            return Ok(());
+        };
+        let persist = self
+            .persistence
+            .as_ref()
+            .ok_or("the current tank has no backup store")?;
+        let path = persist
+            .backup_for_change(world, name)
+            .map_err(|e| format!("could not back up the current tank: {e}"))?;
+        log::info!("tank backup: {}", path.display());
+        Ok(())
+    }
+
+    fn select(&mut self, index: jint) {
+        let Some(item) = palette().and_then(|p| p.item(index)) else {
+            return;
+        };
+        if let (Some(brush), Some(tank)) = (&mut self.brush, &mut self.tank) {
+            brush.select(item, tank);
+        }
+        SELECTED.store(index, Ordering::Relaxed);
+    }
+
+    fn set_easy_mode(&mut self, enabled: bool) {
+        self.easy_mode = Some(enabled);
+        if let Some(tank) = &mut self.tank
+            && tank.world().easy_mode() != enabled
+        {
+            tank.world_mut().set_easy_mode(enabled);
+            if let Some(persist) = &mut self.persistence {
+                persist.mark_edited();
+            }
+        }
+    }
+
+    fn request_new_tank(&mut self, id: HostId, scale: jint, reply: IntReply) {
+        let Some(scale) = CellScale::from_pref(scale) else {
+            reply.send(0);
+            return;
+        };
+        if let Some((_, previous)) = self.pending_tank.take() {
+            previous.send(0);
+        }
+        let size = self.hosts.get(id).and_then(crate::Lifecycle::surface_size);
+        if let Some(size) = size.filter(|_| self.surfaces.contains_key(&id)) {
+            self.apply_new_tank(size, scale, reply);
+        } else {
+            self.pending_tank = Some((scale, reply));
+        }
+    }
+
+    fn apply_new_tank(&mut self, size: (u32, u32), scale: CellScale, reply: IntReply) {
+        match self.replace_tank(size, scale) {
+            Ok(()) => reply.send(1),
+            Err(e) => {
+                log::warn!("new tank refused: {e}");
+                reply.send(0);
+            }
+        }
+    }
+
+    fn replace_tank(&mut self, size: (u32, u32), scale: CellScale) -> Result<(), String> {
+        self.backup_current(BEFORE_SCALE_CHANGE)?;
+        let mut world = start_world(None, self.grid(size, scale)).map_err(|e| e.to_string())?;
+        let easy_mode = self
+            .easy_mode
+            .or_else(|| self.current_world().map(World::easy_mode));
+        world.set_easy_mode(easy_mode.unwrap_or_default());
+        if let Some(persist) = &mut self.persistence {
+            persist
+                .save_replacement(&world, self.settings.now())
+                .map_err(|e| format!("could not save the new tank: {e}"))?;
+        }
+        self.scale = scale;
+        self.saved_world = None;
+        self.install_world(world);
+        Ok(())
+    }
+
+    fn grid(&self, size: (u32, u32), scale: CellScale) -> Grid {
+        if self.settings.television {
+            scale.tv_grid(size)
+        } else {
+            self.shape.phone_grid(size, scale)
+        }
+    }
+
     fn init_tank(&mut self, size: (u32, u32)) {
+        if let Some((scale, reply)) = self.pending_tank.take() {
+            self.apply_new_tank(size, scale, reply);
+        }
         if self.tank.is_some() {
             return;
         }
-        let grid = if self.settings.television {
-            tv_grid(size.0, size.1)
-        } else {
-            self.shape.phone_grid(size)
-        };
+        let grid = self.grid(size, self.scale);
         let saved = self.saved_world.take();
         let new_phone_tank = saved.is_none() && !self.settings.television;
         match start_world(saved, grid) {
-            Ok(world) => {
-                self.shape = TankShape::from_grid(world.width(), world.height());
-                TANK_IS_TALL.store(self.shape == TankShape::Tall, Ordering::Relaxed);
+            Ok(mut world) => {
+                if let Some(enabled) = self.easy_mode
+                    && world.easy_mode() != enabled
+                {
+                    world.set_easy_mode(enabled);
+                    if let Some(persist) = &mut self.persistence {
+                        persist.mark_edited();
+                    }
+                }
                 if new_phone_tank && let Some(persist) = &mut self.persistence {
                     // Persist the new grid before drawing it. Two different
                     // worlds can start at the same tick.
                     persist.mark_edited();
                     persist.save(&world, "new tank", self.settings.now());
                 }
-                match scene::material(&world, "sand") {
-                    Ok(sand) => self.brush = Some(Brush::new(sand)),
-                    Err(e) => log::error!("touch tools unavailable: {e}"),
-                }
-                let mut tank = Tank::new(world, TankConfig::default());
-                tank.set_oled(self.oled);
-                self.tank = Some(tank);
+                self.install_world(world);
             }
             Err(e) => log::error!("no tank: {e}"),
+        }
+    }
+
+    fn install_world(&mut self, world: World) {
+        self.shape = TankShape::from_grid(world.width(), world.height());
+        TANK_IS_TALL.store(self.shape == TankShape::Tall, Ordering::Relaxed);
+        self.brush = match scene::material(&world, "sand") {
+            Ok(sand) => Some(Brush::new(sand)),
+            Err(e) => {
+                log::error!("touch tools unavailable: {e}");
+                None
+            }
+        };
+        let mut tank = Tank::new(world, TankConfig::default());
+        tank.set_oled(self.oled);
+        self.tank = Some(tank);
+        self.touch = Touch::default();
+        self.drawn = None;
+        let selected = SELECTED.load(Ordering::Relaxed);
+        if selected >= 0 {
+            self.select(selected);
         }
     }
 
@@ -698,7 +863,7 @@ fn system_property(name: &str) -> Option<String> {
         .filter(|p| !p.is_empty())
 }
 
-/// `Native.init(path, television, uptimeMs)`.
+/// `Native.init(path, television, uptimeMs, backend, scale)`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_robhannan_desktank_Native_init<'local>(
     mut env: EnvUnowned<'local>,
@@ -706,16 +871,89 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_init<'local>(
     path: JString<'local>,
     television: jboolean,
     uptime_ms: jlong,
+    backend: JString<'local>,
+    scale: jint,
 ) {
     let epoch = Instant::now();
     env.with_env(|env| -> jni::errors::Result<()> {
         let settings = Settings {
             files_dir: PathBuf::from(path.try_to_string(env)?),
             television,
+            backend: (!backend.is_null())
+                .then(|| backend.try_to_string(env))
+                .transpose()?,
+            scale: CellScale::from_pref(scale).unwrap_or_default(),
             uptime: millis(uptime_ms),
             epoch,
         };
         let _ = SETTINGS.set(settings);
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// `Native.palette()` returns a Java string array in simulation palette order.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_palette<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+) -> jobjectArray {
+    env.with_env(|env| -> jni::errors::Result<jobjectArray> {
+        init_logging();
+        let entries = palette().map_or(&[][..], |p| p.entries.as_slice());
+        let array = JObjectArray::<JString>::new(env, entries.len(), JString::null())?;
+        for (index, (_, row)) in entries.iter().enumerate() {
+            let value = env.new_string(row)?;
+            array.set_element(env, index, &value)?;
+            env.delete_local_ref(value);
+        }
+        Ok(array.into_raw())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// `Native.selected()` reads the last published palette index.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_selected<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+) -> jint {
+    env.with_env(|_| -> jni::errors::Result<jint> {
+        let selected = SELECTED.load(Ordering::Relaxed);
+        if selected >= 0 {
+            return Ok(selected);
+        }
+        init_logging();
+        Ok(palette().map_or(-1, |p| p.sand_index))
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// `Native.select(id, index)` applies the palette item before subsequent touches.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_select<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    index: jint,
+) {
+    forward(&mut env, id, Callback::Select(index));
+}
+
+/// `Native.newTank(id, scale, resolved)` waits for a surface if necessary.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_newTank<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    scale: jint,
+    resolved: JObject<'local>,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        post(Command {
+            id,
+            callback: Callback::NewTank(scale, IntReply::new(env, resolved)?),
+        });
         Ok(())
     })
     .resolve::<ThrowRuntimeExAndDefault>();
@@ -739,7 +977,7 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_tankIsTall<'loca
             .transpose()?;
         post(Command {
             id,
-            callback: Callback::TankShape(extra, env.get_java_vm()?, env.new_global_ref(resolved)?),
+            callback: Callback::TankShape(extra, IntReply::new(env, resolved)?),
         });
         Ok(TANK_IS_TALL.load(Ordering::Relaxed))
     })
@@ -870,6 +1108,17 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_setOled<'local>(
     enabled: jboolean,
 ) {
     forward(&mut env, id, Callback::Oled(enabled));
+}
+
+/// `Native.setEasyMode(id, enabled)`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_setEasyMode<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    enabled: jboolean,
+) {
+    forward(&mut env, id, Callback::EasyMode(enabled));
 }
 
 /// `Native.touch(id, action, pointerId, x, y, eventTimeMs, density)`.

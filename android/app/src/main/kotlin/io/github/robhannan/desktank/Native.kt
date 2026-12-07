@@ -2,9 +2,13 @@ package io.github.robhannan.desktank
 
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.Surface
+import android.widget.Toast
 import java.util.concurrent.atomic.AtomicLong
 import java.util.function.IntConsumer
 
@@ -19,35 +23,44 @@ internal object Native {
 
     private val tokens = AtomicLong()
     private var initialized = false
+    private var replacingTank = false
+
+    private const val PREFS = "desktank"
+    const val BACKEND = "backend"
+    const val SCALE = "scale"
+    const val PENDING_SCALE = "pending_scale"
+    const val EASY_MODE = "easy_mode"
+    const val OLED = "oled"
 
     fun nextToken(): Long = tokens.incrementAndGet()
 
-    /** Called from each host's onCreate, on the main thread. */
+    fun preferences(context: Context): SharedPreferences =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    /** Called on the main thread. Backend changes take effect on the next app process start. */
     @Synchronized
     fun initialize(context: Context) {
         if (!initialized) {
             val television = context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
-            init(context.filesDir.absolutePath, television, SystemClock.uptimeMillis())
+            val prefs = preferences(context)
+            init(
+                context.filesDir.absolutePath,
+                television,
+                SystemClock.uptimeMillis(),
+                prefs.getString(BACKEND, "auto"),
+                prefs.getInt(SCALE, 0),
+            )
             initialized = true
         }
     }
 
-    private const val PREFS = "desktank"
-    private const val OLED = "oled"
-
     /**
-     * Passes the OLED-mode flag (true black water and air; off by default) to
-     * Rust. Until there is a settings screen (#404) it is set over adb:
-     * `am start -n io.github.robhannan.desktank/.DeskTankActivity --ez oled true`
-     * stores the extra in SharedPreferences, so the Dream reads it too.
-     * Pass the Activity's `intent` to take an `oled` extra; a Dream passes none.
-     * Only a boolean extra (`--ez`) counts: any other type reads back as both
-     * defaults, so it is ignored rather than quietly turning OLED off. The
-     * launcher Activity is exported, so another app could set this too; it is
-     * cosmetic, and the settings screen (#404) replaces the extra.
+     * Passes the saved OLED-mode flag to Rust. The launcher also accepts a
+     * boolean `--ez oled` extra for adb and stores it in the shared preferences.
+     * A mistyped extra reads back as both defaults and leaves the flag alone.
      */
     fun applyOled(context: Context, id: Long, intent: Intent? = null) {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = preferences(context)
         if (intent != null && intent.hasExtra(OLED)) {
             val value = intent.getBooleanExtra(OLED, false)
             if (value == intent.getBooleanExtra(OLED, true)) {
@@ -57,9 +70,66 @@ internal object Native {
         setOled(id, prefs.getBoolean(OLED, false))
     }
 
+    fun applyEasyMode(context: Context, id: Long) {
+        setEasyMode(id, preferences(context).getBoolean(EASY_MODE, false))
+    }
+
+    /** Appearance and easy mode are shared by all hosts. Settings can open before either one. */
+    fun applyLivePreference(context: Context, key: String) {
+        if (!initialized) return
+        if (key == OLED) applyOled(context, 0) else applyEasyMode(context, 0)
+    }
+
+    /** A drawable host supplies the grid size. Commit the scale once Rust has saved the new tank. */
+    fun applyPendingScale(context: Context, id: Long) {
+        val prefs = preferences(context)
+        val scale = prefs.getInt(PENDING_SCALE, -1)
+        if (scale < 0 || replacingTank) return
+        replacingTank = true
+        val app = context.applicationContext
+        val main = Handler(Looper.getMainLooper())
+        newTank(id, scale, IntConsumer { result ->
+            main.post {
+                replacingTank = false
+                val pending = prefs.getInt(PENDING_SCALE, -1)
+                val edit = prefs.edit()
+                if (pending == scale) edit.remove(PENDING_SCALE)
+                if (result == 1) {
+                    edit.putInt(SCALE, scale)
+                } else {
+                    Toast.makeText(app, R.string.scale_failed, Toast.LENGTH_LONG).show()
+                }
+                edit.apply()
+                if (pending != scale) applyPendingScale(app, id)
+            }
+        })
+    }
+
     @JvmStatic private external fun setOled(id: Long, enabled: Boolean)
 
-    @JvmStatic private external fun init(path: String, television: Boolean, uptimeMs: Long)
+    @JvmStatic private external fun init(
+        path: String,
+        television: Boolean,
+        uptimeMs: Long,
+        backend: String?,
+        scale: Int,
+    )
+
+    /** Rows in palette order, each with tab-separated label, category path, colour and description. */
+    @JvmStatic external fun palette(): Array<String>
+
+    @JvmStatic external fun select(id: Long, index: Int)
+
+    /** Last palette index selected by the render thread, initially the sand entry. */
+    @JvmStatic external fun selected(): Int
+
+    @JvmStatic private external fun setEasyMode(id: Long, enabled: Boolean)
+
+    /**
+     * Scale is 0 for auto or even from 2 to 8. Waits for a usable surface if needed.
+     * [resolved] runs on the render thread with 1 if replaced or 0 if refused.
+     */
+    @JvmStatic private external fun newTank(id: Long, scale: Int, resolved: IntConsumer)
 
     /** Returns the last published shape and reports the resolved shape from the render thread. */
     @JvmStatic external fun tankIsTall(id: Long, requested: String?, resolved: IntConsumer): Boolean

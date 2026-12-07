@@ -391,7 +391,7 @@ impl WebTank {
         self.palette
             .iter()
             .map(|&item| {
-                let (kind, name) = self.describe(item);
+                let (kind, name) = item.kind_and_name(self.tank.world());
                 format!("{kind} {name}")
             })
             .collect()
@@ -416,15 +416,9 @@ impl WebTank {
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = paletteDescriptions))]
     #[must_use]
     pub fn palette_descriptions(&self) -> Vec<String> {
-        let plants = self.tank.world().plant_species();
         self.palette
             .iter()
-            .map(|&item| match item {
-                PaletteItem::Tool(Tool::Plant(s)) => plants
-                    .get(s)
-                    .map_or_else(String::new, |s| s.description.clone()),
-                _ => String::new(),
-            })
+            .map(|item| item.description(self.tank.world()).to_owned())
             .collect()
     }
 
@@ -433,28 +427,9 @@ impl WebTank {
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = paletteColours))]
     #[must_use]
     pub fn palette_colours(&self) -> Vec<String> {
-        let world = self.tank.world();
-        let table = world.materials();
         self.palette
             .iter()
-            .map(|&item| {
-                let colour = match item {
-                    PaletteItem::Material(m) => table.get(m).map(|m| m.colour),
-                    PaletteItem::Tool(Tool::Place(p)) => table
-                        .id(p.material_name())
-                        .and_then(|id| table.get(id))
-                        .map(|m| m.colour),
-                    PaletteItem::Tool(Tool::AddCreature(s)) => {
-                        world.species().get(s).map(|s| s.colour)
-                    }
-                    PaletteItem::Tool(Tool::Plant(s)) => world
-                        .plant_species()
-                        .get(s)
-                        .map(desktank_sim::PlantSpecies::colour),
-                    PaletteItem::Tool(_) => None,
-                };
-                colour.map_or_else(String::new, |[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"))
-            })
+            .map(|item| item.swatch(self.tank.world()))
             .collect()
     }
 
@@ -1506,11 +1481,7 @@ impl WebTank {
             .materials()
             .id("sand")
             .ok_or_else(|| "no sand material".to_owned())?;
-        let (categories, palette) = Tools::palette_tree(&world)
-            .into_iter()
-            .flat_map(|tab| tab.subs)
-            .flat_map(|sub| sub.items.into_iter().map(move |i| (sub.path, i)))
-            .unzip();
+        let (categories, palette) = Tools::palette_with_paths(&world).unzip();
         let mut tank = Tank::new(world, TankConfig::default());
         // The palette is DOM, below the canvas, so the card sits nearest it.
         tank.set_card_anchor(CardAnchor::Bottom);
@@ -1571,58 +1542,6 @@ impl WebTank {
         };
         let world = self.tank.world();
         (clamp(cx, world.width()), clamp(cy, world.height()))
-    }
-
-    /// Kind and name of a palette item, as [`WebTank::palette`] lists it.
-    fn describe(&self, item: PaletteItem) -> (&'static str, String) {
-        let table = self.tank.world().materials();
-        match item {
-            PaletteItem::Material(m) => (
-                "material",
-                table.get(m).map_or_else(String::new, |m| m.name.clone()),
-            ),
-            PaletteItem::Tool(Tool::Place(p)) => {
-                let kind = if p.device().is_some() {
-                    "device"
-                } else {
-                    "ornament"
-                };
-                (kind, p.name().to_owned())
-            }
-            PaletteItem::Tool(Tool::AddCreature(s)) => {
-                let species = self.tank.world().species().get(s);
-                (
-                    // Live food is poured from Food › Live, a pinch a
-                    // click.
-                    if species.is_some_and(|s| s.live_food) {
-                        "live_food"
-                    } else {
-                        "creature"
-                    },
-                    species.map_or_else(String::new, |s| s.name.clone()),
-                )
-            }
-            PaletteItem::Tool(Tool::Plant(s)) => (
-                "plant",
-                self.tank
-                    .world()
-                    .plant_species()
-                    .get(s)
-                    .map_or_else(String::new, |s| s.name.clone()),
-            ),
-            PaletteItem::Tool(t) => (
-                "tool",
-                match t {
-                    Tool::Scoop => "scoop",
-                    Tool::Glue => "glue",
-                    Tool::Net => "net",
-                    Tool::Inspect => "inspect",
-                    Tool::Magnify => "magnify",
-                    Tool::Pour | Tool::Place(_) | Tool::AddCreature(_) | Tool::Plant(_) => "pour",
-                }
-                .to_owned(),
-            ),
-        }
     }
 
     /// Records a tool outcome: shows edits made while paused, keeps the
