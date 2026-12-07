@@ -135,7 +135,8 @@ impl TankShape {
         match self {
             Self::Wide => phone_grid(long, short),
             Self::Tall => {
-                let mut grid = phone_grid(short, long);
+                let mut grid = phone_grid(long, short);
+                grid.cells = (grid.cells.1, grid.cells.0);
                 if grid.cells.0 == grid.cells.1 {
                     // The scale or side limits can round a nearly square
                     // surface to a square grid, which would reload as wide.
@@ -154,7 +155,8 @@ impl TankShape {
 /// The grid for a new tank on a `width`×`height` pixel surface (SPEC §3.6):
 /// the largest even scale (2 to 8) at which [`TV_CELLS`] fit, and as many
 /// cells as cover the surface at that scale. 1080p gives 4× and 480×270
-/// cells, 4K 8× and the same cells. TV tanks are always wide.
+/// cells, 4K 8× and the same cells. The longer side is used as the width
+/// so TV tanks always use a landscape grid.
 #[must_use]
 pub fn tv_grid(width: u32, height: u32) -> Grid {
     let (width, height) = (width.max(height), width.min(height));
@@ -327,10 +329,21 @@ mod tests {
     #[test]
     fn phone_grid_uses_the_requested_shape_in_either_surface_orientation() {
         for size in [(1080, 2400), (2400, 1080)] {
-            assert_eq!(TankShape::Wide.phone_grid(size), phone_grid(2400, 1080));
-            assert_eq!(TankShape::Tall.phone_grid(size), phone_grid(1080, 2400));
+            assert_eq!(
+                TankShape::Wide.phone_grid(size),
+                Grid {
+                    scale: 6,
+                    cells: (400, 180)
+                }
+            );
+            assert_eq!(
+                TankShape::Tall.phone_grid(size),
+                Grid {
+                    scale: 6,
+                    cells: (180, 400)
+                }
+            );
         }
-        assert_eq!(TankShape::Tall.phone_grid((1080, 2400)).cells, (540, 1200));
         for size in [(1, 1), (640, 641), (u32::MAX, u32::MAX)] {
             let (width, height) = TankShape::Tall.phone_grid(size).cells;
             assert!(width >= MIN_SIDE && height > width && height <= 2048);

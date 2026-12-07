@@ -366,10 +366,12 @@ over the keyguard while charging).
   and at 4K the same tank is drawn at 8×, so a tank looks the same on any
   TV. Kotlin passes the device's TV status at initialization. Phones use
   the web's width rule (§3.5), with sides clamped to 16–2048 cells. A new
-  tank takes its grid from the first drawable surface with its dimensions
-  ordered to suit the tank's shape, and keeps it across display changes
-  and host handoffs. Rendering uses the largest even scale that fits, or
-  1× when needed.
+  tank takes its grid from the first drawable surface. On phones, compute
+  the scale and grid with the longer side as the width, then swap the
+  cell counts for a tall tank. A 1080×2400 surface gives 400×180 cells
+  wide or 180×400 cells tall, both at 6×. The tank keeps its grid across
+  display changes and host handoffs. Rendering uses the largest even
+  scale that fits, or 1× when needed.
   *A0:* both 4K TVs tried give the Dream a 1920×1080 surface when their UI
   runs at 1080p.
 - **Tank shape** (#572). The saved grid determines the shape. A grid with
@@ -380,9 +382,11 @@ over the keyguard while charging).
   A3's New tank screen (#404), use
   `adb shell am start -n io.github.robhannan.desktank/.DeskTankActivity --es tank_shape tall`
   or pass `wide`. A different shape starts a fresh tank after saving the
-  previous one in the rotating `before-shape-change` backup slot. A
-  matching shape keeps the current tank. Android TV only creates wide
-  tanks and ignores the extra.
+  previous one in the rotating `before-shape-change` backups. The last
+  three shape changes are kept. A fourth drops the oldest backup. If the
+  fresh tank fails to save, the previous save remains and can return on
+  relaunch. A matching shape keeps the current tank. Android TV only
+  creates wide tanks and ignores the extra.
 - **Screensaver** (the Dream):
   - full screen, non-interactive (`isInteractive = false`), so any key or
     touch ends it, as a screensaver should; no tools or cheats (D20), and
