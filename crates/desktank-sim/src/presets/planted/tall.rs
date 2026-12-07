@@ -2,8 +2,8 @@
 //! foothills follow the tank width, leaving room to swim around it.
 
 use super::{
-    Dab, FRONT, Site, between, cling_at, fill_banded, int, line, nature_midground, nature_plants,
-    root, species, spread, stone, uint,
+    BACK, Dab, FRONT, MID, Site, between, cling_at, dutch_root, fill_banded, int, line, root,
+    species, spread, stone, uint,
 };
 use crate::material::MaterialId;
 use crate::plants::PlantSpeciesId;
@@ -44,12 +44,15 @@ fn contour(
         .collect()
 }
 
-/// Find ledges and sides at chosen heights, including under the canopy.
+/// Plant the ledges and sides of each limb or ridge visible at a given row.
+/// Stagger the side on successive rows, leaving bare hardscape between patches.
 fn climb(
     world: &mut World,
     site: &mut Site,
     body: BodyId,
-    tiers: &[(usize, (PlantSpeciesId, bool))],
+    plants: &[(PlantSpeciesId, bool)],
+    spacing: usize,
+    headroom: usize,
 ) -> Result<(), WorldError> {
     let Some(piece) = world.body(body) else {
         return Ok(());
@@ -57,32 +60,52 @@ fn climb(
     let water = crate::scene::material(world, "water")?;
     let bounds = piece.bounds;
     let band = site.layered.then_some(piece.bands.0);
-    for (i, &(pct, plant)) in tiers.iter().enumerate() {
-        let target = bounds.y0 + (bounds.y1 - bounds.y0) * pct / 100;
-        let from_left = (i % 2 == 0) == site.high_left;
-        'tier: for ledge in [true, false] {
-            for y in target.saturating_sub(4).max(bounds.y0 - 1)..(target + 5).min(bounds.y1) {
-                for offset in 0..bounds.x1 - bounds.x0 {
-                    let edge = if from_left {
-                        bounds.x0 + offset
-                    } else {
-                        bounds.x1 - 1 - offset
-                    };
-                    let (x, rock_y) = if ledge {
-                        (edge, y + 1)
-                    } else if from_left {
-                        (edge - 1, y)
-                    } else {
-                        (edge + 1, y)
-                    };
-                    if world.body_at(edge, rock_y) == Some(body)
-                        && world.cell(x, y).is_some_and(|c| c.material == water)
-                        && cling_at(world, site, (x, y), plant, band)?
-                    {
-                        break 'tier;
-                    }
-                }
+    let rows = bounds.y0.saturating_sub(1)..bounds.y1;
+    for (i, y) in rows.step_by(spacing).enumerate() {
+        let mut x = bounds.x0.saturating_sub(1);
+        let end = (bounds.x1 + 1).min(site.w);
+        let outward = if (i % 2 == 0) == site.high_left {
+            -1
+        } else {
+            1
+        };
+        let plant = plants[i % plants.len()];
+        while x < end {
+            let attached = [(x, y + 1), (uint(int(x) - outward), y)]
+                .into_iter()
+                .any(|(sx, sy)| world.body_at(sx, sy) == Some(body));
+            if attached
+                && y >= site.surface + headroom
+                && (y - headroom..=y)
+                    .all(|row| world.cell(x, row).is_some_and(|c| c.material == water))
+                && cling_at(world, site, (x, y), plant, band)?
+            {
+                x += spacing / 2;
+            } else {
+                x += 1;
             }
+        }
+    }
+    Ok(())
+}
+
+/// Fill gaps in the foreground after the rosettes are in, including the
+/// high side wherever the carpet can root on the bed in front of the stones.
+fn carpet(
+    world: &mut World,
+    site: &mut Site,
+    sand: std::ops::Range<usize>,
+) -> Result<(), WorldError> {
+    let grass = species(world, "dwarf_hairgrass")?;
+    let monte = species(world, "monte_carlo")?;
+    for u in 1..site.w - 1 {
+        if !sand.contains(&u) {
+            let plant = if (u / 12).is_multiple_of(3) {
+                grass
+            } else {
+                monte
+            };
+            root(world, site, plant, site.col(u), true, FRONT)?;
         }
     }
     Ok(())
@@ -97,7 +120,6 @@ pub(super) fn nature(
     beach: Result<usize, usize>,
 ) -> Result<(), WorldError> {
     let spider = site.coin();
-    let focal = site.across(f);
     let band = site.bands.focal();
     let dabs = tall_wood(site, f, spider)
         .filter(|dabs| dabs.iter().all(|d| site.fits_tank_and_devices(d)));
@@ -114,7 +136,7 @@ pub(super) fn nature(
         let x = site.col(site.across(uint(int(f) + offset)));
         let width = site.across(radius) * 2;
         let height = site.across(height).min(site.water_rows() / 5);
-        let lean = (int(x) - int(site.col(focal))) / 3;
+        let lean = (int(x) - int(site.col(site.across(f)))) / 3;
         let dabs = stone(x, site.bed_top(x), height, width, lean);
         let band = site.bands.companion(band);
         if dabs.iter().all(|d| site.fits_tank_and_devices(d))
@@ -124,49 +146,37 @@ pub(super) fn nature(
         }
     }
 
-    let reach = nature_plants(world, site, focal, beach)?;
-    if site.layered {
-        nature_midground(world, site, reach)?;
-    }
-
     let fern = (species(world, "java_fern")?, true);
     let anubias = (species(world, "anubias")?, true);
-    let moss = (
-        species(
-            world,
-            if site.coin() {
-                "java_moss"
-            } else {
-                "christmas_moss"
-            },
-        )?,
-        false,
-    );
+    let moss = (species(world, "christmas_moss")?, false);
     if let Some(body) = trunk {
-        climb(
-            world,
-            site,
-            body,
-            &[
-                (13, anubias),
-                (23, fern),
-                (35, anubias),
-                (49, fern),
-                (68, anubias),
-                (82, fern),
-                (7, moss),
-                (19, moss),
-                (31, moss),
-                (43, moss),
-                (58, moss),
-                (72, moss),
-                (90, moss),
-            ],
-        )?;
+        climb(world, site, body, &[fern, anubias, fern], 11, 4)?;
+        climb(world, site, body, &[moss], 12, 0)?;
     }
     for body in mound {
-        climb(world, site, body, &[(12, anubias), (32, moss)])?;
+        climb(world, site, body, &[anubias, fern], 7, 3)?;
+        climb(world, site, body, &[moss], 7, 0)?;
     }
+
+    let crypt = species(world, "cryptocoryne")?;
+    let sword = species(world, "amazon_sword")?;
+    let stem = species(world, "hygrophila")?;
+    // Put crowns in the pockets between the root flare and the stones,
+    // alternating taller groups and low plants towards the beach.
+    for u in (site.across(5)..site.across(93)).step_by(7) {
+        let tall = u <= site.across(85) && (u / 7).is_multiple_of(3);
+        let plant = if tall { sword } else { crypt };
+        for v in u..(u + 7).min(site.w - 1) {
+            if root(world, site, plant, site.col(v), true, MID)? {
+                break;
+            }
+        }
+    }
+    for u in (site.across(8)..site.across(f + 6)).step_by(9) {
+        root(world, site, stem, site.col(u), true, BACK)?;
+    }
+    let sand = beach.map_or(0..0, |start| start.midpoint(site.w)..site.w);
+    carpet(world, site, sand)?;
     Ok(())
 }
 
@@ -289,8 +299,9 @@ pub(super) fn iwagumi(
     }
 
     let main_band = site.bands.focal();
+    let anubias = (species(world, "anubias")?, true);
     let moss = (species(world, "java_moss")?, false);
-    let christmas = (species(world, "christmas_moss")?, false);
+    let christmas = (species(world, "christmas_moss")?, true);
     for (top, band, profile) in [
         (between(&mut site.rng, 60, 63), main_band, &MAIN_RIDGE),
         (
@@ -305,20 +316,8 @@ pub(super) fn iwagumi(
         if site.fits(&dabs, 0)
             && let Some(body) = site.paint(world, rock, &dabs, band, Brush::Replace)?
         {
-            climb(
-                world,
-                site,
-                body,
-                &[
-                    (6, christmas),
-                    (17, moss),
-                    (29, christmas),
-                    (44, moss),
-                    (57, christmas),
-                    (72, moss),
-                    (83, christmas),
-                ],
-            )?;
+            climb(world, site, body, &[anubias], 19, 3)?;
+            climb(world, site, body, &[christmas, moss], 10, 0)?;
         }
     }
     for (across, radius, height) in [(12, 7, 16), (37, 6, 10), (89, 6, 12)] {
@@ -335,21 +334,71 @@ pub(super) fn iwagumi(
         if dabs.iter().all(|d| site.fits_tank_and_devices(d)) {
             let band = site.bands.companion(main_band);
             if let Some(body) = site.paint(world, rock, &dabs, band, Brush::Pour)? {
-                climb(world, site, body, &[(20, christmas)])?;
+                climb(world, site, body, &[anubias], 7, 3)?;
+                climb(world, site, body, &[christmas], 7, 0)?;
             }
         }
     }
-    let grass = species(
-        world,
-        if site.coin() {
-            "dwarf_hairgrass"
+    let crypt = species(world, "cryptocoryne")?;
+    for (lo, hi) in [(3, 44), (56, 98)] {
+        let end = site.across(hi);
+        for u in (site.across(lo)..end).step_by(8) {
+            for v in u..(u + 8).min(end) {
+                if root(world, site, crypt, site.col(v), true, MID)? {
+                    break;
+                }
+            }
+        }
+    }
+    // Let the carpet spill a few cells onto each edge of the sand.
+    carpet(world, site, site.across(45)..site.across(56))
+}
+
+/// Taller, mature plants form the rear streets of both kinds of portrait
+/// Dutch tank. In a flat tank the shorter streets step down across the
+/// terraces; depth bands give the layered tank a shelf in front of them.
+pub(super) fn dutch(world: &mut World, site: &mut Site) -> Result<(), WorldError> {
+    let carpet = species(world, "monte_carlo")?;
+    let width = (site.w / 7).clamp(8, 56);
+    let rear = ["vallisneria", "hygrophila", "cabomba", "ludwigia"];
+    let middle = ["cryptocoryne", "bacopa", "ludwigia"];
+    let mut start = 1;
+    let mut i = 0;
+    while start < site.w - 1 {
+        let street_width = width * between(&mut site.rng, 85, 115) / 100;
+        let end = (start + street_width).min(site.w - 1);
+        // On a flat grid, reserve the downhill end of each street for
+        // shorter plants, so their tops break the outline of the rear row.
+        let rear_end = if site.layered {
+            end
         } else {
-            "monte_carlo"
-        },
-    )?;
+            start + (end - start).div_ceil(2)
+        };
+        let tall = site.layered || start < site.across(78);
+        let sp = species(world, rear[i % rear.len()])?;
+        for u in (start..rear_end).step_by(5) {
+            root(world, site, sp, site.col(u), tall, (6, 7))?;
+        }
+
+        let mid_start = if site.layered { start } else { rear_end };
+        let mid = middle[i % middle.len()];
+        let sp = species(world, mid)?;
+        for u in (mid_start..end).step_by(4) {
+            if site.layered {
+                dutch_root(world, site, sp, u, 3, mid == "cryptocoryne")?;
+            } else {
+                root(world, site, sp, site.col(u), false, MID)?;
+            }
+        }
+        start = end + 1;
+        i += 1;
+    }
+
     for u in (1..site.w - 1).step_by(2) {
-        if !(start..end).contains(&u) {
-            root(world, site, grass, site.col(u), true, FRONT)?;
+        if site.layered {
+            dutch_root(world, site, carpet, u, 1, true)?;
+        } else {
+            root(world, site, carpet, site.col(u), true, FRONT)?;
         }
     }
     Ok(())

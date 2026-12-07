@@ -18,8 +18,8 @@ use crate::material::MaterialId;
 use crate::rng::splitmix64;
 use crate::species::CELLS_PER_CM;
 use crate::{
-    BodyId, Brush, DEFAULT_CREATURE_CAP, DEFAULT_TIME_RATIO, DEPTH_BANDS, DeviceKind,
-    MaterialTable, Placeable, Rect, World, WorldConfig, WorldError,
+    Brush, DEFAULT_CREATURE_CAP, DEFAULT_TIME_RATIO, DEPTH_BANDS, DeviceKind, MaterialTable,
+    Placeable, Rect, World, WorldConfig, WorldError,
 };
 
 /// A starter layout for a new tank.
@@ -503,16 +503,12 @@ fn place_ornament(
 /// The Artificial preset: gravel bed, (optionally) devices, one ornament,
 /// then rocks.
 fn artificial(world: &mut World, plan: Plan) -> Result<(), WorldError> {
-    let Plan {
-        seed,
-        include_devices,
-        ..
-    } = plan;
+    let include_devices = plan.include_devices;
     let mut bands = Bands::new(plan, 0);
     let (w, h) = (world.width(), world.height());
     let gravel = crate::scene::material(world, "clown_vomit_gravel")?;
     let rock = crate::scene::material(world, "rock")?;
-    let mut rng = Pcg32::new(splitmix64(seed ^ LAYOUT_SALT), 0x5ced);
+    let mut rng = Pcg32::new(splitmix64(plan.seed ^ LAYOUT_SALT), 0x5ced);
 
     // A gentle bed, never more than a third of the water so small tanks
     // keep room above it.
@@ -540,9 +536,9 @@ fn artificial(world: &mut World, plan: Plan) -> Result<(), WorldError> {
     let mut keep_clear: Vec<(usize, usize)> = Vec::new();
     // Devices keep their default depth, against the back glass.
     world.set_build_band(None);
+    let filter_left = include_devices && rng.next_u32() & 1 == 0;
     if include_devices {
         let w_i = i64::try_from(w).unwrap_or(0);
-        let filter_left = rng.next_u32() & 1 == 0;
         let filter_x = if filter_left { 0 } else { w_i - 1 };
         let bubbler_pct = if filter_left { 55..=80 } else { 20..=45 };
         let bubbler_x = i64::try_from(between(
@@ -564,12 +560,19 @@ fn artificial(world: &mut World, plan: Plan) -> Result<(), WorldError> {
         }
     }
 
-    // One ornament, set before the rocks so they keep clear of it. It is
-    // the focal piece: a layered tank sets it nearer than the rocks.
+    // On a portrait grid build vertically before reserving a spot for the
+    // smaller ornament. The tower and the bubbler occupy opposite sides.
     let focal = bands.focal();
-    if let Some(span) = place_ornament(world, &mut rng, &mut profile, &keep_clear, focal, layering)?
-    {
-        keep_clear.push(span);
+    let tower = if h > w {
+        artificial_tower(world, &profile, rock, bands.companion(focal), filter_left)?
+    } else {
+        None
+    };
+    keep_clear.extend(tower);
+    let ornament = place_ornament(world, &mut rng, &mut profile, &keep_clear, focal, layering)?;
+    keep_clear.extend(ornament);
+    if tower.is_some() {
+        return Ok(());
     }
 
     // Two to four rocks sitting in the bed, glued so they never shift.
@@ -605,9 +608,6 @@ fn artificial(world: &mut World, plan: Plan) -> Result<(), WorldError> {
             world.set_build_band(None);
             painted?;
             if let Some(body) = world.body_at(cx, cy) {
-                if h > w && rocks.is_empty() {
-                    stack_cobbles(world, rock, body, (px, py), r)?;
-                }
                 world.set_anchored(body, true);
             }
             rocks.push((cx, r));
@@ -617,29 +617,64 @@ fn artificial(world: &mut World, plan: Plan) -> Result<(), WorldError> {
     Ok(())
 }
 
-/// Top the first portrait rock with two offset cobbles within its footprint.
-fn stack_cobbles(
+/// A cairn of overlapping cobbles on the filter side, below the device.
+fn artificial_tower(
     world: &mut World,
+    profile: &[usize],
     rock: MaterialId,
-    base: BodyId,
-    (x, y): (i64, i64),
-    radius: usize,
-) -> Result<(), WorldError> {
-    let int = |v| i64::try_from(v).unwrap_or(0);
-    let r = int(radius);
-    let upper = r * 2 / 3;
-    let cap = r / 3;
-    if r >= 4 && y > int(world.surface_row()) + r + upper + cap + 2 {
-        for (dx, up, radius) in [(r / 4, r, upper), (r / 8, r + upper, cap)] {
-            world.paint_into(
-                x + dx,
-                y - up,
-                u32::try_from(radius).unwrap_or(1),
-                rock,
-                Brush::Pour,
-                Some(base),
-            )?;
-        }
+    band: Option<u8>,
+    left: bool,
+) -> Result<Option<(usize, usize)>, WorldError> {
+    let (width, height) = (world.width(), world.height());
+    let radius = width * 14 / 100;
+    let water = height - world.surface_row();
+    if radius < 3 || water < 16 {
+        return Ok(None);
     }
-    Ok(())
+    let x = if left {
+        width / 4
+    } else {
+        width - 1 - width / 4
+    };
+    let bed = height - profile[x];
+    let rise = (water * 43 / 100).min(bed.saturating_sub(world.surface_row() + 2) / 2);
+    if rise < 5 {
+        return Ok(None);
+    }
+    let peak = bed - rise;
+    let int = |v| i64::try_from(v).unwrap_or(0);
+    let mut body = None;
+    let mut y = bed + radius / 4;
+    let mut stagger = false;
+    let mut bounds = (x, x + 1);
+    world.set_build_band(band);
+    let result = loop {
+        let r = radius.midpoint(radius * y.saturating_sub(peak).min(rise) / rise);
+        let cx = if stagger { x - r / 4 } else { x + r / 4 };
+        let cy = y.max(peak + r);
+        match world.paint_into(
+            int(cx),
+            int(cy),
+            u32::try_from(r).unwrap_or(1),
+            rock,
+            Brush::Pour,
+            body,
+        ) {
+            Ok((_, next)) => body = next,
+            Err(err) => break Err(err),
+        }
+        bounds.0 = bounds.0.min(cx - r);
+        bounds.1 = bounds.1.max(cx + r + 1);
+        if cy == peak + r {
+            break Ok(());
+        }
+        y = cy - r;
+        stagger = !stagger;
+    };
+    world.set_build_band(None);
+    result?;
+    if let Some(body) = body {
+        world.set_anchored(body, true);
+    }
+    Ok(body.map(|_| bounds))
 }

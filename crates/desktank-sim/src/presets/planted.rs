@@ -684,12 +684,7 @@ fn nature_plants(
     }
 
     // Rosettes in the middle: an Amazon sword on some seeds, then crypts.
-    let middle = if site.tall() {
-        site.across(64)
-    } else {
-        beach_from
-    };
-    let mid_end = middle.max(stem_end + 1).min(site.w);
+    let mid_end = beach_from.max(stem_end + 1).min(site.w);
     if site.coin() && mid_end > stem_end + 4 {
         let u = between(&mut site.rng, stem_end, mid_end - 1);
         let sp = species(world, "amazon_sword")?;
@@ -713,19 +708,14 @@ fn nature_plants(
             root(world, site, crypt, x, false, FRONT)?;
         }
     }
-    if beach.is_err() || site.tall() {
+    if beach.is_err() {
         let name = if site.coin() {
             "dwarf_hairgrass"
         } else {
             "monte_carlo"
         };
         let carpet = species(world, name)?;
-        let end = if beach.is_ok() {
-            beach_from
-        } else {
-            site.w - 1
-        };
-        for u in (mid_end.saturating_sub(2)..end).step_by(2) {
+        for u in (mid_end.saturating_sub(2)..site.w - 1).step_by(2) {
             let x = site.col(u);
             // A layered bed too high here for the front bands grades into
             // the carpet with juvenile crypts instead.
@@ -940,6 +930,10 @@ pub(super) fn dutch(world: &mut World, plan: Plan) -> Result<(), WorldError> {
         site.devices(world, bubbler, (58, 82))?;
     }
 
+    if site.tall() {
+        return tall::dutch(world, &mut site);
+    }
+
     // Street widths: about a seventh of the tank each, narrower in big
     // tanks so there are more of them.
     let target = (site.w / 7).clamp(10, 56);
@@ -949,7 +943,7 @@ pub(super) fn dutch(world: &mut World, plan: Plan) -> Result<(), WorldError> {
     let mut u = 0;
     let mut since_rosette = 1;
     let mut stem_i = 0;
-    if site.tall() || site.coin() {
+    if site.coin() {
         // A tall vallisneria backdrop against the high side's glass.
         let width = target * between(&mut site.rng, 50, 80) / 100;
         streets.push((Street::Rosettes("vallisneria", 3), width));
@@ -1039,6 +1033,10 @@ fn layered_dutch(
         site.devices(world, bubbler, (58, 82))?;
     }
 
+    if site.tall() {
+        return tall::dutch(world, site);
+    }
+
     // Set the carpet first so the taller plants cannot crowd it out.
     let carpet = species(world, "monte_carlo")?;
     for v in (1..site.w - 1).step_by(2) {
@@ -1056,7 +1054,7 @@ fn layered_dutch(
     while start < site.w - 1 {
         let width = (target * between(&mut site.rng, 75, 125) / 100).max(6);
         let end = (start + width).min(site.w - 1);
-        let name = if street == 0 && site.water_rows() >= 90 && (site.tall() || site.coin()) {
+        let name = if street == 0 && site.water_rows() >= 90 && site.coin() {
             "vallisneria"
         } else {
             stems[street % stems.len()]

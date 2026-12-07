@@ -4,6 +4,8 @@ use desktank_sim::{
     DEPTH_BANDS, DeviceKind, MaterialTable, NewTankConfig, TankPreset, World, WorldConfig, save,
 };
 
+use desktank_sim::plants::Form;
+
 use super::planted_presets::assert_band_sorted;
 
 fn config(
@@ -92,9 +94,11 @@ fn assert_climbing_scape(world: &World, preset: TankPreset, top: usize, layered:
         }
     }
     let mut high = 0;
+    let mut clinging = 0;
     for plant in world.plants() {
         let (x, y) = plant.base;
-        if y + water / 4 > top {
+        let form = &world.plant_species().get(plant.species).unwrap().form;
+        if !matches!(form, Form::Mat(_) | Form::Epiphyte(_)) {
             continue;
         }
         let attached = [(x.wrapping_sub(1), y), (x + 1, y), (x, y - 1), (x, y + 1)]
@@ -113,8 +117,13 @@ fn assert_climbing_scape(world: &World, preset: TankPreset, top: usize, layered:
             plant.bounds.y0 > surface,
             "{what}: plant reaches the surface"
         );
-        high += 1;
+        clinging += 1;
+        high += usize::from(y + water / 4 <= top);
     }
+    assert!(
+        clinging >= world.height() / 12,
+        "{what}: only {clinging} moss and epiphyte patches"
+    );
     assert!(
         high >= 2,
         "{what}: only {high} plants climb at least a quarter of the water above the bed"
@@ -137,8 +146,25 @@ fn portrait_presets_fit_the_grid_and_repeat_for_the_seed() {
                     let top = bed_top(&world);
                     assert!(size.1 - top <= cap, "{what}: bed exceeds the landscape cap");
                     assert_device_placement(&world, preset, &what);
-                    if matches!(preset, TankPreset::Nature | TankPreset::Iwagumi) {
-                        assert_climbing_scape(&world, preset, top, layered, &what);
+                    match preset {
+                        TankPreset::Nature | TankPreset::Iwagumi => {
+                            assert_climbing_scape(&world, preset, top, layered, &what);
+                        }
+                        TankPreset::Artificial => {
+                            let tower = world.bodies().min_by_key(|body| body.bounds.y0).unwrap();
+                            let water = world.height() - world.surface_row();
+                            assert!(
+                                top.saturating_sub(tower.bounds.y0) >= water * 30 / 100,
+                                "{what}"
+                            );
+                            assert!(tower.anchored, "{what}: tower without glue");
+                            assert!(
+                                tower.bounds.x1 <= world.width() / 2
+                                    || tower.bounds.x0 >= world.width() / 2,
+                                "{what}: tower straddles the middle"
+                            );
+                        }
+                        _ => {}
                     }
                     assert_band_sorted(&world, &what);
                     assert_eq!(
@@ -166,7 +192,75 @@ fn portrait_presets_round_trip_and_tick() {
                     loaded.tick();
                 }
                 assert_band_sorted(&loaded, &what);
+                if preset == TankPreset::Artificial {
+                    assert!(
+                        world.bodies().eq(loaded.bodies()),
+                        "{what}: hardscape shifted"
+                    );
+                }
             }
         }
+    }
+}
+
+#[test]
+fn portrait_dutch_backdrop_reaches_midwater_where_mature_plants_can_reach() {
+    // Mature stems and ribbon leaves are around 40–56 cells high, so
+    // this grid can show the intended proportions without changing species.
+    for seed in [1, 7, 42] {
+        for layered in [false, true] {
+            let world = config(TankPreset::Dutch, (44, 84), seed, layered)
+                .build()
+                .unwrap();
+            let top = bed_top(&world);
+            let water = world.height() - world.surface_row();
+            let mut tall_stem = false;
+            let mut tall_val = false;
+            let val = world.plant_species().id("vallisneria").unwrap();
+            for plant in world.plants() {
+                if top.saturating_sub(plant.bounds.y0) >= water * 40 / 100 {
+                    let form = &world.plant_species().get(plant.species).unwrap().form;
+                    tall_stem |= matches!(form, Form::Stem(_));
+                    tall_val |= plant.species == val;
+                }
+            }
+            assert!(
+                tall_stem,
+                "stem does not reach 40% on seed {seed}, layered {layered}"
+            );
+            assert!(
+                tall_val,
+                "Vallisneria does not reach 40% on seed {seed}, layered {layered}"
+            );
+        }
+    }
+}
+
+#[test]
+fn portrait_hardscapes_keep_their_foreground_planting() {
+    for preset in [TankPreset::Nature, TankPreset::Iwagumi] {
+        let mut world = config(preset, (90, 400), 7, true).build().unwrap();
+        let counts = |world: &World| {
+            let mut carpet = 0;
+            let mut rosettes = 0;
+            for plant in world.plants().filter(|plant| plant.health > 0.5) {
+                match world.plant_species().get(plant.species).unwrap().form {
+                    Form::Carpet(_) => carpet += 1,
+                    Form::Rosette(_) => rosettes += 1,
+                    _ => {}
+                }
+            }
+            (carpet, rosettes)
+        };
+        let (carpet, rosettes) = counts(&world);
+        assert!(carpet >= world.width() / 16 && rosettes >= 2, "{preset:?}");
+        for _ in 0..2_400 {
+            world.tick();
+        }
+        let (grown_carpet, grown_rosettes) = counts(&world);
+        assert!(
+            grown_carpet * 4 >= carpet * 3 && grown_rosettes * 4 >= rosettes * 3,
+            "{preset:?}: carpet {carpet} to {grown_carpet}, rosettes {rosettes} to {grown_rosettes}"
+        );
     }
 }
