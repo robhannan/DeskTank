@@ -576,19 +576,25 @@
 
   Creatures collide with solid cells and with the substrate surface.
   While swimming they ease towards the angle of their velocity in whole
-  degrees, up to 4° per tick. When consecutive headings are on the same
-  side of the current pitch, they ease towards the closer one. When the
-  headings straddle the pitch, they hold the pose. A 1° dead band also
-  steadies the pose. They keep the last pitch if neither velocity
-  component reaches 12/256 of a cell per tick.
+  degrees, up to 4° per tick. They hold the pose within a dead band
+  around the heading of this tick and last tick. The band extends 3° beyond
+  the two headings, plus 8° for every degree between them, so a heading
+  that swings back and forth over a few ticks leaves the pose alone. Once
+  the pose is outside the band they ease towards the heading itself, and
+  their last step lands on it, so a steady heading settles exactly. If
+  the previous tick was too slow to have a heading, the pose holds for
+  one tick. They keep the last pitch if neither velocity component
+  reaches 12/256 of a cell per tick.
   Bottom dwellers that take short swims pitch during those bouts and
   return to their ground pose when they settle. Pitch rotates the sprite
   about its centre after mirroring and leaves its collision box upright.
   Mirroring requires sufficient sideways speed. At a pitch of 68° or
   more in either direction, a fish needs two consecutive ticks of
   sideways motion in its new direction. It eases all the way to vertical
-  before mirroring, then eases towards its heading. If there is too
-  little room for that turn, it eases below 68° before
+  before mirroring, then eases towards its heading. It re-checks the turn
+  each tick and eases back towards its heading if the sideways motion
+  falls below the turning threshold. If there is too little room for that
+  turn, it eases below 68° before
   mirroring. If the rotated box intersects the bed, hardscape,
   plants in its band or the air, the fish tries shallower angles in 4°
   steps and takes the first that fits, down to level. Sleepers ease level

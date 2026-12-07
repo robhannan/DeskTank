@@ -210,8 +210,11 @@ const TURN_SPEED: i32 = 12;
 const PITCH_SPEED: i32 = TURN_SPEED;
 /// Maximum degrees of heading adjustment or easing towards level per tick.
 const PITCH_EASE: i8 = 4;
-/// Ignore heading changes of at most one degree to steady the pose.
-const PITCH_DEAD_BAND: u8 = 1;
+/// Degrees either side of a steady heading in which the pose holds. Below
+/// `PITCH_EASE`, so the last step can always land on the heading.
+const PITCH_DEAD_BAND: u8 = 3;
+/// Degrees the dead band widens per degree of swing between two headings.
+const PITCH_SWING_BAND: u8 = 8;
 /// Pitch at which a swimmer turns through vertical before mirroring.
 const NEAR_VERTICAL: i8 = 68;
 /// A vertical pitch has the same heading with either mirror.
@@ -1991,7 +1994,7 @@ impl World {
     }
 
     /// Ease towards the velocity's heading in whole degrees. Hold pitch
-    /// at low speeds or while consecutive headings straddle the pose.
+    /// at low speeds or within the dead band around consecutive headings.
     fn update_swim_heading(
         &self,
         k: &Kind,
@@ -2032,13 +2035,9 @@ impl World {
             c.facing_left = left;
         }
         if let Some(heading) = swim_pitch(c.vx, c.vy) {
-            let target = swim_pitch(prev_velocity.0, prev_velocity.1).map_or(heading, |previous| {
-                previous.clamp(c.pitch.min(heading), c.pitch.max(heading))
-            });
-            let delta = target.saturating_sub(c.pitch);
-            if delta.unsigned_abs() > PITCH_DEAD_BAND {
-                c.pitch += delta.clamp(-PITCH_EASE, PITCH_EASE);
-            }
+            // With no heading last tick, the pose stands in for it and holds.
+            let previous = swim_pitch(prev_velocity.0, prev_velocity.1).unwrap_or(c.pitch);
+            c.pitch += pitch_step(c.pitch, heading, previous);
         }
     }
 
@@ -3227,6 +3226,31 @@ fn swim_pitch(vx: i32, vy: i32) -> Option<i8> {
         .then(|| pitch::heading_degrees(x, y) * if vy < 0 { -1 } else { 1 })
 }
 
+/// Degrees to ease a swimmer's `pitch` this tick towards `heading`, given last
+/// tick's `previous` heading. The pose holds within a dead band around the
+/// two headings, which widens with the swing between them, so a heading that
+/// cycles over a few ticks leaves it alone. Outside the band it eases to the
+/// heading itself, never stopping short inside the band.
+fn pitch_step(pitch: i8, heading: i8, previous: i8) -> i8 {
+    let (band, ease) = (i16::from(PITCH_DEAD_BAND), i16::from(PITCH_EASE));
+    let swing = i16::from(heading.abs_diff(previous));
+    let margin = band + swing * i16::from(PITCH_SWING_BAND);
+    let low = i16::from(heading.min(previous)) - margin;
+    let high = i16::from(heading.max(previous)) + margin;
+    if (low..=high).contains(&i16::from(pitch)) {
+        return 0;
+    }
+    let delta = i16::from(heading) - i16::from(pitch);
+    let rest = delta - delta.clamp(-ease, ease);
+    let step = if rest != 0 && rest.abs() <= band {
+        // Leave a last step that lands on the heading.
+        delta - (band + 1) * rest.signum()
+    } else {
+        delta.clamp(-ease, ease)
+    };
+    i8::try_from(step).unwrap_or_default()
+}
+
 /// Eases a swimmer's pitch towards level.
 fn level_off(c: &mut Creature) {
     c.pitch -= c.pitch.clamp(-PITCH_EASE, PITCH_EASE);
@@ -3518,7 +3542,39 @@ mod tests {
         for _ in 0..12 {
             world.update_swim_heading(&kind, &mut fish, (-65, 20), TURN_SPEED);
         }
-        assert!(fish.pitch_degrees().abs_diff(17) <= PITCH_DEAD_BAND);
+        assert_eq!(fish.pitch_degrees(), 17);
+    }
+
+    fn check_goldfish_pitch_cycle(velocities: &[(i32, i32)]) {
+        let (world, kind, mut fish) = pitch_fish("common_goldfish");
+        let mut changes = 0;
+        for (tick, &(vx, vy)) in velocities.iter().cycle().take(100).enumerate() {
+            let previous = (fish.vx, fish.vy);
+            let pitch = fish.pitch_degrees();
+            (fish.vx, fish.vy) = (vx, vy);
+            world.update_swim_heading(&kind, &mut fish, previous, TURN_SPEED);
+            if tick >= 50 && fish.pitch_degrees() != pitch {
+                changes += 1;
+            }
+        }
+        assert!(changes <= 1, "pitch changed {changes} times after settling");
+    }
+
+    #[test]
+    fn four_tick_heading_cycle_does_not_rock_a_goldfish() {
+        check_goldfish_pitch_cycle(&[(-65, -6), (-65, -32), (-40, -6), (-40, 20)]);
+    }
+
+    #[test]
+    fn six_tick_heading_cycle_does_not_rock_a_goldfish() {
+        check_goldfish_pitch_cycle(&[
+            (-50, -34),
+            (-50, -8),
+            (-50, 18),
+            (-50, 44),
+            (-50, 18),
+            (-50, -8),
+        ]);
     }
 
     #[test]
@@ -3539,6 +3595,25 @@ mod tests {
             }
             assert_eq!(fish.pitch_degrees(), sign * 68);
         }
+    }
+
+    #[test]
+    fn a_steep_swimmer_drops_its_turn_when_sideways_motion_slows() {
+        let (world, kind, mut fish) = pitch_fish("blinker");
+        let turning = (30, 75);
+        (fish.pitch, fish.vx, fish.vy, fish.facing_left) =
+            (NEAR_VERTICAL, turning.0, turning.1, true);
+        world.update_swim_heading(&kind, &mut fish, turning, TURN_SPEED);
+        assert_eq!(fish.pitch_degrees(), 72);
+
+        let slowed = (TURN_SPEED, 12);
+        (fish.vx, fish.vy) = slowed;
+        for previous in [turning].into_iter().chain([slowed; 8]) {
+            world.update_swim_heading(&kind, &mut fish, previous, TURN_SPEED);
+            assert!(fish.facing_left());
+            assert!(fish.pitch_degrees() <= 72);
+        }
+        assert_eq!(fish.pitch_degrees(), 45);
     }
 
     #[test]
@@ -3626,8 +3701,11 @@ mod tests {
             rising: true,
             dir: 1,
         };
-        assert!(world.swim_step(&kind, &mut fish, swim));
-        assert_eq!(fish.pitch_degrees(), -PITCH_EASE);
+        // The pose holds while the heading is still swinging, then follows it.
+        for _ in 0..8 {
+            assert!(world.swim_step(&kind, &mut fish, swim));
+        }
+        assert!(fish.pitch_degrees() <= -PITCH_EASE);
         world.tick = 1;
         while world.swim(&kind, &fish).is_some() {
             world.tick += 1;
