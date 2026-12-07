@@ -1,0 +1,21 @@
+# A neon tetra school with the third tetra's inspect card open, for PR
+# screenshots of the need bars (`[inspect]`, docs/capture.md). A minute in,
+# their Hunger and Social needs have moved off full. Keep `[inspect]` last:
+# the capture test strips it to get the same tank without the card.
+ticks = 1200
+
+[world]
+width = 80
+height = 45
+water_level = 1.0
+
+[[creature]]
+species = "neon_tetra"
+x = 20
+y = 22
+count = 5
+dx = 8
+
+[inspect]
+species = "neon_tetra"
+index = 2
