@@ -212,8 +212,10 @@ const PITCH_SPEED: i32 = TURN_SPEED;
 const PITCH_EASE: i8 = 4;
 /// Ignore heading changes of at most one degree to steady the pose.
 const PITCH_DEAD_BAND: u8 = 1;
-/// Pitch at which we stop mirroring through near-vertical headings.
-const NEAR_VERTICAL: u8 = 68;
+/// Pitch at which a swimmer turns through vertical before mirroring.
+const NEAR_VERTICAL: i8 = 68;
+/// A vertical pitch has the same heading with either mirror.
+const VERTICAL: i8 = 90;
 /// Ticks a hopping walker kicks upwards for, at its top speed; it then
 /// drifts back down at its cruising speed.
 const HOP_TICKS: u64 = 8;
@@ -1963,6 +1965,7 @@ impl World {
             c.pitch = 0;
         }
         let flipping = pursuit::flipping(&k, c);
+        let prev_velocity = (c.vx, c.vy);
         let moved = self.step_toward(
             &k,
             c,
@@ -1980,11 +1983,76 @@ impl World {
             }
         }
         if swimming && moved == Move::Moved {
-            update_swim_heading(c, TURN_SPEED);
+            self.update_swim_heading(&k, c, prev_velocity, TURN_SPEED);
         } else if !swimming && !flipping {
             update_facing(c, sponge);
         }
         (c.x, c.y, c.facing_left, c.turn) != before
+    }
+
+    /// Ease towards the velocity's heading in whole degrees. Hold pitch
+    /// at low speeds or while consecutive headings straddle the pose.
+    fn update_swim_heading(
+        &self,
+        k: &Kind,
+        c: &mut Creature,
+        prev_velocity: (i32, i32),
+        turn_speed: i32,
+    ) {
+        let steep = c.pitch.abs() >= NEAR_VERTICAL;
+        // Even a resting fish needs decisive sideways motion to turn at
+        // vertical, where a small change in heading can change vx's sign.
+        let turn_speed = if steep {
+            turn_speed.max(TURN_SPEED)
+        } else {
+            turn_speed
+        }
+        .unsigned_abs();
+        let left = c.vx < 0;
+        let prev_vx = prev_velocity.0;
+        if left != c.facing_left
+            && c.vx.unsigned_abs() > turn_speed
+            && (!steep
+                || (prev_vx.signum() == c.vx.signum() && prev_vx.unsigned_abs() > turn_speed))
+        {
+            if steep {
+                let target = if self.vertical_turn_fits(k, c) {
+                    VERTICAL
+                } else {
+                    // With too little room to turn through vertical, ease
+                    // back to a pitch where a direct mirror is allowed.
+                    NEAR_VERTICAL - 1
+                } * c.pitch.signum();
+                c.pitch += (target - c.pitch).clamp(-PITCH_EASE, PITCH_EASE);
+                if c.pitch == target {
+                    c.facing_left = left;
+                }
+                return;
+            }
+            c.facing_left = left;
+        }
+        if let Some(heading) = swim_pitch(c.vx, c.vy) {
+            let target = swim_pitch(prev_velocity.0, prev_velocity.1).map_or(heading, |previous| {
+                previous.clamp(c.pitch.min(heading), c.pitch.max(heading))
+            });
+            let delta = target.saturating_sub(c.pitch);
+            if delta.unsigned_abs() > PITCH_DEAD_BAND {
+                c.pitch += delta.clamp(-PITCH_EASE, PITCH_EASE);
+            }
+        }
+    }
+
+    /// Check the bounds of the upcoming turn as one box. If an
+    /// intermediate pose would clip, levelling to fit could otherwise
+    /// send the fish back to the same angle on every tick.
+    fn vertical_turn_fits(&self, k: &Kind, c: &Creature) -> bool {
+        let pitch = c.pitch.abs();
+        let (wide, tall) = (pitch..VERTICAL)
+            .step_by(usize::from(PITCH_EASE.unsigned_abs()))
+            .chain([VERTICAL])
+            .map(|angle| pitched_extent(k, angle))
+            .fold((0, 0), |(w, h), (wide, tall)| (w.max(wide), h.max(tall)));
+        self.fits_extent(wide, tall, c.x, c.y, Some(c.band()), true)
     }
 
     fn step_surface(&mut self, k: &Kind, c: &mut Creature, hungry: bool, rng: &mut Pcg32) {
@@ -3152,24 +3220,11 @@ fn open_water(zone: Zone) -> bool {
     matches!(zone, Zone::Mid | Zone::Surface)
 }
 
-/// Ease towards the velocity's heading in whole degrees. At low speeds
-/// hold the current pitch. Mirroring requires enough sideways speed and
-/// a pitch below the near-vertical threshold.
-fn update_swim_heading(c: &mut Creature, turn_speed: i32) {
-    let (x, y) = (c.vx.unsigned_abs(), c.vy.unsigned_abs());
-    if x.max(y) >= PITCH_SPEED.unsigned_abs() {
-        let degrees = pitch::heading_degrees(x, y);
-        let target = if c.vy < 0 { -degrees } else { degrees };
-        let delta = target.saturating_sub(c.pitch);
-        if delta.unsigned_abs() > PITCH_DEAD_BAND {
-            c.pitch += delta.clamp(-PITCH_EASE, PITCH_EASE);
-        }
-    }
-    // A slight sideways reversal near vertical would mirror the body
-    // without appreciably changing where the nose points.
-    if c.pitch.unsigned_abs() < NEAR_VERTICAL && x > turn_speed.unsigned_abs() {
-        c.facing_left = c.vx < 0;
-    }
+/// The signed heading at swimming speed, in whole degrees.
+fn swim_pitch(vx: i32, vy: i32) -> Option<i8> {
+    let (x, y) = (vx.unsigned_abs(), vy.unsigned_abs());
+    (x.max(y) >= PITCH_SPEED.unsigned_abs())
+        .then(|| pitch::heading_degrees(x, y) * if vy < 0 { -1 } else { 1 })
 }
 
 /// Eases a swimmer's pitch towards level.
@@ -3391,6 +3446,15 @@ mod tests {
         .unwrap()
     }
 
+    fn pitch_fish(species: &str) -> (World, Kind, Creature) {
+        let mut world = pitch_world();
+        let species = world.species().id(species).unwrap();
+        let id = world.add_creature(species, 48, 30).unwrap();
+        let fish = world.creature(id).unwrap().clone();
+        let kind = world.grown_kind(&fish).unwrap();
+        (world, kind, fish)
+    }
+
     #[test]
     fn a_swimmer_pitches_towards_its_motion_but_a_crawler_keeps_its_turn() {
         let mut world = pitch_world();
@@ -3417,38 +3481,80 @@ mod tests {
 
     #[test]
     fn swim_heading_eases_to_a_shallow_angle_and_ignores_jitter() {
-        let mut world = pitch_world();
-        let tetra = world.species().id("neon_tetra").unwrap();
-        let id = world.add_creature(tetra, 48, 30).unwrap();
-        let fish = world.creature_mut(id).unwrap();
+        let (world, kind, mut fish) = pitch_fish("neon_tetra");
         (fish.vx, fish.vy) = (-100, -36);
         for expected in [-4, -8, -12, -16, -20] {
-            update_swim_heading(fish, TURN_SPEED);
+            world.update_swim_heading(&kind, &mut fish, (-100, -36), TURN_SPEED);
             assert_eq!(fish.pitch_degrees(), expected);
             assert!(fish.facing_left());
         }
         for vy in [-35, -38, -36] {
+            let previous = (fish.vx, fish.vy);
             fish.vy = vy;
-            update_swim_heading(fish, TURN_SPEED);
+            world.update_swim_heading(&kind, &mut fish, previous, TURN_SPEED);
             assert_eq!(fish.pitch_degrees(), -20);
         }
 
         // A reversal across both ends of the range still eases by four degrees.
         (fish.pitch, fish.vx, fish.vy) = (-90, 0, 100);
         for expected in (-86..=90).step_by(4) {
-            update_swim_heading(fish, TURN_SPEED);
+            world.update_swim_heading(&kind, &mut fish, (0, 100), TURN_SPEED);
             assert_eq!(fish.pitch_degrees(), expected);
         }
-        // Even over the sideways threshold, changing direction while nearly
-        // vertical keeps its face until the pitch drops below 68°.
-        (fish.pitch, fish.vx, fish.vy) = (68, 30, 75);
-        update_swim_heading(fish, TURN_SPEED);
-        assert_eq!(fish.pitch_degrees(), 68);
-        assert!(fish.facing_left());
-        (fish.pitch, fish.vy) = (67, 70);
-        update_swim_heading(fish, TURN_SPEED);
-        assert_eq!(fish.pitch_degrees(), 67);
-        assert!(!fish.facing_left());
+    }
+
+    #[test]
+    fn alternating_headings_do_not_rock_a_goldfish() {
+        let (world, kind, mut fish) = pitch_fish("common_goldfish");
+        (fish.pitch, fish.vx, fish.vy) = (-16, -65, -20);
+        for (vx, vy) in [(-46, 6), (-65, -20)].into_iter().cycle().take(80) {
+            let previous = (fish.vx, fish.vy);
+            (fish.vx, fish.vy) = (vx, vy);
+            world.update_swim_heading(&kind, &mut fish, previous, TURN_SPEED);
+            assert_eq!(fish.pitch_degrees(), -16, "({vx}, {vy})");
+        }
+        // Once the new heading persists it can pitch back the other way.
+        fish.vy = 20;
+        for _ in 0..12 {
+            world.update_swim_heading(&kind, &mut fish, (-65, 20), TURN_SPEED);
+        }
+        assert!(fish.pitch_degrees().abs_diff(17) <= PITCH_DEAD_BAND);
+    }
+
+    #[test]
+    fn a_steep_swimmer_mirrors_at_vertical_then_follows_its_heading() {
+        let (world, kind, mut fish) = pitch_fish("blinker");
+        for sign in [-1, 1] {
+            (fish.pitch, fish.vx, fish.vy, fish.facing_left) =
+                (sign * NEAR_VERTICAL, 30, i32::from(sign) * 75, true);
+            let velocity = (fish.vx, fish.vy);
+            for expected in [72, 76, 80, 84, 88, 90] {
+                world.update_swim_heading(&kind, &mut fish, velocity, TURN_SPEED);
+                assert_eq!(fish.pitch_degrees(), sign * expected);
+                assert_eq!(fish.facing_left(), expected != 90);
+            }
+            for _ in 0..12 {
+                world.update_swim_heading(&kind, &mut fish, velocity, TURN_SPEED);
+                assert!(!fish.facing_left());
+            }
+            assert_eq!(fish.pitch_degrees(), sign * 68);
+        }
+    }
+
+    #[test]
+    fn a_vertical_swimmer_does_not_mirror_on_tiny_horizontal_reversals() {
+        let (world, kind, mut fish) = pitch_fish("blinker");
+        (fish.pitch, fish.vx, fish.vy, fish.facing_left) = (90, 0, 150, true);
+        // A resting drift mirrors at any sideways speed when shallow.
+        // Near vertical it also ignores one-tick reversals over the limit.
+        for speed in [1, TURN_SPEED, TURN_SPEED + 1] {
+            for vx in [speed, -speed].into_iter().cycle().take(40) {
+                let previous = (fish.vx, fish.vy);
+                fish.vx = vx;
+                world.update_swim_heading(&kind, &mut fish, previous, 0);
+                assert!(fish.facing_left());
+            }
+        }
     }
 
     #[test]
@@ -3532,16 +3638,13 @@ mod tests {
 
     #[test]
     fn slow_jitter_and_idling_keep_the_mirror_and_pitch() {
-        let mut world = pitch_world();
-        let tetra = world.species().id("neon_tetra").unwrap();
-        let id = world.add_creature(tetra, 48, 30).unwrap();
-        let fish = world.creature_mut(id).unwrap();
+        let (world, kind, mut fish) = pitch_fish("neon_tetra");
         let (left, pitch) = (fish.facing_left(), 0);
         // A fish slowing on its target, or holding against a filter
         // current, swings its sideways speed through zero.
         for vx in [5, -5, 8, -9, TURN_SPEED, -TURN_SPEED, 3, -4] {
             (fish.vx, fish.vy) = (vx, 0);
-            update_swim_heading(fish, TURN_SPEED);
+            world.update_swim_heading(&kind, &mut fish, (0, 0), TURN_SPEED);
             assert_eq!(fish.facing_left(), left, "vx {vx}");
             assert_eq!(fish.pitch_degrees(), pitch, "vx {vx}");
         }
@@ -3550,7 +3653,7 @@ mod tests {
             fish.pitch = held;
             for (vx, vy) in [(4, -3), (4, -1), (-3, 2), (5, -5), (-6, 4), (0, 0)] {
                 (fish.vx, fish.vy) = (vx, vy);
-                update_swim_heading(fish, TURN_SPEED);
+                world.update_swim_heading(&kind, &mut fish, (0, 0), TURN_SPEED);
                 assert_eq!(fish.pitch_degrees(), held, "({vx}, {vy})");
                 assert_eq!(fish.facing_left(), left, "({vx}, {vy})");
             }
@@ -3558,10 +3661,10 @@ mod tests {
         // Swimming off past the turn speed still turns it.
         fish.pitch = 0;
         (fish.vx, fish.vy) = (-(TURN_SPEED + 1), 0);
-        update_swim_heading(fish, TURN_SPEED);
+        world.update_swim_heading(&kind, &mut fish, (0, 0), TURN_SPEED);
         assert!(fish.facing_left());
         (fish.vx, fish.vy) = (TURN_SPEED + 1, 0);
-        update_swim_heading(fish, TURN_SPEED);
+        world.update_swim_heading(&kind, &mut fish, (0, 0), TURN_SPEED);
         assert!(!fish.facing_left());
     }
 
@@ -3585,6 +3688,25 @@ mod tests {
         let k = world.grown_kind(c).unwrap();
         let (wide, tall) = pitched_extent(&k, c.pitch);
         world.fits_extent(wide, tall, c.x, c.y, Some(c.band()), true)
+    }
+
+    #[test]
+    fn a_steep_swimmer_turns_shallower_if_the_bed_blocks_its_vertical_turn() {
+        let mut world = bed_world();
+        let loach = world.species().id("kuhli_loach").unwrap();
+        let id = world.add_creature(loach, 48, 30).unwrap();
+        let mut fish = world.creature(id).unwrap().clone();
+        let kind = world.grown_kind(&fish).unwrap();
+        (fish.pitch, fish.facing_left) = (NEAR_VERTICAL, true);
+        fish.y = i32::try_from(BED).unwrap() * ONE - pitched_extent(&kind, fish.pitch).1 / 2;
+        assert!(art_fits(&world, &fish));
+        assert!(!world.vertical_turn_fits(&kind, &fish));
+
+        (fish.vx, fish.vy) = (30, 75);
+        world.update_swim_heading(&kind, &mut fish, (30, 75), TURN_SPEED);
+        assert_eq!(fish.pitch_degrees(), NEAR_VERTICAL - 1);
+        assert!(!fish.facing_left());
+        assert!(art_fits(&world, &fish));
     }
 
     #[test]

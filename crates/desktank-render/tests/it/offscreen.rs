@@ -1560,22 +1560,30 @@ fn pitched_blinker_keeps_its_art_and_halo_in_both_directions() {
     assert!(level_halo > 500);
     tank.set_time_of_day(720);
 
-    // This seed takes the fish through these poses well inside the glass.
-    for (tick, pitch, left) in [
-        (18, 30, false),
-        (23, 10, false),
-        (440, 10, true),
-        (445, 30, true),
-        (508, -1, true),
-        (530, -1, false),
-        (949, -88, true),
-        (962, -60, false),
-    ] {
-        while tank.world().tick_count() < tick {
-            tank.step();
-        }
+    // Find shallow, diagonal and steep pitches in both directions as
+    // the fish swims. Include 1° pitches to exercise the level-pose gate.
+    let mut poses = [
+        (28..=32, false),
+        (8..=12, false),
+        (8..=12, true),
+        (28..=32, true),
+        (-1..=-1, true),
+        (-1..=-1, false),
+        (-90..=-85, true),
+        (-75..=-58, false),
+    ]
+    .map(Some);
+    for _ in 0..4_000 {
+        tank.step();
         let fish = tank.world().creature(id).unwrap();
-        assert_eq!((fish.pitch_degrees(), fish.facing_left()), (pitch, left));
+        let (pitch, left) = (fish.pitch_degrees(), fish.facing_left());
+        let Some(pose) = poses.iter_mut().find(|pose| {
+            pose.as_ref()
+                .is_some_and(|(degrees, facing)| degrees.contains(&pitch) && *facing == left)
+        }) else {
+            continue;
+        };
+        *pose = None;
         let (art, _) = measure(&mut tank);
         assert!(
             art.abs_diff(level_art) * 100 <= level_art * 4,
@@ -1588,8 +1596,12 @@ fn pitched_blinker_keeps_its_art_and_halo_in_both_directions() {
             halo.abs_diff(level_halo) * 100 <= level_halo * 10,
             "{pitch}°, left={left}: {halo} halo pixels vs {level_halo} at level"
         );
+        if poses.iter().all(Option::is_none) {
+            return;
+        }
         tank.set_time_of_day(720);
     }
+    panic!("fish did not reach all required poses: {poses:?}");
 }
 
 #[test]

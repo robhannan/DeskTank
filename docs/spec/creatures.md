@@ -576,14 +576,20 @@
 
   Creatures collide with solid cells and with the substrate surface.
   While swimming they ease towards the angle of their velocity in whole
-  degrees, up to 4° per tick. A 1° dead band steadies the pose. They keep
-  the last pitch if neither velocity component reaches 12/256 of a cell
-  per tick.
+  degrees, up to 4° per tick. When consecutive headings are on the same
+  side of the current pitch, they ease towards the closer one. When the
+  headings straddle the pitch, they hold the pose. A 1° dead band also
+  steadies the pose. They keep the last pitch if neither velocity
+  component reaches 12/256 of a cell per tick.
   Bottom dwellers that take short swims pitch during those bouts and
   return to their ground pose when they settle. Pitch rotates the sprite
   about its centre after mirroring and leaves its collision box upright.
-  Mirroring requires sufficient sideways speed and a pitch below 68° in
-  either direction. If the rotated box intersects the bed, hardscape,
+  Mirroring requires sufficient sideways speed. At a pitch of 68° or
+  more in either direction, a fish needs two consecutive ticks of
+  sideways motion in its new direction. It eases all the way to vertical
+  before mirroring, then eases towards its heading. If there is too
+  little room for that turn, it eases below 68° before
+  mirroring. If the rotated box intersects the bed, hardscape,
   plants in its band or the air, the fish tries shallower angles in 4°
   steps and takes the first that fits, down to level. Sleepers ease level
   by up to 4° per tick where they settle, and on the way if they drift
