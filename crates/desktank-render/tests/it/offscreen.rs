@@ -2573,7 +2573,7 @@ fn a_gourami_card_shows_shelter_in_the_open_in_cover_and_without_any() {
     // and settles there.
     let (mut tank, id) = tank_of(true, "honey_gourami", (60, 24));
     let labels: Vec<_> = readings(&tank, id).iter().map(|r| r.0).collect();
-    assert_eq!(labels, ["Hunger", "Shelter"]);
+    assert_eq!(labels, ["Hunger", "Shelter", "Air"]);
     let mut unsettled = false;
     for _ in 0..4000 {
         tank.step();

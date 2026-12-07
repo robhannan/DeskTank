@@ -455,8 +455,10 @@
       four coarse cell bounds for Space. Reserved fields must be zero until
       used. The top bit of the exposure byte (which only reaches 100) marks
       a walker or crawler whose last walk for cover found none it could
-      reach. A saved action or observation for a need the species lacks is
-      refused;
+      reach. Territory keeps its pressure (#437). Air keeps a facultative
+      gulper's staleness; an obligate air-breather's Air bar is read from
+      the saved breath timer, so its Air slot stays zero. A saved action or
+      observation for a need the species lacks is refused;
     - the ecosystem state.
   - **Writes are atomic**: write to a temporary file, fsync, then rename.
     The last 3 saves are kept.

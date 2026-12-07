@@ -188,7 +188,15 @@ fn inspect_and_save_follow_an_intrusion_and_recovery() {
                     need: Need::Territory,
                     satisfaction: 100
                 },
-            ],
+            ]
+            .into_iter()
+            // A betta's breath is not due yet (see `territory_tank`), so
+            // its Air bar is a point or two under full.
+            .chain((name == "betta").then(|| NeedReading {
+                need: Need::Air,
+                satisfaction: card.needs[2].satisfaction,
+            }))
+            .collect::<Vec<_>>(),
             "{name}"
         );
         world.tick();
