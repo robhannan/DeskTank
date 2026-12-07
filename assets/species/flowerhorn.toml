@@ -16,10 +16,19 @@ diet = ["sinking_pellet", "bloodworm", "brine_shrimp"]
 prey_cm = 4.0
 territory_cm = 25
 
+# How far it wants to range (cm of recent extent). An adult keeps to the
+# 25 cm radius of its claim, so this is how well it patrols it: about
+# what a fish crossing it every half minute holds.
+space_cm = 24
+
 [needs]
 # Places the most weight on defence and may forgo a meal for a fresh intrusion.
 hunger = 140
 territory = 225
+# Space (35) weighs against Territory (225) and Hunger (140): a roam is
+# worth at most 35, so a rival in the claim or a meal still comes first.
+# A roam stays inside the claim.
+space = 35
 
 [sprite]
 # Silhouette traced from Wikimedia Commons "Gallery_19_68_148247.jpg" (nuchal hump, thick lips, red eye, pearly vermiculation, flowerline blotches), shaded in the house style:

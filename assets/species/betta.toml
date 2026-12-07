@@ -38,6 +38,10 @@ speed = 3.5
 max_speed = 8.0
 diet = ["flake_food", "bloodworm", "brine_shrimp", "sinking_pellet"]
 
+# How far it wants to range (cm of recent extent): little, as a 6 cm fish
+# that keeps to its surface patch. A small tank gives it all it wants.
+space_cm = 12
+
 [needs]
 # Puts defence of its surface patch ahead of a meal when both are pressing.
 # A breath that has just fallen due (an Air deficit of 50) is worth about
@@ -47,6 +51,10 @@ diet = ["flake_food", "bloodworm", "brine_shrimp", "sinking_pellet"]
 hunger = 125
 territory = 170
 air = 140
+# Space (20) weighs below Territory (170), Hunger (125) and a due breath
+# (Air 140): a roam is worth at most 20, so defending the patch, a meal
+# and a breath all come first. It roams within its claim.
+space = 20
 
 # The male guards a bubble nest; eggs hatch in 1–2 days.
 # Broods are scaled down for a desktop tank; days are on the life clock.

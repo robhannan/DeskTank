@@ -43,6 +43,9 @@ pub const CELLS_PER_CM: f32 = 2.0;
 /// Smallest and largest territory radius a species may give, in cm.
 const MIN_TERRITORY_CM: f32 = 2.0;
 const MAX_TERRITORY_CM: f32 = 50.0;
+/// The range a species may want to roam, in cm of recent extent.
+const MIN_SPACE_CM: f32 = 4.0;
+const MAX_SPACE_CM: f32 = 400.0;
 /// Largest palette icon side, in pixels (a palette slot's face).
 pub const MAX_ICON_SIDE: usize = 8;
 /// Fastest allowed speed, in cells per second: under one cell per tick, so
@@ -340,6 +343,10 @@ pub struct Species {
     /// settles and drives other fish out of (`None`: it keeps none; only
     /// territorial species may set it).
     pub territory_cm: Option<f32>,
+    /// How far it wants to roam, in cm: the diagonal of the box of places it
+    /// has visited recently that fills its Space need (`None`: it has no
+    /// such need). A betta wants little, a goldfish a lot.
+    pub space_cm: Option<f32>,
     /// How it breeds, or `None` if it doesn't in a freshwater tank.
     pub breeding: Option<Breeding>,
     /// Its night glow, or `None` (every species but the blinker).
@@ -652,6 +659,10 @@ pub struct NeedWeights {
     /// `home_carpet`). Zero leaves the need out.
     #[serde(default)]
     pub home: u8,
+    /// Influence of too little roaming against the species' `space_cm`.
+    /// Zero leaves the need out.
+    #[serde(default)]
+    pub space: u8,
 }
 
 impl NeedWeights {
@@ -665,6 +676,7 @@ impl NeedWeights {
             crate::Need::Territory => self.territory > 0,
             crate::Need::Air => self.air > 0,
             crate::Need::Home => self.home > 0,
+            crate::Need::Space => self.space > 0,
             crate::Need::Light | crate::Need::Co2 | crate::Need::Nutrients => false,
         }
     }
@@ -733,6 +745,8 @@ struct SpeciesDef {
     prey_cm: Option<f32>,
     #[serde(default)]
     territory_cm: Option<f32>,
+    #[serde(default)]
+    space_cm: Option<f32>,
     #[serde(default)]
     breeding: Option<BreedingDef>,
     #[serde(default)]
@@ -1088,8 +1102,12 @@ fn validate(
             && w.territory == 0
             && w.air == 0
             && w.home == 0
+            && w.space == 0
         {
             return Err(invalid("needs must weight at least one need"));
+        }
+        if w.space > 0 && d.space_cm.is_none() {
+            return Err(invalid("space needs space_cm"));
         }
         if w.home > 0 && d.home_carpet.is_none() {
             return Err(invalid("home needs home_carpet"));
@@ -1227,6 +1245,15 @@ fn validate(
             "territory_cm must be 2..=50 and only for a territorial species",
         ));
     }
+    if let Some(range) = d.space_cm
+        && !(range.is_finite()
+            && (MIN_SPACE_CM..=MAX_SPACE_CM).contains(&range)
+            && d.needs.is_some_and(|w| w.space > 0))
+    {
+        return Err(invalid(
+            "space_cm must be 4..=400 and only for a species that weights space",
+        ));
+    }
     let breeding = d
         .breeding
         .as_ref()
@@ -1280,6 +1307,7 @@ fn validate(
         food_as,
         prey_cm: d.prey_cm,
         territory_cm: d.territory_cm,
+        space_cm: d.space_cm,
         breeding,
         glow,
         morphs,

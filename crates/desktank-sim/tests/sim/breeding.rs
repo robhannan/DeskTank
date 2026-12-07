@@ -639,3 +639,19 @@ fn breeding_is_deterministic_and_survives_a_save() {
     }
     assert_eq!(loaded.state_hash(), a.state_hash());
 }
+
+#[test]
+fn an_angelfish_pair_still_breeds_inside_its_big_claim() {
+    // A 30 cm radius claim is most of this tank, and the pair share it:
+    // rivals are of the same sex, so the male leaves the female alone and
+    // she still lays.
+    for seed in [3, 6, 9] {
+        let mut w = world(seed);
+        let _ = pair(&mut w, "angelfish");
+        let laid = (0..40_000).any(|_| {
+            w.tick();
+            !w.clutches().is_empty()
+        });
+        assert!(laid, "seed {seed}: no clutch");
+    }
+}

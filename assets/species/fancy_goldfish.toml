@@ -19,8 +19,16 @@ diet = ["flake_food", "algae_wafer", "sinking_pellet"]
 waste_every = 50
 
 # An empty stomach quickly sends it after food in midwater.
+# How far it wants to range (cm of recent extent): a slow, 9 cm
+# swimmer, so under the common goldfish.
+space_cm = 70
+
 [needs]
 hunger = 180
+# Space (35) is the only need besides Hunger: a roam is worth up to 35,
+# so a fancy goldfish sets out once it has covered under three quarters
+# of its range, and a meal within about 30 cells comes first.
+space = 35
 
 [breeding]
 mode = "eggs"

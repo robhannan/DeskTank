@@ -135,6 +135,8 @@ fn all_new_hunger_species_find_food_and_their_readings_rise_when_they_feed() {
             &["Hunger", "Shelter", "Air"][..]
         } else if FED_AND_SHY.contains(&name) {
             &["Hunger", "Shelter"][..]
+        } else if name == "fancy_goldfish" {
+            &["Hunger", "Space"][..]
         } else {
             &["Hunger"][..]
         };
@@ -199,7 +201,9 @@ fn shelter_species_reach_cover_and_settle_when_cover_is_available() {
             labels(&world, id),
             if LIVE.contains(&name) {
                 &["Shelter"][..]
-            } else if name == "axolotl" || name == "honey_gourami" {
+            } else if name == "honey_gourami" {
+                &["Hunger", "Shelter", "Air", "Space"][..]
+            } else if name == "axolotl" {
                 &["Hunger", "Shelter", "Air"][..]
             } else {
                 &["Hunger", "Shelter"][..]

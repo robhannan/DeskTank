@@ -1418,10 +1418,12 @@ mod tests {
         let (w, [a, ..]) = school();
         let tetra = live(&w, Inspected::Creature(a)).unwrap();
         let labels: Vec<_> = tetra.needs.iter().map(|b| b.label).collect();
-        assert_eq!(labels, ["Hunger", "Social"]);
+        assert_eq!(labels, ["Hunger", "Social", "Space"]);
+        // A new tetra has all the room it wants, so its Space bar is full.
+        assert_eq!(bars_of(&tetra)[2], needs::LEVELS);
         // The bars are the simulation's own per-creature readings.
         let readings = w.creature_needs(w.creature(a).unwrap());
-        assert_eq!(readings.len(), 2);
+        assert_eq!(readings.len(), 3);
         for (bar, reading) in tetra.needs.iter().zip(&readings) {
             assert_eq!(*bar, NeedBar::of(*reading));
         }
@@ -1445,7 +1447,7 @@ mod tests {
         let territorial = w.add_creature(betta, 60, 40).unwrap();
         let territorial = live(&w, Inspected::Creature(territorial)).unwrap();
         let labels: Vec<_> = territorial.needs.iter().map(|b| b.label).collect();
-        assert_eq!(labels, ["Hunger", "Territory", "Air"]);
+        assert_eq!(labels, ["Hunger", "Territory", "Air", "Space"]);
         // A home owning crab weighs Hunger against Home, and its Home bar
         // is full before it has claimed a home.
         let owner = w.species().id("home_owning_crab").unwrap();
@@ -1559,14 +1561,17 @@ mod tests {
         let (mut w, id) = gourami(false);
         let card = live(&w, Inspected::Creature(id)).unwrap();
         let labels: Vec<_> = card.needs.iter().map(|b| b.label).collect();
-        assert_eq!(labels, ["Hunger", "Shelter", "Air"]);
+        assert_eq!(labels, ["Hunger", "Shelter", "Air", "Space"]);
         let readings = w.creature_needs(w.creature(id).unwrap());
         for (bar, reading) in card.needs.iter().zip(&readings) {
             assert_eq!(*bar, NeedBar::of(*reading));
         }
-        // Hunger starts comfortable and Shelter and Air start full: a new
-        // gourami's first breath is a whole time between breaths away.
-        assert_eq!(bars_of(&card), [38, needs::LEVELS, needs::LEVELS]);
+        // Hunger starts comfortable and Shelter, Air and Space start full: a
+        // new gourami's first breath is a whole time between breaths away.
+        assert_eq!(
+            bars_of(&card),
+            [38, needs::LEVELS, needs::LEVELS, needs::LEVELS]
+        );
 
         // With no cover in the tank the shelter bar only falls, and shows
         // the decline.
@@ -1577,11 +1582,11 @@ mod tests {
         assert!(shelter.0 < needs::LEVELS - 8, "{shelter:?}");
         assert!(shelter.1 < 0, "falling: {shelter:?}");
 
-        // The tetra of the school tests keeps its own two.
+        // The tetra of the school tests keeps its own: no Shelter or Air.
         let (w, [a, ..]) = school();
         let tetra = live(&w, Inspected::Creature(a)).unwrap();
         let labels: Vec<_> = tetra.needs.iter().map(|b| b.label).collect();
-        assert_eq!(labels, ["Hunger", "Social"]);
+        assert_eq!(labels, ["Hunger", "Social", "Space"]);
     }
 
     #[test]
@@ -1744,7 +1749,7 @@ mod tests {
         assert!(card.set_name_edit(&w, Some("Neo")));
         let editing = card.image.as_ref().unwrap();
         assert!(!editing.clipped);
-        assert_eq!(bars(&card).len(), 2);
+        assert_eq!(bars(&card).len(), 3);
     }
 
     #[test]
