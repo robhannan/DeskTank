@@ -30,7 +30,14 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
     private var orientationRequest = 0
     private lateinit var menuButton: ImageButton
     private val settings by lazy {
-        TankSettings(this, token, television, ::modalChanged, ::changeTankOrientation)
+        TankSettings(
+            this,
+            token,
+            television,
+            ::modalChanged,
+            ::changeTankOrientation,
+            ::refreshTankOrientation,
+        )
     }
     private val palette by lazy { TankPalette(this, token, ::modalChanged, ::openSettings) }
     private val modalBack by lazy { OnBackInvokedCallback { back() } }
@@ -179,6 +186,10 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
 
     private fun changeTankOrientation(tall: Boolean) {
         requestTankOrientation(if (tall) "tall" else "wide", onResolved = settings::orientationResolved)
+    }
+
+    private fun refreshTankOrientation() {
+        requestTankOrientation(null, onResolved = settings::orientationResolved)
     }
 
     private fun requestTankOrientation(shape: String?, onResolved: ((Boolean) -> Unit)? = null): Int {

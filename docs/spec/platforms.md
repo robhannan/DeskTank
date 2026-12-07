@@ -397,14 +397,26 @@ over the keyguard while charging).
   wide or 180×400 cells tall, both at 6×. The tank keeps its grid across
   display changes and host handoffs. Rendering uses the largest even
   scale that fits, or 1× when needed. Settings offers Auto and 2×, 4×,
-  6× or 8×. Changing the scale opens a confirmation where the choice is
-  still adjustable. Cancel, Back or a tap outside returns to Settings.
-  Confirming from in-app Settings starts a fresh tank using the Activity's
-  surface size. Settings opened from the system screensaver picker queues
-  the change for the next drawable host. Rust backs up the previous tank
-  in a rotation of three and applies the scale after saving the new tank.
+  6× or 8×. Changing the scale opens a confirmation where the choice (and
+  an optional preset) is still adjustable. Cancel, Back or a tap outside
+  returns to Settings. Confirming from in-app Settings starts a fresh tank
+  using the Activity's surface size. Settings opened from the system
+  screensaver picker queues the change for the next drawable host. Rust
+  backs up the previous tank in a rotation of three and applies the scale
+  after saving the new tank.
   *A0:* both 4K TVs tried give the Dream a 1920×1080 surface when their UI
   runs at 1080p.
+- **New tank presets** (#591). On both phones and TVs, **New tank** in
+  Settings lets the player choose any of the five shared `TankPreset` layouts
+  (`Empty`, `Nature`, `Iwagumi`, `Dutch`, `Artificial`) at the tank's current
+  scale and shape, reusing the saved world's dimensions and settings
+  (`easy_mode`, creature cap, time ratio). Confirming warns that the current
+  tank is kept as a backup (`before-preset-change` in a rotation of three),
+  saves the generated world before replacing the live tank, and keeps the
+  prior tank on Back, Cancel, or save failure. Scale and phone Orientation
+  confirmations also include a **Preset** choice (`Starter` by default for
+  the stocked starter tank, or any of the five presets) so choosing a preset
+  with a scale or orientation change runs as one replacement.
 - **Tank shape** (#572). The saved grid determines the shape. A grid with
   more rows than columns is tall. A phone's Activity requests
   `sensorPortrait` for tall tanks and `sensorLandscape` for wide tanks

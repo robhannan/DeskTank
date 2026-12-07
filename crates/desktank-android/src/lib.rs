@@ -56,6 +56,23 @@ pub const SEED: u64 = 7;
 /// Creatures a new tank is stocked with (the §6.1 reference load).
 pub const STOCK: usize = 30;
 
+/// Tab-separated `id\tname\tdescription` lines for [`desktank_sim::TankPreset::ALL`].
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn preset_spec() -> String {
+    desktank_sim::TankPreset::ALL
+        .iter()
+        .map(|preset| {
+            format!(
+                "{}\t{}\t{}",
+                preset.id(),
+                preset.name(),
+                preset.description()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The screensaver tour settings the Dream reads from `SharedPreferences`
 /// (SPEC §3.6, D29): the `tour` and `tour_card` booleans.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -578,5 +595,21 @@ mod tests {
         assert!(!log_enabled(ours, Level::Error, log_override(Some("off"))));
         assert_eq!(log_override(Some("loud")), None);
         assert_eq!(log_override(None), None);
+    }
+
+    #[test]
+    fn preset_spec_lists_all_presets_without_control_characters() {
+        let spec = preset_spec();
+        let lines: Vec<_> = spec.lines().collect();
+        assert_eq!(lines.len(), desktank_sim::TankPreset::ALL.len());
+        for (line, preset) in lines.iter().zip(desktank_sim::TankPreset::ALL) {
+            let fields: Vec<_> = line.split('\t').collect();
+            assert_eq!(fields, [preset.id(), preset.name(), preset.description()]);
+            assert!(
+                fields
+                    .iter()
+                    .all(|field| !field.contains('\n') && !field.contains('\r'))
+            );
+        }
     }
 }

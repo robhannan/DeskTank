@@ -22,7 +22,7 @@ use desktank_render::{
     TankConfig, TankSurface, TourSettings, wgpu,
 };
 use desktank_sim::tools::PaletteItem;
-use desktank_sim::{World, scene};
+use desktank_sim::{TankPreset, World, scene};
 use jni::errors::ThrowRuntimeExAndDefault;
 use jni::objects::{Global, JClass, JObject, JString, Reference as _};
 use jni::sys::{jboolean, jfloat, jint, jlong};
@@ -32,7 +32,10 @@ use ndk::native_window::NativeWindow;
 
 use crate::brush::Brush;
 use crate::palette_ui::{self, Action, PaletteUi};
-use crate::persist::{BEFORE_SCALE_CHANGE, BEFORE_SHAPE_CHANGE, Persistence, start_world};
+use crate::persist::{
+    BEFORE_PRESET_CHANGE, BEFORE_SCALE_CHANGE, BEFORE_SHAPE_CHANGE, Persistence, preset_world,
+    start_world,
+};
 use crate::settings::{self, ModalAction, ModalTouch};
 use crate::touch::{Touch, TouchEvent};
 use crate::{
@@ -99,7 +102,7 @@ enum Callback {
     /// OLED mode on or off for the shared tank.
     Oled(bool),
     EasyMode(bool),
-    NewTank(jint, IntReply),
+    NewTank(Replacement, IntReply),
     /// Resolve the Activity's orientation once the save or replacement is ready.
     TankShape(Option<String>, IntReply),
     /// The Dream's tour preferences, sent just before it starts.
@@ -112,6 +115,15 @@ enum Callback {
     OpenPalette(f64, SettingsTicket),
     PaletteKey(palette_ui::Key),
     PaletteListener(Option<SettingsListener>),
+}
+
+/// No scale or shape change means reuse the current world's exact dimensions.
+#[derive(Clone, Copy)]
+struct Replacement {
+    scale: Option<CellScale>,
+    shape: Option<TankShape>,
+    // A queued scale from an older app version still uses the stocked starter.
+    preset: Option<TankPreset>,
 }
 
 /// A Java `IntConsumer` retained until the render thread resolves the request.
@@ -318,7 +330,7 @@ struct Host {
     easy_mode: Option<bool>,
     scale: CellScale,
     /// A replacement requested before a surface has a usable size.
-    pending_tank: Option<(CellScale, IntReply)>,
+    pending_tank: Option<(Replacement, IntReply)>,
     /// The tour the Dream runs (D29): from the preferences it last started
     /// with, seeded once per start so a resize doesn't restart the tour.
     dream_tour: Option<TourSettings>,
@@ -437,8 +449,8 @@ impl Host {
                 self.set_easy_mode(enabled);
                 return;
             }
-            Callback::NewTank(scale, reply) => {
-                self.request_new_tank(id, scale, reply);
+            Callback::NewTank(request, reply) => {
+                self.request_new_tank(id, request, reply);
                 return;
             }
             Callback::TankShape(extra, reply) => {
@@ -775,6 +787,10 @@ impl Host {
         self.brush = None;
         self.touch = Touch::default();
         self.drawn = None;
+        self.update_rotation_wait();
+    }
+
+    fn update_rotation_wait(&mut self) {
         let now = self.settings.now();
         for (&id, surface) in &mut self.surfaces {
             surface.mismatch_since = None;
@@ -998,24 +1014,20 @@ impl Host {
         }
     }
 
-    fn request_new_tank(&mut self, id: HostId, scale: jint, reply: IntReply) {
-        let Some(scale) = CellScale::from_pref(scale) else {
-            reply.send(0);
-            return;
-        };
+    fn request_new_tank(&mut self, id: HostId, request: Replacement, reply: IntReply) {
         if let Some((_, previous)) = self.pending_tank.take() {
             previous.send(0);
         }
         let size = self.hosts.get(id).and_then(crate::Lifecycle::surface_size);
         if let Some(size) = size.filter(|_| self.surfaces.contains_key(&id)) {
-            self.apply_new_tank(size, scale, reply);
+            self.apply_new_tank(size, request, reply);
         } else {
-            self.pending_tank = Some((scale, reply));
+            self.pending_tank = Some((request, reply));
         }
     }
 
-    fn apply_new_tank(&mut self, size: (u32, u32), scale: CellScale, reply: IntReply) {
-        match self.replace_tank(size, scale) {
+    fn apply_new_tank(&mut self, size: (u32, u32), request: Replacement, reply: IntReply) {
+        match self.replace_tank(size, &request) {
             Ok(()) => reply.send(1),
             Err(e) => {
                 log::warn!("new tank refused: {e}");
@@ -1024,40 +1036,73 @@ impl Host {
         }
     }
 
-    fn replace_tank(&mut self, size: (u32, u32), scale: CellScale) -> Result<(), String> {
-        self.backup_current(BEFORE_SCALE_CHANGE)?;
-        let mut world = start_world(None, self.grid(size, scale)).map_err(|e| e.to_string())?;
-        let easy_mode = self
-            .easy_mode
-            .or_else(|| self.current_world().map(World::easy_mode));
-        world.set_easy_mode(easy_mode.unwrap_or_default());
-        if let Some(persist) = &mut self.persistence {
-            persist
-                .save_replacement(&world, self.settings.now())
-                .map_err(|e| format!("could not save the new tank: {e}"))?;
+    fn replace_tank(&mut self, size: (u32, u32), request: &Replacement) -> Result<(), String> {
+        let scale = request.scale.unwrap_or(self.scale);
+        let shape = request.shape.unwrap_or(self.shape);
+        let grid = self.grid(size, scale, shape);
+        let current = self.current_world();
+        let easy_mode = self.easy_mode.or_else(|| current.map(World::easy_mode));
+        let world = if let Some(preset) = request.preset {
+            let (width, height) = if request.scale.is_none() && request.shape.is_none() {
+                current.map_or((grid.cells.0 as usize, grid.cells.1 as usize), |world| {
+                    (world.width(), world.height())
+                })
+            } else {
+                (grid.cells.0 as usize, grid.cells.1 as usize)
+            };
+            preset_world(preset, (width, height), current, easy_mode).map_err(|e| e.to_string())?
+        } else {
+            let mut world = start_world(None, grid).map_err(|e| e.to_string())?;
+            world.set_easy_mode(easy_mode.unwrap_or_default());
+            world
+        };
+        let backup = if request.shape.is_some() {
+            BEFORE_SHAPE_CHANGE
+        } else if request.scale.is_some() {
+            BEFORE_SCALE_CHANGE
+        } else {
+            BEFORE_PRESET_CHANGE
+        };
+        self.backup_current(backup)?;
+        self.persistence
+            .as_mut()
+            .ok_or("the current tank has no save store")?
+            .save_replacement(&world, self.settings.now())
+            .map_err(|e| format!("could not save the new tank: {e}"))?;
+        if let Some(preset) = request.preset {
+            log::info!(
+                "tank preset: {} ({}x{} cells)",
+                preset.id(),
+                world.width(),
+                world.height()
+            );
         }
+        let previous_shape = self.shape;
         self.scale = scale;
         self.saved_world = None;
         self.install_world(world);
+        if self.shape != previous_shape {
+            self.update_rotation_wait();
+        }
         Ok(())
     }
 
-    fn grid(&self, size: (u32, u32), scale: CellScale) -> Grid {
+    fn grid(&self, size: (u32, u32), scale: CellScale, shape: TankShape) -> Grid {
         if self.settings.television {
             scale.tv_grid(size)
         } else {
-            self.shape.phone_grid(size, scale)
+            shape.phone_grid(size, scale)
         }
     }
 
     fn init_tank(&mut self, size: (u32, u32)) {
-        if let Some((scale, reply)) = self.pending_tank.take() {
-            self.apply_new_tank(size, scale, reply);
+        if let Some((request, reply)) = self.pending_tank.take() {
+            self.apply_new_tank(size, request, reply);
         }
         if self.tank.is_some() {
             return;
         }
-        let grid = self.grid(size, self.scale);
+        let grid = self.grid(size, self.scale, self.shape);
         let saved = self.saved_world.take();
         let new_phone_tank = saved.is_none() && !self.settings.television;
         match start_world(saved, grid) {
@@ -1400,19 +1445,67 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_setPaletteListen
     .resolve::<ThrowRuntimeExAndDefault>();
 }
 
-/// `Native.newTank(id, scale, resolved)` waits for a surface if necessary.
+/// `Native.tankPresets()`: `id\tname\tdescription` lines for [`TankPreset::ALL`].
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_tankPresets<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+) -> jni::sys::jstring {
+    env.with_env(|env| -> jni::errors::Result<jni::sys::jstring> {
+        Ok(env.new_string(crate::preset_spec())?.into_raw())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// `Native.newTank(id, scale, shape, preset, resolved)` waits for a surface if necessary.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_robhannan_desktank_Native_newTank<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     id: jlong,
     scale: jint,
+    shape: jint,
+    preset: JString<'local>,
     resolved: JObject<'local>,
 ) {
     env.with_env(|env| -> jni::errors::Result<()> {
+        let reply = IntReply::new(env, resolved)?;
+        let shape = match shape {
+            -1 => None,
+            0 | 1 if SETTINGS.get().is_some_and(|settings| !settings.television) => {
+                Some(if shape == 0 {
+                    TankShape::Wide
+                } else {
+                    TankShape::Tall
+                })
+            }
+            _ => {
+                reply.send(0);
+                return Ok(());
+            }
+        };
+        let request = Replacement {
+            scale: CellScale::from_pref(scale),
+            shape,
+            preset: if preset.is_null() {
+                None
+            } else {
+                let Some(preset) = TankPreset::from_id(&preset.try_to_string(env)?) else {
+                    reply.send(0);
+                    return Ok(());
+                };
+                Some(preset)
+            },
+        };
+        if (scale != -1 && request.scale.is_none())
+            || (request.preset.is_none() && (request.scale.is_none() || request.shape.is_some()))
+        {
+            reply.send(0);
+            return Ok(());
+        }
         post(Command {
             id,
-            callback: Callback::NewTank(scale, IntReply::new(env, resolved)?),
+            callback: Callback::NewTank(request, reply),
         });
         Ok(())
     })
