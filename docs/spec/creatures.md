@@ -578,10 +578,10 @@
   While swimming they ease towards the angle of their velocity in whole
   degrees, up to 4° per tick. They hold the pose within a dead band
   around the heading of this tick and last tick. The band extends 3° beyond
-  the two headings, plus 8° for every degree between them, so a heading
-  that swings back and forth over a few ticks leaves the pose alone. Once
-  the pose is outside the band they ease towards the heading itself, and
-  their last step lands on it, so a steady heading settles exactly. If
+  the two headings, plus 8° for every degree between them, up to 32° in
+  all, so a heading that swings back and forth over a few ticks leaves
+  the pose alone. Once the pose is outside the band they ease towards the
+  heading itself, and their last step lands on it. If
   the previous tick was too slow to have a heading, the pose holds for
   one tick. They keep the last pitch if neither velocity component
   reaches 12/256 of a cell per tick.

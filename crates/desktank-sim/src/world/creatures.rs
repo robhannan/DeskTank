@@ -215,6 +215,10 @@ const PITCH_EASE: i8 = 4;
 const PITCH_DEAD_BAND: u8 = 3;
 /// Degrees the dead band widens per degree of swing between two headings.
 const PITCH_SWING_BAND: u8 = 8;
+/// Most degrees the dead band extends beyond the two headings, so a wide
+/// swing can't freeze the pose far from where the fish is going.
+const PITCH_SWING_CAP: i16 = 32;
+const _: () = assert!(PITCH_DEAD_BAND < PITCH_EASE.unsigned_abs());
 /// Pitch at which a swimmer turns through vertical before mirroring.
 const NEAR_VERTICAL: i8 = 68;
 /// A vertical pitch has the same heading with either mirror.
@@ -3234,7 +3238,7 @@ fn swim_pitch(vx: i32, vy: i32) -> Option<i8> {
 fn pitch_step(pitch: i8, heading: i8, previous: i8) -> i8 {
     let (band, ease) = (i16::from(PITCH_DEAD_BAND), i16::from(PITCH_EASE));
     let swing = i16::from(heading.abs_diff(previous));
-    let margin = band + swing * i16::from(PITCH_SWING_BAND);
+    let margin = (band + swing * i16::from(PITCH_SWING_BAND)).min(PITCH_SWING_CAP);
     let low = i16::from(heading.min(previous)) - margin;
     let high = i16::from(heading.max(previous)) + margin;
     if (low..=high).contains(&i16::from(pitch)) {
@@ -3561,6 +3565,25 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_heading_swing_does_not_freeze_a_goldfish_far_off() {
+        // Headings alternating about -24° and +47° (Nature, seed 11) once
+        // held a -55° pose for over 100 ticks: the band now stops at 32°.
+        let (world, kind, mut fish) = pitch_fish("common_goldfish");
+        fish.pitch = -80;
+        for &(vx, vy) in [(-100, -45), (-100, 107)].iter().cycle().take(40) {
+            let previous = (fish.vx, fish.vy);
+            (fish.vx, fish.vy) = (vx, vy);
+            world.update_swim_heading(&kind, &mut fish, previous, TURN_SPEED);
+        }
+        let nearest = swim_pitch(-100, -45).unwrap();
+        assert!(
+            fish.pitch_degrees() >= nearest - i8::try_from(PITCH_SWING_CAP).unwrap(),
+            "pitch {}",
+            fish.pitch_degrees()
+        );
+    }
+
+    #[test]
     fn four_tick_heading_cycle_does_not_rock_a_goldfish() {
         check_goldfish_pitch_cycle(&[(-65, -6), (-65, -32), (-40, -6), (-40, 20)]);
     }
@@ -3705,7 +3728,7 @@ mod tests {
         for _ in 0..8 {
             assert!(world.swim_step(&kind, &mut fish, swim));
         }
-        assert!(fish.pitch_degrees() <= -PITCH_EASE);
+        assert_eq!(fish.pitch_degrees(), -23);
         world.tick = 1;
         while world.swim(&kind, &fish).is_some() {
             world.tick += 1;
