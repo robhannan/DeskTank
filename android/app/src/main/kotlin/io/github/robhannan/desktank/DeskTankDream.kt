@@ -19,6 +19,7 @@ class DeskTankDream : DreamService(), SurfaceHolder.Callback {
         super.onCreate()
         Native.initialize(this)
         Native.applyOled(this, token)
+        Native.applyEasyMode(this, token)
     }
 
     override fun onAttachedToWindow() {
@@ -32,6 +33,7 @@ class DeskTankDream : DreamService(), SurfaceHolder.Callback {
 
     override fun onDreamingStarted() {
         super.onDreamingStarted()
+        Native.applyPendingScale(this, token)
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         Native.started(
             token,
@@ -53,9 +55,8 @@ class DeskTankDream : DreamService(), SurfaceHolder.Callback {
 
     override fun surfaceDestroyed(holder: SurfaceHolder) = Native.surfaceDestroyed(token)
 
-    private companion object {
-        // The camera tour's settings (SPEC §3.6, D29); A3's settings screen
-        // edits them. The tour is on by default and its card off.
+    companion object {
+        // The camera tour is on by default and its card off (SPEC §3.6, D29).
         const val PREFS = "dream"
         const val KEY_TOUR = "tour"
         const val KEY_TOUR_CARD = "tour_card"
