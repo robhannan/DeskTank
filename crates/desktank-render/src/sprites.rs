@@ -693,8 +693,12 @@ impl Sprite {
         // The rotation follows the mirror, so its direction reverses on
         // a left-facing sprite. The bounding box is the same either way.
         // (Not a negative zero when level: some GPUs' compares tell it apart.)
-        let sin = if self.flip && sin != 0.0 { -sin } else { sin };
-        let (w, h) = if sin != 0.0 {
+        let sin = if self.flip && self.pitch != 0 {
+            -sin
+        } else {
+            sin
+        };
+        let (w, h) = if self.pitch != 0 {
             (
                 cos * body_w + sin.abs() * body_h,
                 sin.abs() * body_w + cos * body_h,
@@ -862,13 +866,13 @@ mod tests {
         atlas.instances(&w, &mut sprites, &mut out);
         let mut sprite = sprites[0];
         let (width, height) = (out[2], out[3]);
-        let diagonal = std::f32::consts::FRAC_1_SQRT_2;
-
         for flip in [false, true] {
             sprite.flip = flip;
             for (pitch, cos, sin) in [
-                (-45, diagonal, -diagonal),
-                (20, 0.939_692_6, 0.342_020_15),
+                (1, 0.999_847_7, 0.017_452_406_f32),
+                (7, 0.992_546_14, 0.121_869_34),
+                (30, 0.866_025_4, 0.5),
+                (-60, 0.5, -0.866_025_4),
                 (90, 0.0, 1.0),
             ] {
                 sprite.pitch = pitch;
@@ -908,6 +912,7 @@ mod tests {
             // Chromium 68's SwiftShader reads -0.0 as non-zero, which sent
             // mirrored level fish down the pitched path in the shader.
             assert_eq!(out[20].to_bits(), 0.0f32.to_bits(), "flip {flip}");
+            assert_eq!(&out[2..4], &out[21..23], "flip {flip}");
         }
     }
 

@@ -4384,6 +4384,10 @@ struct SpriteOut {
 
 // Glow halo radius past the sprite's opaque texels, in texels.
 const HALO: f32 = 3.0;
+// At 1° the sine is about 0.017. Even scaled by the smallest ratio of
+// coarse texel steps on a growing fish (1/32), it exceeds this margin.
+// Chromium 68's SwiftShader can compare negative zero as unequal to zero.
+const PITCH_EPSILON: f32 = 1e-4;
 // Atlas alphas marking a glowing species' eye whites and unlit texels
 // (sprites.rs ALPHA_EYE and ALPHA_UNLIT; renderer.rs checks them).
 const ALPHA_EYE: f32 = 254.0;
@@ -4431,10 +4435,7 @@ fn vs_sprite(
     let halo = select(0.0, HALO, k > 0.0);
     var o: SpriteOut;
     var px: vec2<f32>;
-    // Pitched sprites have a sine of 0.7 or 1 either way. Compare with a
-    // margin: Chromium 68's SwiftShader reads a mirrored level sprite's
-    // negative zero as not equal to zero.
-    if abs(pitch.y) > 0.5 {
+    if abs(pitch.y) > PITCH_EPSILON {
         let halo_cells = halo * pitch.zw / frame;
         let axes = abs(pitch.xy);
         let margin = vec2<f32>(dot(axes, halo_cells), dot(axes.yx, halo_cells));
@@ -4485,7 +4486,7 @@ fn vs_sprite(
 }
 
 fn sprite_texel(v: SpriteOut) -> vec2<f32> {
-    if v.unpitch.y != 0.0 {
+    if abs(v.unpitch.y) > PITCH_EPSILON {
         // Sample at the centre of each screen-aligned texel, then undo
         // pitch and mirror around the body centre and sample nearest.
         let local = floor(v.local) + 0.5;
@@ -4792,7 +4793,7 @@ fn sprite_skipped(v: SpriteOut, within: bool) -> bool {
         return true;
     }
     // The drawn silhouette can reach past the upright collision box.
-    if v.unpitch.y != 0.0 && !within {
+    if abs(v.unpitch.y) > PITCH_EPSILON && !within {
         return true;
     }
     if hud_at(v.pos.xy).a > 0.5 {
