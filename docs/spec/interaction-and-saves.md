@@ -442,8 +442,9 @@
     - the surface and glass algae planes, each byte a variety and a
       density (version 17, D28, #369). Older saves replace algae material
       cells with water and start with bare surfaces;
-    - each creature's swim pitch (version 18, #98). Older saves start
-      with level swim poses;
+    - each creature's swim pitch in whole degrees (version 25, #532).
+      Versions 18–24 stored eighth turns (#98) and convert at 45 degrees
+      per eighth turn. Saves before version 18 start with level swim poses;
     - the time ratio (version 19, #74). Older saves load at real time;
     - the last social satisfaction reading and action commitment of each
       creature (version 20, #433). Older saves start undecided with no
