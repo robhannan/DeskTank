@@ -2,7 +2,12 @@
 //! criterion 4): a planted tank at its population cap with every species in
 //! it (the cheat-only ones and live food included) replays identically from
 //! a seed, and a save taken mid-run carries on tick for tick exactly as the
-//! uninterrupted run does. Every need is exercised somewhere in it.
+//! uninterrupted run does, however often it is saved and loaded again. Every
+//! need shows a bar here, but a tank this young is too early for the urge to
+//! breed (it takes about half an hour of world time to build) or for a crab
+//! to be far from its home: courting and the walk home, and their saved
+//! state, are covered from a seeded tank in the crate's own tests
+//! (`needs::tests::mixed`).
 //!
 //! Simulation cost at the cap is measured with a release benchmark
 //! (`cargo bench -p desktank-sim -- mixed_at_cap`) and bounded by a work
@@ -146,7 +151,9 @@ fn the_mixed_tank_is_at_its_cap_with_every_species_in_it() {
         .map(|s| s.name.clone())
         .collect();
     assert!(missing.is_empty(), "no room for {missing:?}");
-    // Every creature has bars, and between them they show every need.
+    // Every creature has bars, and between them they show every need (they
+    // are shown from the start; whether the tank acts on them is covered
+    // by the replay and save checks below and `needs::tests::mixed`).
     for c in w.creatures() {
         assert!(
             !w.creature_card(c.id()).unwrap().needs.is_empty(),
@@ -204,8 +211,16 @@ fn a_mixed_tank_saved_mid_run_carries_on_exactly() {
     assert_eq!(b.state_hash(), a.state_hash());
     assert_eq!(save::encode(&b), bytes, "everything saved comes back");
     // The hash matches on every tick for a stretch, minutes of world time
-    // through which the creatures choose, forage, hide, roam and court.
+    // through which the creatures choose, forage, hide and roam. `b` is
+    // saved and loaded again before each of the first 150 ticks, and every
+    // 50 ticks after: a world fresh from a save has no memory of the tick
+    // before (the snapshot of mates, say), and the first tick after a load
+    // must still be the one the uninterrupted world takes.
     for t in 0..1_800 {
+        if t < 150 || t % 50 == 0 {
+            b = save::decode(&save::encode(&b), MaterialTable::builtin().unwrap()).unwrap();
+            assert_eq!(a.state_hash(), b.state_hash(), "tick {t}, loaded");
+        }
         step(&mut a);
         step(&mut b);
         assert_eq!(a.state_hash(), b.state_hash(), "tick {t} after the load");

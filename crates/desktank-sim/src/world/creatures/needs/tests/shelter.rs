@@ -123,10 +123,13 @@ fn shelter_by_the_bed(world: &mut World, id: CreatureId) {
 
 #[test]
 fn all_new_hunger_species_find_food_and_their_readings_rise_when_they_feed() {
-    for &name in GRAZERS
-        .iter()
-        .chain(&["thai_micro_crab", "axolotl", "fancy_goldfish", "blinker"])
-    {
+    for &name in GRAZERS.iter().chain(&[
+        "thai_micro_crab",
+        "axolotl",
+        "fancy_goldfish",
+        "blinker",
+        "medical_crab",
+    ]) {
         let (mut world, id) = tank(name, 48);
         let creature = world.creature_mut(id).unwrap();
         creature.satiety = 0;
