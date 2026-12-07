@@ -6,6 +6,10 @@
     <string name="tank_menu">Tank menu</string>
     <string name="settings">Settings</string>
     <string name="scale">Scale</string>
+    <string name="orientation">Orientation</string>
+    <string name="portrait">Portrait</string>
+    <string name="landscape">Landscape</string>
+    <string name="orientation_failed">DeskTank could not start a new tank. The previous orientation is still in use.</string>
     <string name="scale_pending">The new scale applies when the tank next opens.</string>
     <string name="scale_confirm_title">Start a new tank?</string>
     <string name="scale_confirm">Starts a new tank. The current one is kept as a backup.</string>

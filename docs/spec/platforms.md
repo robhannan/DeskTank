@@ -397,9 +397,10 @@ over the keyguard while charging).
   scale that fits, or 1× when needed. Settings offers Auto and 2×, 4×,
   6× or 8×. Changing the scale opens a confirmation where the choice is
   still adjustable. Cancel, Back or a tap outside returns to Settings.
-  Confirming queues a fresh tank, and Rust backs up the current one in a
-  rotation of three. The next drawable host supplies the surface size.
-  The scale preference becomes active after the new tank is saved.
+  Confirming from in-app Settings starts a fresh tank using the Activity's
+  surface size. Settings opened from the system screensaver picker queues
+  the change for the next drawable host. Rust backs up the previous tank
+  in a rotation of three and applies the scale after saving the new tank.
   *A0:* both 4K TVs tried give the Dream a 1920×1080 surface when their UI
   runs at 1080p.
 - **Tank shape** (#572). The saved grid determines the shape. A grid with
@@ -418,7 +419,11 @@ over the keyguard while charging).
   three shape changes are kept. A fourth drops the oldest backup. If the
   fresh tank fails to save, the previous save remains and can return on
   relaunch. A matching shape keeps the current tank. Android TV only
-  creates wide tanks and ignores the extra.
+  creates wide tanks and ignores the extra. On phones, the Orientation
+  choice in Settings offers Portrait and Landscape. Confirming starts a
+  fresh tank with the selected shape and backs up the current one through
+  the same shape-change path. Cancel, Back or a tap outside returns to
+  Settings and preserves the current tank.
 - **Screensaver** (the Dream):
   - full screen, non-interactive (`isInteractive = false`), so any key or
     touch ends it, as a screensaver should; no tools or cheats (D20), and

@@ -235,6 +235,7 @@ test("Settings opens from the palette's gear slot and its toggles persist", asyn
   await waitForLog(gear, settingsLine("focus scale"), SLOW, "the settings window opened on Scale");
   const initial = await captureSettings(device, "settings", ({ focusY }) => focusY !== undefined);
   const moved = await logcatTime();
+  if (!television) await key("DPAD_DOWN"); // Orientation is available on phones.
   await key("DPAD_DOWN", "DPAD_DOWN");
   await waitForLog(moved, settingsLine("focus easy_mode"), SLOW, "the focus on Easy mode");
   const focused = await captureSettings(device, "settings-easy-focus", ({ focusY }) =>
@@ -261,6 +262,7 @@ test("Settings opens from the palette's gear slot and its toggles persist", asyn
   await waitForLog(reopened, settingsLine("focus scale"), SLOW, "the settings window reopened on Scale");
   await captureSettings(device, "settings-reopened");
   expect(await readPrefs()).toContain('<boolean name="easy_mode" value="true"');
+  if (!television) await key("DPAD_DOWN");
   await key("DPAD_DOWN", "DPAD_DOWN", "ENTER");
   await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<boolean name="easy_mode" value="false"');
 
@@ -275,6 +277,7 @@ test("Settings opens from the palette's gear slot and its toggles persist", asyn
 });
 
 test("Dream settings opens over the tank and saves scale and backend for the next start", async ({ device }) => {
+  const television = await isTelevision();
   const launchSettings = async () => {
     expect(await shell("am", "start", "-W", "-n", SETTINGS_ACTIVITY)).toContain("Status: ok");
   };
@@ -308,6 +311,7 @@ test("Dream settings opens over the tank and saves scale and backend for the nex
   await expect.poll(() => readPrefs(), { timeout: SLOW }).not.toContain("pending_scale");
 
   await chooseSix();
+  if (!television) await key("DPAD_DOWN");
   await key("DPAD_DOWN", "DPAD_RIGHT");
   await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<string name="backend">vulkan</string>');
 
@@ -342,5 +346,96 @@ test("Dream settings opens over the tank and saves scale and backend for the nex
     "the settings window closed by Home and reopened on return",
   );
   await captureSettings(device, "settings-resumed");
+  expect(await recordedFatals(opened)).toEqual([]);
+});
+
+test("confirming an in-app scale change replaces the tank while the Activity stays resumed", async ({ device }) => {
+  expect(await shell("pm", "clear", PACKAGE)).toContain("Success");
+  const opened = await logcatTime();
+  expect(await shell("am", "start", "-W", "-n", ACTIVITY, "--ez", "open_settings", "true"))
+    .toContain("Status: ok");
+  await waitForFirstFrame("App", opened, 30_000);
+  await waitForLog(opened, settingsLine("focus scale"), SLOW, "the settings window opened on Scale");
+  const list = await captureSettings(device, "scale-live-settings");
+  const isConfirm = (window: SettingsWindow) => windowHeight(window) < windowHeight(list);
+  const isList = (window: SettingsWindow) => windowHeight(window) === windowHeight(list);
+
+  await key("DPAD_LEFT");
+  await captureSettings(device, "scale-live-confirm", isConfirm);
+  await key("DPAD_DOWN", "DPAD_DOWN", "DPAD_CENTER");
+  await captureSettings(device, "scale-live-canceled", isList);
+  expect(await readPrefs()).not.toMatch(/name="(?:pending_)?scale"/);
+
+  await key("DPAD_LEFT");
+  await captureSettings(device, "scale-live-confirm", isConfirm);
+  const confirmed = await logcatTime();
+  await key("DPAD_DOWN", "DPAD_CENTER");
+  await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<int name="scale" value="8"');
+  expect(await readPrefs()).not.toContain("pending_scale");
+  await waitForLog(confirmed, / I DeskTank\s*: new tank: .*\/main-\d+\.dtank/,
+    SLOW, "the replacement tank saved");
+  expect(await shell("run-as", PACKAGE, "find", "files/tanks", "-name", "*.dtank"))
+    .toMatch(/before-scale-change-\d+\.dtank/);
+  expect((await logcat(confirmed)).main).not.toMatch(/ I DeskTank\s*: host: Stopped/);
+  await key("BACK");
+  await expect(device.getByDescription("Tank menu")).toBeVisible({ timeout: SLOW });
+  await expect.poll(async () => {
+    const shot = await device.takeScreenshot();
+    if (!shot.success) throw new Error(`screenshot failed: ${shot.errorMessage}`);
+    const image = decodePng(shot.data);
+    const { water, sand } = tankShares(image);
+    return settingsWindow(image) === undefined && water >= 0.5 && sand >= 0.1;
+  }, { timeout: SLOW }).toBe(true);
+  expect(await recordedFatals(opened)).toEqual([]);
+});
+
+test("phone Settings confirms tank rotation and restores the saved orientation", async ({ device }) => {
+  test.skip(await isTelevision(), "Orientation is available on phones");
+  expect(await shell("pm", "clear", PACKAGE)).toContain("Success");
+  const launch = async (since: string) => {
+    expect(await shell("am", "start", "-W", "-n", ACTIVITY, "--ez", "open_settings", "true"))
+      .toContain("Status: ok");
+    await waitForLog(since, settingsLine("focus scale"), SLOW, "the settings window opened on Scale");
+    return waitForFirstFrame("App", since, 30_000);
+  };
+  const opened = await logcatTime();
+  const wide = await launch(opened);
+  expect(wide.width).toBeGreaterThan(wide.height);
+  const list = await captureSettings(device, "orientation-landscape");
+  const isConfirm = (window: SettingsWindow) => windowHeight(window) < windowHeight(list);
+  const isList = (window: SettingsWindow) => windowHeight(window) === windowHeight(list);
+  const focused = await logcatTime();
+  await key("DPAD_DOWN");
+  await waitForLog(focused, settingsLine("focus orientation"), SLOW, "the focus on Orientation");
+
+  const canceled = await logcatTime();
+  await key("DPAD_RIGHT");
+  await captureSettings(device, "orientation-confirm", isConfirm);
+  await key("BACK");
+  await captureSettings(device, "orientation-canceled", isList);
+  expect((await logcat(canceled)).main).not.toMatch(/tank backup: .*before-shape-change/);
+
+  // Back reopens the settings list on Scale.
+  await key("DPAD_DOWN", "DPAD_RIGHT");
+  await captureSettings(device, "orientation-confirm", isConfirm);
+  const portrait = await logcatTime();
+  await key("DPAD_DOWN", "DPAD_CENTER");
+  const tallFrame = await waitForFirstFrame("App", portrait, 30_000);
+  expect(tallFrame.height).toBeGreaterThan(tallFrame.width);
+  expect(await shell("run-as", PACKAGE, "find", "files/tanks", "-name", "*.dtank"))
+    .toMatch(/before-shape-change-\d+\.dtank/);
+
+  await shell("am", "force-stop", PACKAGE);
+  const restarted = await logcatTime();
+  const restored = await launch(restarted);
+  expect(restored.height).toBeGreaterThan(restored.width);
+  const portraitList = await captureSettings(device, "orientation-portrait");
+  await key("DPAD_DOWN", "DPAD_LEFT");
+  await captureSettings(device, "orientation-confirm-wide",
+    (window) => windowHeight(window) < windowHeight(portraitList));
+  const landscape = await logcatTime();
+  await key("DPAD_DOWN", "DPAD_CENTER");
+  const wideFrame = await waitForFirstFrame("App", landscape, 30_000);
+  expect(wideFrame.width).toBeGreaterThan(wideFrame.height);
   expect(await recordedFatals(opened)).toEqual([]);
 });

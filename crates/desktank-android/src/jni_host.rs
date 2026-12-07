@@ -1080,6 +1080,12 @@ impl Host {
         };
         let mut tank = Tank::new(world, TankConfig::default());
         tank.set_oled(self.oled);
+        if let Some(old) = &mut self.tank {
+            // Live scale changes keep the device and surface. Reuse the
+            // renderer to resize only grid-dependent textures and avoid
+            // the static sprite atlas reupload that crashes SwiftShader.
+            tank.take_gpu(old);
+        }
         self.tank = Some(tank);
         self.touch = Touch::default();
         self.drawn = None;
