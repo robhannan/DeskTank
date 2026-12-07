@@ -2082,10 +2082,8 @@ fn the_cover_pan_draws_cells_outside_the_targets_plain_layout() {
     // drawn by the plain layout. Rock should fill it edge to edge, without
     // the OLED letterbox colour (black).
     let img = tank.capture(gpu, target).unwrap();
-    assert_eq!(
-        img.chunks_exact(4).filter(|px| px[..3] == [0; 3]).count(),
-        0
-    );
+    let (pixels, _) = img.as_chunks::<4>();
+    assert_eq!(pixels.iter().filter(|px| px[..3] == [0; 3]).count(), 0);
 }
 
 fn check_zoomed_camera_mapping(gpu: &Gpu) {
