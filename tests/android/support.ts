@@ -7,6 +7,7 @@ import { inflateSync } from "node:zlib";
 
 export const PACKAGE = "io.github.robhannan.desktank";
 export const ACTIVITY = `${PACKAGE}/.DeskTankActivity`;
+export const SETTINGS_ACTIVITY = `${PACKAGE}/.SettingsActivity`;
 export const DREAM = `${PACKAGE}/.DeskTankDream`;
 // The same component as `dumpsys` prints it.
 export const DREAM_FULL = `${PACKAGE}/${PACKAGE}.DeskTankDream`;

@@ -94,8 +94,11 @@ Pushes to `main` deploy it to GitHub Pages (`.github/workflows/pages.yml`).
 
 Install the debug APK and open **DeskTank** from the launcher on a phone or
 Android TV. The app and the DeskTank screensaver share one saved tank. Tap to
-pour sand once, drag to pour, drag with two fingers to scoop and hold for half
-a second to inspect a cell, plant, device or creature in logcat.
+use the active tool (sand by default), drag to pour, drag with two fingers
+to scoop and hold for half a second to inspect a cell, plant, device or
+creature in logcat. Tap the tank menu button on a phone or press OK or Menu
+on TV to choose a tool or open **Settings**. On TV use the D-pad to move
+focus, OK to select and Back to close the menu.
 
 With JDK 17+, the Android SDK and pinned NDK, `cargo-ndk` and the Rust
 Android targets installed, build and install with:
@@ -106,14 +109,21 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -W -n io.github.robhannan.desktank/.DeskTankActivity
 ```
 
-**OLED mode** (true black water and air; off by default) has no settings
-screen yet (#404), so set it over adb. The flag is saved on the device and
-both the app and the screensaver use it:
+**Settings** saves your scale, rendering backend, easy mode, OLED mode,
+and screensaver tour options. Changing scale starts a fresh tank when the
+tank next opens and keeps the previous one as a backup.
+
+To set DeskTank as your screensaver, open **Settings → Screensaver** and
+choose **Open Android screensaver settings** if available, then select
+**DeskTank aquarium**. On Google TV without that picker, connect over ADB
+(pair with Wireless debugging if prompted) and grant permission once:
 
 ```sh
-adb shell am start -n io.github.robhannan.desktank/.DeskTankActivity --ez oled true
-adb shell am start -n io.github.robhannan.desktank/.DeskTankActivity --ez oled false
+adb shell pm grant io.github.robhannan.desktank android.permission.WRITE_SECURE_SETTINGS
 ```
+
+Reopen **Settings** and select **Use DeskTank as screensaver**. Turn off
+the **Stay awake** developer option to let idle time start the screensaver.
 
 Run `pnpm test:android` on a test device or emulator after building the APK
 and installing the Node dependencies. Tapsmith clears DeskTank's app data at

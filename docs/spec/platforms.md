@@ -316,9 +316,9 @@ layer over other apps would break the budget) and no lock-screen mode
 over the keyguard while charging).
 
 - **Host**: a Gradle project in `android/`, written in Kotlin and kept as
-  thin as possible: one class per mode, no UI framework beyond the
-  platform's (the settings screen may use AndroidX Preference). Each class
-  owns a `SurfaceView` (or the wallpaper's `SurfaceHolder`) and forwards
+  thin as possible: one class per mode and platform widgets for the menu
+  and settings. Each host owns a `SurfaceView` (or the wallpaper's
+  `SurfaceHolder`) and forwards
   its lifecycle over JNI to `desktank-android`, a Rust `cdylib`
   (`libdesktank_android.so`):
   - `surfaceCreated` / `surfaceChanged` / `surfaceDestroyed`, plus
@@ -330,6 +330,11 @@ over the keyguard while charging).
   - The full-screen Activity forwards touch actions with pointer IDs,
     surface pixel coordinates and monotonic event times. Rust applies §3.5's
     gestures using an 8 dp slop and a 500 ms long-press deadline.
+  - Tap the menu button on a phone or press OK or Menu on TV to open the
+    palette. The menu reads the grouped tools, swatches and current tool
+    from Rust each time it opens. On TV the D-pad moves focus, OK selects
+    a tool or opens Settings, and Back closes the menu. The menu takes
+    input while open.
 
   `desktank-android` turns the `Surface` into an `ANativeWindow`
   (`ndk::NativeWindow::from_surface`), makes a wgpu surface from its
@@ -339,7 +344,8 @@ over the keyguard while charging).
 - **Backend selection**: Vulkan where the device offers a conformant
   Vulkan 1.1 driver, otherwise OpenGL ES 3.0 through wgpu's GL backend
   (EGL). The renderer already stays within WebGL2 limits (§3.5), which
-  GLES 3.0 meets. A setting forces one backend for testing, and a Vulkan
+  GLES 3.0 meets. Settings offers Auto, Vulkan and OpenGL ES. A backend
+  choice applies on the next app process start, and a Vulkan
   device that is lost or fails to create falls back to GLES. Android
   requires Vulkan 1.1 only of 64-bit devices, and most Google TV devices
   run a 32-bit userspace (below), so Vulkan can't be assumed there.
@@ -371,7 +377,11 @@ over the keyguard while charging).
   cell counts for a tall tank. A 1080×2400 surface gives 400×180 cells
   wide or 180×400 cells tall, both at 6×. The tank keeps its grid across
   display changes and host handoffs. Rendering uses the largest even
-  scale that fits, or 1× when needed.
+  scale that fits, or 1× when needed. Settings offers Auto and 2×, 4×,
+  6× or 8×. Changing the scale confirms a fresh tank, and Rust backs up
+  the current one in a rotation of three. The next drawable host supplies
+  the surface size. The scale preference becomes active after the new
+  tank is saved.
   *A0:* both 4K TVs tried give the Dream a 1920×1080 surface when their UI
   runs at 1080p.
 - **Tank shape** (#572). The saved grid determines the shape. A grid with
@@ -382,8 +392,8 @@ over the keyguard while charging).
   the Activity crops and pans to fill it using the Dream's camera policy.
   It does this immediately in multi-window mode. A surface resize keeps
   the saved tank and its grid. New tanks default to wide, including when
-  the Dream draws first without a save. Until A3's New tank screen
-  (#404), use
+  the Dream draws first without a save. To exercise shape changes over
+  adb, use
   `adb shell am start -n io.github.robhannan.desktank/.DeskTankActivity --es tank_shape tall`
   or pass `wide`. A different shape starts a fresh tank after saving the
   previous one in the rotating `before-shape-change` backups. The last
@@ -411,19 +421,20 @@ over the keyguard while charging).
     The Dream reads two booleans from its `SharedPreferences` file
     `dream` on each start and passes them to Rust: `tour` (default
     true) and `tour_card` (default false). Each start seeds the tour from
-    the world seed and the uptime clock. A3's settings screen edits them.
+    the world seed and the uptime clock. The settings screen edits them.
     The Activity never tours;
-  - its `android:settingsActivity` meta-data opens the app's settings
-    (A3).
+  - its `android:settingsActivity` metadata opens the same settings screen
+    as the in-app menu.
 - **Choosing the screensaver**: plain Android TV and phones list the
   Dream in Settings (Display → Screen saver). Google TV devices (Android
   TV 12 and later: Chromecast with Google TV, Google TV Streamer, and
   Google TV sets) hide third-party screensavers from that picker, or
-  have none. There,
-  the user grants `WRITE_SECURE_SETTINGS` once over ADB, after which the
-  app's settings can set `screensaver_components` itself; the README and
-  the settings screen give the one-line command. A launcher with a
-  screensaver override is the other route, though a 2025 Google TV update
+  have none. The app's Screensaver section shows whether DeskTank is
+  selected and links to the system picker when available. On TV without
+  that picker, it shows the one-time ADB grant for `WRITE_SECURE_SETTINGS`.
+  After the grant, **Use DeskTank as screensaver** selects its Dream
+  in `screensaver_components` and enables the Android screensaver.
+  A launcher with a screensaver override is the other route, though a 2025 Google TV update
   blocked one such launcher (Projectivy). *A0:* on the Google TV emulator
   image (Android 16) `adb shell settings put secure screensaver_components`
   selects the Dream and it runs. On the reference TV device (Chromecast
@@ -431,19 +442,14 @@ over the keyguard while charging).
   picker at all (`android.settings.DREAM_SETTINGS` doesn't resolve), and
   the same `settings put` selects the Dream: the screensaver timeout
   starts it, a remote key ends it, and the setting survives a reboot.
-  Setting it from an app granted `WRITE_SECURE_SETTINGS` is untested
-  (A3). Turning on network ADB there takes Wireless debugging (pairing
+  Turning on network ADB there takes Wireless debugging (pairing
   with a code), and the "Stay awake" developer option stops the
   screensaver from starting; A1's README says both (PROGRESS).
-- **OLED mode** (§2.6; off by default): there is no settings screen until
-  A3 (#404), so the flag is set over adb:
-  `adb shell am start -n io.github.robhannan.desktank/.DeskTankActivity
-  --ez oled true` (`false` turns it off). The Activity stores the extra in
-  `SharedPreferences`; both it and the Dream read the flag when they
-  start and pass it over JNI (`Native.setOled`), and the render thread
-  calls `Tank::set_oled` on the shared tank, so a later `am start`
-  (`singleTask`'s `onNewIntent`) changes a running tank without a new
-  pipeline or frame-rate change. A3's settings screen replaces the adb step.
+- **Easy mode and OLED mode** (§2.6, both off by default): Settings saves
+  both in `SharedPreferences` and applies changes to the shared tank
+  over JNI. The Activity and Dream read them when they start. The
+  launcher still accepts `--ez oled true` or `--ez oled false` from adb
+  to set and save OLED mode for testing.
 - **Persistence**: one shared tank across the modes (D10): the same
   envelope and payload as §2.6, through `SaveStore` with the tank name
   `main` in the `tanks` subdirectory of `Context.getFilesDir()` (passed in
