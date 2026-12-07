@@ -39,6 +39,22 @@ home_carpet = "dwarf_hairgrass"
 # stocking, and it never breeds.
 cheat_only = true
 
+# Hunger against Home. Hungry, it values food at up to
+# 150 x 48 / (48 + distance in cells): about 144 beside it, 100 at 24
+# cells. Home empties by 8% every second the crab is outside its home span
+# (12 cells either side of home), so it is wholly empty after 12 s, and
+# refills twice as fast inside it. Once the crab has been out for a couple
+# of seconds the way back is worth the Home deficit, up to 100. So a hungry
+# crab beside food keeps eating however long it has been out, and heads
+# home when it has been fed (at 75% satiety its appetite is about 10) or,
+# with Home empty, when the next food is a good way off (past about 24
+# cells; individuals differ by 15% either way). No Shelter: dwarf hairgrass
+# is far too low to hide a 7-cell crab, and seeking cover would take it
+# out of its home range.
+[needs]
+hunger = 150
+home = 100
+
 [sprite]
 # Facing right; two texels per cell side. A 12x14-texel (6x7-cell) crab in
 # a sun hat and scarf, standing and waving a gloved claw over four frames.

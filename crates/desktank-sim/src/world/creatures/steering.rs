@@ -578,17 +578,25 @@ impl World {
     ) -> (i32, i32, i32) {
         self.observe_shelter(k, c);
         self.observe_air(k, c);
+        self.observe_home(k, c);
         let intruder = self.observe_territory(k, c);
         if let Some(target) = super::pursuit::flee_target(k, c) {
             c.needs.interrupt();
             return target;
         }
         // A fish committed to cover keeps its spot: it holds there rather
-        // than wandering off on arrival.
-        let covering = c.needs.action == super::needs::Action::Cover;
-        if !covering && (c.retarget == 0 || dist(c.tx - c.x, c.ty - c.y) <= REACHED) {
+        // than wandering off on arrival. One walking home follows the home
+        // column, not a wander target, so it draws none either (which would
+        // pick it a band at random, too).
+        let holding = matches!(
+            c.needs.action,
+            super::needs::Action::Cover | super::needs::Action::ReturnHome
+        );
+        if !holding && (c.retarget == 0 || dist(c.tx - c.x, c.ty - c.y) <= REACHED) {
             self.pick_target(k, c, rng);
-        } else {
+        } else if c.needs.action != super::needs::Action::ReturnHome {
+            // A walk home keeps its patience in the countdown, which only
+            // being blocked wears down (see `World::blocked_steering`).
             c.retarget = c.retarget.saturating_sub(1);
         }
 
@@ -720,6 +728,7 @@ impl World {
             },
             super::needs::Action::Cover => Some(self.cover_target(k, c)),
             super::needs::Action::Surface => self.gap_target(k, c),
+            super::needs::Action::ReturnHome => super::needs::home_target(k, c),
             super::needs::Action::Patrol => {
                 if let Some(target) = self.chase_target(k, c) {
                     self.steer_to_quarry_band(k, c);
