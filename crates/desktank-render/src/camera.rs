@@ -90,13 +90,12 @@ impl ViewRect {
         zoom: f32,
     ) -> Self {
         let min = Self::min_cover_zoom(layout, target);
-        Self::zoomed(
-            layout,
-            target,
-            centre,
-            zoom.clamp(min, MAX_ZOOM.max(min)),
-            true,
-        )
+        let zoom = if zoom.is_nan() {
+            min
+        } else {
+            zoom.clamp(min, MAX_ZOOM.max(min))
+        };
+        Self::zoomed(layout, target, centre, zoom, true)
     }
 
     fn zoomed(
@@ -323,6 +322,18 @@ mod tests {
         // A target the grid fills needs no extra zoom.
         let l = Layout::fit(GRID, (1280, 720));
         assert_eq!(ViewRect::min_cover_zoom(&l, (1280, 720)), 1.0);
+    }
+
+    #[test]
+    fn a_cover_grid_view_uses_minimum_zoom_for_nan() {
+        let target = (720, 1280);
+        let layout = Layout::fit(GRID, target);
+        let centre = (50.0, 90.0);
+        let min = ViewRect::min_cover_zoom(&layout, target);
+        assert_eq!(
+            ViewRect::cover_grid(&layout, target, centre, f32::NAN),
+            ViewRect::cover_grid(&layout, target, centre, min),
+        );
     }
 
     #[test]

@@ -14,13 +14,35 @@ use crate::camera::ViewRect;
 use crate::card::{self, CardLayout};
 use crate::grid::{self, DirtyRects};
 use crate::hud::{self, BrushPreview, Magnifier, MagnifierLayout, PaletteLayout};
-use crate::layout::Layout;
+use crate::layout::{Layout, even_scale};
 use crate::plants::{self, PlantTints};
 use crate::post::{Offscreen, Post};
 use crate::ruler;
 use crate::sprites::{self, Atlas};
 use crate::{Gpu, timer::GpuTimer};
 use crate::{ornaments, palette};
+
+/// The cover source contains the whole grid, including cells outside the
+/// target's usual layout. Two pixels per cell preserve every sprite texel.
+fn cover_source_layout(
+    grid: (u32, u32),
+    target: (u32, u32),
+    compact: bool,
+    texture_limit: u32,
+) -> Layout {
+    let desired = if compact {
+        2
+    } else {
+        let matched = (target.1, target.0);
+        Layout::fit(grid, matched).scale.max(2)
+    };
+    let fit = texture_limit / grid.0.max(grid.1).max(1);
+    Layout {
+        scale: desired.min(even_scale(fit)),
+        offset: (0, 0),
+        grid,
+    }
+}
 
 /// The shader's field overlay mode: 0 = none; 1, 2, 3 = nutrient, CO₂, light
 /// (the texture's channels); 4 = flow.
@@ -1110,9 +1132,12 @@ impl Renderer {
             ..layout
         };
         let source_size = if cover_pan && camera.is_some() {
-            // A tank can overflow its ordinary integer layout at 1×.
-            // The cover pan needs to sample those cells as well.
-            source_layout.offset = (0, 0);
+            source_layout = cover_source_layout(
+                layout.grid,
+                size,
+                gpu.compact_camera,
+                gpu.device.limits().max_texture_dimension_2d,
+            );
             let (w, h) = layout.grid;
             (w * source_layout.scale, h * source_layout.scale)
         } else {
@@ -2404,8 +2429,23 @@ fn side(n: usize) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::merge_boxes;
+    use super::{Layout, cover_source_layout, merge_boxes};
     use desktank_sim::Rect;
+
+    #[test]
+    fn cover_source_keeps_sprite_texels_and_respects_the_texture_limit() {
+        let grid = (180, 400);
+        let target = (2400, 1080);
+        assert_eq!(cover_source_layout(grid, target, false, 8192).scale, 6);
+        assert_eq!(cover_source_layout(grid, target, true, 8192).scale, 2);
+        assert_eq!(cover_source_layout(grid, target, false, 2000).scale, 4);
+        assert_eq!(cover_source_layout(grid, target, false, 512).scale, 1);
+
+        let grid = (540, 1200); // A tall tank saved by the old grid rule.
+        assert_eq!(Layout::fit(grid, target).scale, 1);
+        assert_eq!(cover_source_layout(grid, target, false, 8192).scale, 2);
+        assert_eq!(cover_source_layout(grid, target, true, 8192).scale, 2);
+    }
 
     #[test]
     fn epiphyte_boxes_merge_the_closest_pairs_first() {
