@@ -7,6 +7,7 @@ import {
   SETTINGS_ACTIVITY,
   adb,
   decodePng,
+  inOrder,
   logcat,
   lastPaletteLayout,
   logcatTime,
@@ -14,17 +15,24 @@ import {
   type PaletteLayout,
   readPrefs,
   recordedFatals,
+  settingsLine,
   settingsWindow,
   shell,
   type SettingsWindow,
   tankShares,
   waitForFirstFrame,
+  waitForLog,
 } from "./support.ts";
 
 const OUT = "tapsmith-results/app";
 let logStart: string;
 
 const key = (...names: string[]) => shell("input", "keyevent", ...names);
+
+// What a slow emulator needs: CI's software GPU takes about 3 s a frame, the
+// host applies a key between frames, and the display shows a frame several
+// seconds after it is drawn. Waits that depend on a frame use this.
+const SLOW = 45_000;
 
 async function captureSettings(
   device: Device,
@@ -38,7 +46,7 @@ async function captureSettings(
     await writeFile(`${OUT}/${name}.png`, shot.data);
     result = settingsWindow(decodePng(shot.data));
     return result !== undefined && accept(result);
-  }, { timeout: 15_000 }).toBe(true);
+  }, { timeout: SLOW }).toBe(true);
   if (result === undefined) throw new Error("settings window missing from screenshot");
   return result;
 }
@@ -210,6 +218,7 @@ test("Settings opens from the palette's gear slot and its toggles persist", asyn
   expect(await shell("am", "start", "-W", "-n", ACTIVITY)).toContain("Status: ok");
   await waitForFirstFrame("App", started, 30_000);
   const layout = await openPalette(device, television, "MENU");
+  let gear: string;
   if (television) {
     // Up to the tabs, right to the end of the row: the gear.
     await key("DPAD_UP", "DPAD_UP", "DPAD_UP");
@@ -217,12 +226,17 @@ test("Settings opens from the palette's gear slot and its toggles persist", asyn
     const shot = await device.takeScreenshot();
     if (!shot.success) throw new Error(`screenshot failed: ${shot.errorMessage}`);
     await writeFile(`${OUT}/palette-gear-focus.png`, shot.data);
+    gear = await logcatTime();
     await key("DPAD_CENTER");
   } else {
+    gear = await logcatTime();
     await tapAt(paletteSlot(layout, "tabs", layout.tabs));
   }
+  await waitForLog(gear, settingsLine("focus scale"), SLOW, "the settings window opened on Scale");
   const initial = await captureSettings(device, "settings", ({ focusY }) => focusY !== undefined);
+  const moved = await logcatTime();
   await key("DPAD_DOWN", "DPAD_DOWN");
+  await waitForLog(moved, settingsLine("focus easy_mode"), SLOW, "the focus on Easy mode");
   const focused = await captureSettings(device, "settings-easy-focus", ({ focusY }) =>
     focusY !== undefined && initial.focusY !== undefined && focusY > initial.focusY,
   );
@@ -235,26 +249,28 @@ test("Settings opens from the palette's gear slot and its toggles persist", asyn
     await shell("input", "tap", String(Math.floor(surface.width / 2)),
       String(Math.floor(focused.focusY * surface.height / focused.imageHeight)));
   }
-  await expect.poll(() => readPrefs()).toContain('<boolean name="easy_mode" value="true"');
+  await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<boolean name="easy_mode" value="true"');
 
   if (television) await key("BACK");
   else await shell("input", "tap", "10", "10");
-  await expect(device.getByDescription("Tank menu")).toBeVisible();
+  await expect(device.getByDescription("Tank menu")).toBeVisible({ timeout: SLOW });
   await shell("am", "force-stop", PACKAGE);
+  const reopened = await logcatTime();
   expect(await shell("am", "start", "-W", "-n", ACTIVITY, "--ez", "open_settings", "true"))
     .toContain("Status: ok");
+  await waitForLog(reopened, settingsLine("focus scale"), SLOW, "the settings window reopened on Scale");
   await captureSettings(device, "settings-reopened");
   expect(await readPrefs()).toContain('<boolean name="easy_mode" value="true"');
   await key("DPAD_DOWN", "DPAD_DOWN", "ENTER");
-  await expect.poll(() => readPrefs()).toContain('<boolean name="easy_mode" value="false"');
+  await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<boolean name="easy_mode" value="false"');
 
   await key("DPAD_DOWN", "DPAD_CENTER");
-  await expect.poll(() => readPrefs()).toContain('<boolean name="oled" value="true"');
+  await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<boolean name="oled" value="true"');
   await key("DPAD_DOWN", "DPAD_CENTER", "DPAD_DOWN", "DPAD_CENTER");
-  await expect.poll(() => readPrefs("dream")).toContain('<boolean name="tour" value="false"');
-  await expect.poll(() => readPrefs("dream")).toContain('<boolean name="tour_card" value="true"');
+  await expect.poll(() => readPrefs("dream"), { timeout: SLOW }).toContain('<boolean name="tour" value="false"');
+  await expect.poll(() => readPrefs("dream"), { timeout: SLOW }).toContain('<boolean name="tour_card" value="true"');
   await key("DPAD_UP", "DPAD_UP", "DPAD_CENTER");
-  await expect.poll(() => readPrefs()).toContain('<boolean name="oled" value="false"');
+  await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<boolean name="oled" value="false"');
   expect(await recordedFatals(logStart)).toEqual([]);
 });
 
@@ -266,6 +282,7 @@ test("Dream settings opens over the tank and saves scale and backend for the nex
   const opened = await logcatTime();
   await launchSettings();
   await waitForFirstFrame("App", opened, 30_000);
+  await waitForLog(opened, settingsLine("focus scale"), SLOW, "the settings window opened on Scale");
   const list = await captureSettings(device, "settings-from-dream");
   const isConfirm = (window: SettingsWindow) => windowHeight(window) < windowHeight(list);
   const isList = (window: SettingsWindow) => windowHeight(window) === windowHeight(list);
@@ -280,7 +297,7 @@ test("Dream settings opens over the tank and saves scale and backend for the nex
     await key("DPAD_LEFT");
     await captureSettings(device, "scale-confirm", isConfirm);
     await key("DPAD_LEFT", "DPAD_DOWN", "DPAD_CENTER");
-    await expect.poll(() => readPrefs()).toContain('<int name="pending_scale" value="6"');
+    await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<int name="pending_scale" value="6"');
   };
   await chooseSix();
 
@@ -288,11 +305,11 @@ test("Dream settings opens over the tank and saves scale and backend for the nex
   await key("DPAD_RIGHT");
   await captureSettings(device, "scale-confirm-8", isConfirm);
   await key("DPAD_RIGHT");
-  await expect.poll(() => readPrefs()).not.toContain("pending_scale");
+  await expect.poll(() => readPrefs(), { timeout: SLOW }).not.toContain("pending_scale");
 
   await chooseSix();
   await key("DPAD_DOWN", "DPAD_RIGHT");
-  await expect.poll(() => readPrefs()).toContain('<string name="backend">vulkan</string>');
+  await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<string name="backend">vulkan</string>');
 
   await shell("am", "force-stop", PACKAGE);
   const started = await logcatTime();
@@ -303,13 +320,27 @@ test("Dream settings opens over the tank and saves scale and backend for the nex
     .toMatch(/first frame \d+x\d+ \S+ at 6x,/);
   expect(lines.find((line) => line.includes("adapter: backend=")))
     .toContain('preference=Some("vulkan")');
-  await expect.poll(() => readPrefs()).toContain('<int name="scale" value="6"');
+  await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<int name="scale" value="6"');
   expect(await readPrefs()).not.toContain("pending_scale");
 
+  // The Dream's trampoline pauses the running tank and resumes it with the
+  // window. The host applies the pause after the frame it is drawing, saves
+  // the tank, and redraws it all, so on a slow emulator the window is a few
+  // frames away; the log says when the host has it.
+  const warm = await logcatTime();
   await launchSettings();
+  await waitForLog(warm, settingsLine("focus scale"), SLOW, "the settings window opened over the running tank");
   await captureSettings(device, "settings-from-dream-warm");
+  // Home closes the window in the host, and the Activity reopens it on return.
+  const home = await logcatTime();
   await key("HOME");
   expect(await shell("am", "start", "-W", "-n", ACTIVITY)).toContain("Status: ok");
+  await waitForLog(
+    home,
+    inOrder(settingsLine("close"), settingsLine("open")),
+    SLOW,
+    "the settings window closed by Home and reopened on return",
+  );
   await captureSettings(device, "settings-resumed");
   expect(await recordedFatals(opened)).toEqual([]);
 });

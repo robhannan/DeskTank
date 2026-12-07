@@ -52,6 +52,8 @@ const LOG_PROPERTY: &str = "debug.desktank.log";
 /// Longest `surfaceDestroyed` waits for the render thread to let go of the
 /// surface: well under the 5 s input-dispatch ANR, and longer than device
 /// creation (up to about 450 ms on the devices tried).
+/// A draw this slow is logged.
+const SLOW_FRAME: Duration = Duration::from_millis(500);
 const DESTROY_WAIT: Duration = Duration::from_secs(2);
 
 /// The render thread's inbox; spawned on the first callback.
@@ -192,6 +194,19 @@ struct PaletteSession {
     /// Display density, for the slot size.
     density: f64,
     dirty: bool,
+}
+
+fn focus_of(window: &SettingsWindow) -> Option<String> {
+    window.focused_key().map(str::to_owned)
+}
+
+/// Logs the window's focused row if it differs from `before`.
+fn log_focus_change(window: &SettingsWindow, before: Option<&str>) {
+    if let Some(key) = window.focused_key()
+        && before != Some(key)
+    {
+        log::info!("settings: focus {key}");
+    }
 }
 
 fn millis(time: jlong) -> Duration {
@@ -463,7 +478,9 @@ impl Host {
             }
             Callback::UpdateSettings(content) => {
                 if let Some(session) = self.settings_for(id) {
+                    let before = focus_of(&session.window);
                     session.window.update(content);
+                    log_focus_change(&session.window, before.as_deref());
                 }
                 return;
             }
@@ -472,7 +489,9 @@ impl Host {
                     if let Some(active) = previous.filter(|h| h.id == id) {
                         session.window.fit(active.size);
                     }
+                    let before = focus_of(&session.window);
                     let event = session.window.key(key);
+                    log_focus_change(&session.window, before.as_deref());
                     self.settings_event(id, event);
                 }
                 return;
@@ -506,7 +525,9 @@ impl Host {
         if let Some(session) = self.settings_for(host.id) {
             if let Some((x, y)) = session.touch.handle(event) {
                 session.window.fit(host.size);
+                let before = focus_of(&session.window);
                 let result = session.window.tap(x, y);
+                log_focus_change(&session.window, before.as_deref());
                 self.settings_event(host.id, result);
             }
         } else if let Some(session) = self.palette_for(host.id) {
@@ -525,6 +546,9 @@ impl Host {
             s.surface.resize(gpu, width, height);
         }
         self.hosts.handle(id, event);
+        if let Event::Started(_) | Event::Stopped = event {
+            log::info!("host: {event:?}");
+        }
         if event == Event::Stopped {
             self.close_settings(id);
             self.settings_listeners.remove(&id);
@@ -594,16 +618,24 @@ impl Host {
             if let Some(host) = previous.filter(|h| h.id == id) {
                 self.cancel_touch(host.size);
             }
+            let window = SettingsWindow::new(content);
+            // The tests wait for these lines: the window's state is what
+            // the host holds, however late a slow display shows it.
+            log::info!("settings: open");
+            log_focus_change(&window, None);
             self.settings_window = Some(SettingsSession {
                 ticket,
-                window: SettingsWindow::new(content),
+                window,
                 touch: ModalTouch::default(),
             });
+        } else {
+            log::warn!("settings: not opened, host {id} is not running as the app");
         }
     }
 
     fn close_settings(&mut self, id: HostId) {
         if self.settings_for(id).is_some() {
+            log::info!("settings: close");
             self.settings_window = None;
             if let Some(tank) = &mut self.tank {
                 tank.set_settings_frame(None);
@@ -1186,7 +1218,14 @@ impl Host {
         }
         if request.redraw {
             let started = Instant::now();
-            match tank.draw(gpu, &s.surface) {
+            let drawn = tank.draw(gpu, &s.surface);
+            let took = started.elapsed();
+            // Software GPUs can take seconds a frame; say so, since a late
+            // frame looks like a missing one.
+            if took >= SLOW_FRAME {
+                log::info!("draw: slow frame, {} ms", took.as_millis());
+            }
+            match drawn {
                 Ok(true) => {
                     if let Some(created) = s.created_at.take() {
                         let (w, h) = s.surface.size();

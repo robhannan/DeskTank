@@ -131,6 +131,12 @@ impl SettingsWindow {
         }
     }
 
+    /// The key of the focused row, if any row can take focus.
+    #[must_use]
+    pub fn focused_key(&self) -> Option<&str> {
+        self.focus.map(|i| self.content.rows[i].key.as_str())
+    }
+
     /// Updates the view, keeping focus by row key if it is still interactive.
     pub fn update(&mut self, content: SettingsContent) {
         if self.content == content {
@@ -626,6 +632,21 @@ mod tests {
                 row("done", "Done", Button),
             ],
         }
+    }
+
+    #[test]
+    fn reports_the_focused_row_by_key() {
+        let mut window = SettingsWindow::new(content());
+        assert_eq!(window.focused_key(), Some("scale"));
+        window.key(SettingsKey::Down);
+        assert_eq!(window.focused_key(), Some("oled"));
+        window.key(SettingsKey::Up);
+        assert_eq!(window.focused_key(), Some("scale"));
+        let text_only = SettingsContent {
+            title: "Settings".into(),
+            rows: vec![row("note", "Nothing to change.", SettingsRowKind::Text)],
+        };
+        assert_eq!(SettingsWindow::new(text_only).focused_key(), None);
     }
 
     #[test]

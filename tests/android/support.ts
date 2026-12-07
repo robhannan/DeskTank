@@ -110,6 +110,41 @@ export async function waitForFirstFrame(
   throw new Error(`no ${host} first frame within ${timeoutMs / 1000} s`);
 }
 
+// The host logs the settings window's state as it changes: `settings: open`,
+// `settings: focus <row key>` (on open, and when the focus moves) and
+// `settings: close`. They are written when the render thread applies the
+// change, before any frame shows it. A software GPU can take seconds a frame
+// and its display lags further, so tests wait for the state here and then give
+// the screenshot a generous time to catch up.
+export const settingsLine = (text: string) => new RegExp(` I DeskTank\\s*: settings: ${text}$`, "m");
+
+// `first` and then `second`, each on a line of its own.
+export const inOrder = (first: RegExp, second: RegExp) =>
+  new RegExp(`${first.source}[\\s\\S]*${second.source}`, "m");
+
+// Waits until the log since `since` matches `pattern`, failing at once on a
+// crash. The message names what was awaited, so a failure says whether the
+// host never reached the state or only the screen was late.
+export async function waitForLog(
+  since: string,
+  pattern: RegExp,
+  timeoutMs: number,
+  what: string,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const { crash, main } = await logcat(since);
+    const fatals = appFatals(crash, main);
+    if (fatals.length > 0) throw new Error(`the app crashed while waiting for ${what}:\n${fatals.join("\n")}`);
+    if (pattern.test(main)) return;
+    if (Date.now() >= deadline) {
+      const host = main.split("\n").filter((line) => / I DeskTank\s*: (?:settings|host): /.test(line));
+      throw new Error(`no ${what} in the log within ${timeoutMs / 1000} s; the host logged:\n${host.join("\n")}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+}
+
 export async function recordedFatals(since: string): Promise<string[]> {
   const { crash, main } = await logcat(since);
   return appFatals(crash, main);
