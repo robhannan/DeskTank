@@ -349,6 +349,8 @@ over the keyguard while charging).
     its state changes, so it adds no redraws. The cog closes it and opens
     a Rust-drawn pixel-art settings window over the live tank. While the
     window is open, taps act on its rows and D-pad up/down moves focus.
+    On touchscreens, drag vertically in the list to scroll by distance.
+    A swipe leaves controls inactive, and the gutter arrows still page the list.
     Left/right cycles a choice and OK activates the focused row. Back or a
     tap outside closes the window. The Activity restores an open window
     after resuming or recreation.
