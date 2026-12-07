@@ -173,14 +173,15 @@ fn no_creature_enters_a_solid_cell_in_100k_ticks() {
         }
     }
     assert_eq!(w.creatures().len(), 33);
-    // They swim, not sit stuck: each moved on most ticks. Crawlers take a
-    // step every 7 (otocinclus), 10 (nerite) or 13 (crab) ticks.
+    // Keep moving over the long run. Crawlers take a step every 7
+    // (otocinclus), 10 (nerite) or 13 (crab) ticks. A crab also holds
+    // still while settling in plant cover.
     for (i, &n) in moved.iter().enumerate() {
         let s = w.creatures()[i].species();
         let min = if s == species(&w, "nerite") || s == species(&w, "otocinclus") {
             8_000
         } else if s == species(&w, "thai_micro_crab") {
-            6_000
+            4_500
         } else {
             50_000
         };

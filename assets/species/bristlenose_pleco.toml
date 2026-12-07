@@ -21,6 +21,11 @@ diet = ["algae", "algae_wafer", "detritus"]
 # of a full bite). It leaves the spots.
 grazing = { diatoms = 90, green_film = 100, green_spot = 0, green_dust = 20 }
 
+# A hungry pleco rasps algae, with a strong pull towards cover when
+# exposed in daylight and a greater tolerance after dark.
+[needs]
+hunger = 185
+shelter = 145
 
 [breeding]
 mode = "eggs"

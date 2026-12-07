@@ -17,6 +17,10 @@ speed = 0.5
 max_speed = 3.0
 diet = []
 
+# An exposed brine shrimp kicks and drifts towards nearby plant cover.
+[needs]
+shelter = 190
+
 [sprite]
 # Traced from NOAA's public-domain photograph "Artemia salina.jpg":
 # https://commons.wikimedia.org/wiki/File:Artemia_salina.jpg

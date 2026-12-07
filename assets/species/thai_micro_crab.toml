@@ -26,6 +26,12 @@ diet = ["flake_food", "detritus"]
 
 # Doesn't breed here: its larvae are rarely raised in a tank.
 
+# The micro crab weighs reaching drifting food against shelter it
+# can reach by clinging to plants and hard surfaces.
+[needs]
+hunger = 155
+shelter = 150
+
 [sprite]
 # Left-right symmetric, so it reads as walking sideways whichever way it
 # goes; two texels per cell side. A carapace 2 texels across (0.5 cm at

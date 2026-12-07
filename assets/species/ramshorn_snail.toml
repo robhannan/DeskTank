@@ -14,6 +14,10 @@ speed = 0.8
 max_speed = 1.5
 diet = ["algae", "detritus"]
 
+# Hunger favours accessible algae and detritus as it crawls.
+[needs]
+hunger = 165
+
 
 [breeding]
 mode = "eggs"

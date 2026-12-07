@@ -7,7 +7,8 @@ use rand_core::Rng as _;
 use rand_pcg::Pcg32;
 
 use super::{
-    BITE, Creature, FULL, Kind, ONE, REACHED, SaveError, World, Zone, dist, extent, salt, z_of,
+    BITE, Creature, FULL, Kind, ONE, Pane, REACHED, RestSpot, SaveError, World, Zone, dist, extent,
+    salt, z_of,
 };
 use crate::hash::Fnv64;
 use crate::save::v24::NeedState;
@@ -118,6 +119,14 @@ impl NeedLevel {
 }
 
 const PERCENT: u8 = 100;
+/// The top bit of a saved exposure: see [`State::blocked`].
+const BLOCKED_BIT: u8 = 0x80;
+/// Where [`State::seen`] rides in the saved action byte (whose value is at
+/// most 4: its low three bits) and the saved remaining ticks (at most
+/// [`MAX_COMMITMENT`]: its low five): five bits above the action, three
+/// above the remaining ticks.
+const ACTION_BITS: u8 = 3;
+const REMAINING_BITS: u8 = 5;
 const MAX_COMMITMENT: u8 = 23;
 /// How much a fish values staying with a school it is already part of, in
 /// the units of a deficit. It is enough to keep a fish that has just eaten
@@ -131,6 +140,21 @@ const SHOAL_REACH_LENGTHS: i64 = 4;
 const SHELTER_SAMPLE: u64 = super::pursuit::SENSE_EVERY;
 /// How far a fish that wants cover looks for it, in cells (20 cm).
 const SHELTER_SENSE: i32 = super::pursuit::HUNT_SENSE;
+/// A walker or crawler that wants cover looks for it with a cheap glance for
+/// plants within reach of where it could walk, at every decision, so cover
+/// that newly comes into reach is found at once. A glance that finds plants
+/// is followed by a long walk along the bed or a surface to them; when that
+/// walk finds no cover it can reach, the walker is `blocked` and does not
+/// walk again until the plants in reach change (see [`State::seen`]), it
+/// sees none in reach, or it settles in cover. Meanwhile it walks only in
+/// one window of
+/// [`SEARCH_WINDOW`] ticks (the longest commitment, so every window holds a
+/// decision) in every [`SEARCH_BACKOFF`] of them, and in every
+/// [`SEARCH_BACKOFF_EXPOSED`] once it is wholly exposed: it has looked for
+/// fifty seconds and found none.
+const SEARCH_WINDOW: u64 = MAX_COMMITMENT as u64 + 1;
+const SEARCH_BACKOFF: u64 = 3;
+const SEARCH_BACKOFF_EXPOSED: u64 = 24;
 /// Exposure points a look in open water adds (a 2% rise a second, so fifty
 /// seconds from sheltered to wholly exposed) and a look in cover takes off
 /// (five times as fast, so a hidden fish settles in at most ten seconds).
@@ -140,6 +164,13 @@ const SETTLE_STEP: u8 = 5;
 /// before its own boldness scales it. A fish already hiding stays until it
 /// has settled.
 const EXPOSURE_TOLERANCE: u64 = 30;
+
+// Searches for cover begun on this thread: walks along a bed or surface,
+// and scans of open water (tests bound their cost).
+#[cfg(test)]
+thread_local! {
+    pub(super) static COVER_SEARCHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Action {
@@ -166,6 +197,16 @@ pub(super) struct State {
     social: u8,
     /// Exposure built up in open water.
     exposure: u8,
+    /// A walker or crawler that last walked to look for cover and found
+    /// none it can reach (see [`SEARCH_WINDOW`]). It rides in the top bit of
+    /// the exposure byte, which only reaches [`PERCENT`].
+    blocked: bool,
+    /// While `blocked`, what the plants in reach looked like then (see
+    /// [`World::plants_in_reach`]): a walker that finds them changed walks
+    /// at once, because cover may have come within its reach. It rides in
+    /// the spare high bits of the saved action and remaining ticks, and is
+    /// zero when not `blocked`.
+    seen: u8,
 }
 
 impl State {
@@ -198,13 +239,23 @@ impl State {
 
     fn encode(self) -> NeedState {
         NeedState {
-            action: self.action as u8,
-            remaining: self.remaining,
-            observations: [self.social, self.exposure, 0, 0, 0, 0, 0],
+            action: self.action as u8 | (self.seen & 0x1F) << ACTION_BITS,
+            remaining: self.remaining | (self.seen >> 5) << REMAINING_BITS,
+            observations: [
+                self.social,
+                self.exposure | if self.blocked { BLOCKED_BIT } else { 0 },
+                0,
+                0,
+                0,
+                0,
+                0,
+            ],
             space_bounds: [0; 4],
         }
     }
 
+    /// A state saved by v24, which may be `blocked` (and have `seen` the
+    /// plants then) in the spare bits of its bytes.
     fn decode(saved: NeedState) -> Option<Self> {
         let NeedState {
             action,
@@ -215,6 +266,25 @@ impl State {
         else {
             return None;
         };
+        let seen = action >> ACTION_BITS | (remaining >> REMAINING_BITS) << 5;
+        Self::build(
+            action & ((1 << ACTION_BITS) - 1),
+            remaining & ((1 << REMAINING_BITS) - 1),
+            social,
+            exposure & !BLOCKED_BIT,
+            exposure & BLOCKED_BIT != 0,
+            seen,
+        )
+    }
+
+    fn build(
+        action: u8,
+        remaining: u8,
+        social: u8,
+        exposure: u8,
+        blocked: bool,
+        seen: u8,
+    ) -> Option<Self> {
         let action = match action {
             0 => Action::Idle,
             1 => Action::Forage,
@@ -226,33 +296,33 @@ impl State {
         (social <= PERCENT
             && exposure <= PERCENT
             && remaining <= MAX_COMMITMENT
-            && (remaining != 0 || action == Action::Idle))
+            && (remaining != 0 || action == Action::Idle)
+            && (blocked || seen == 0))
             .then_some(Self {
                 action,
                 remaining,
                 social,
                 exposure,
+                blocked,
+                seen,
             })
     }
 
+    /// A state saved before v24: one byte held the company of a schooler or
+    /// the exposure of a sheltering fish, and nothing was `blocked`, so a
+    /// byte with a spare bit set is not one.
     fn decode_legacy(
         [action, remaining, observed]: [u8; 3],
         weights: Option<NeedWeights>,
     ) -> Option<Self> {
-        // Before v24 one byte held the company of a schooler or the exposure
-        // of a sheltering fish. A species that now weights neither, or that
-        // took up social since, keeps what it can and starts the rest anew.
+        // A species that now weights neither, or that took up social since,
+        // keeps what it can and starts the rest anew.
         let (social, exposure) = match weights {
             Some(w) if w.social > 0 => (observed, 0),
             Some(w) if w.shelter > 0 => (0, observed),
             _ => (0, 0),
         };
-        Self::decode(NeedState {
-            action,
-            remaining,
-            observations: [social, exposure, 0, 0, 0, 0, 0],
-            ..NeedState::default()
-        })
+        Self::build(action, remaining, social, exposure, false, 0)
     }
 
     #[cfg(test)]
@@ -272,18 +342,23 @@ impl State {
         } else {
             h.write(&[self.social.max(self.exposure)]);
         }
+        if self.blocked {
+            h.write(&[b'b', self.seen]);
+        }
     }
 }
 
-/// Whether a species with `weights` could have made `state`: only the
-/// actions and observations of the needs it supports.
-fn allowed(weights: Option<NeedWeights>, state: State) -> bool {
+/// Whether a species with `weights` (which `walks` along a bed or surface,
+/// or not) could have made `state`: only the actions and observations of the
+/// needs it supports.
+fn allowed(weights: Option<NeedWeights>, walks: bool, state: State) -> bool {
     let Some(w) = weights else {
         return state == State::default();
     };
     (w.hunger > 0 || state.action != Action::Forage)
         && (w.social > 0 || (state.action != Action::School && state.social == 0))
         && (w.shelter > 0 || (state.action != Action::Cover && state.exposure == 0))
+        && (!state.blocked || (w.shelter > 0 && walks))
 }
 
 fn satiety_percent(c: &Creature) -> u8 {
@@ -337,10 +412,8 @@ impl World {
     }
 
     /// A look for cover, every [`SHELTER_SAMPLE`] ticks at a tick of the
-    /// fish's own: exposure builds while it is out in the open and settles
-    /// while it is in cover, so it is a state of the fish, not of one moment.
-    /// It runs from `steering_target`, so a fish that is asleep, held or
-    /// climbing takes no look, and a tank that is away keeps what it had.
+    /// creature's own: exposure builds in the open and settles in cover.
+    /// Awake creatures sample while they steer or crawl.
     pub(super) fn observe_shelter(&self, k: &Kind, c: &mut Creature) {
         if k.needs.is_none_or(|w| w.shelter == 0)
             || !(self.tick + u64::from(c.id.0)).is_multiple_of(SHELTER_SAMPLE)
@@ -348,22 +421,38 @@ impl World {
             return;
         }
         let (w, h) = extent(k, c.turn);
-        c.needs.exposure = if self.in_cover(w, h, c.x, c.y, c.band()) {
+        c.needs.exposure = if self.plant_count() > 0 && self.in_cover(w, h, c.x, c.y, c.band()) {
+            (c.needs.blocked, c.needs.seen) = (false, 0);
             c.needs.exposure.saturating_sub(SETTLE_STEP)
         } else {
             (c.needs.exposure + EXPOSE_STEP).min(PERCENT)
         };
     }
 
-    /// The target of a fish committed to cover: where it is heading, or
-    /// holding still once it is there.
-    pub(super) fn cover_target(k: &Kind, c: &Creature) -> (i32, i32, i32) {
-        let speed = if dist(c.tx - c.x, c.ty - c.y) <= REACHED {
+    /// The target of a creature committed to cover. Crawlers, walkers and
+    /// small live food check that their body has actually reached cover.
+    pub(super) fn cover_target(&self, k: &Kind, c: &Creature) -> (i32, i32, i32) {
+        let near = dist(c.tx - c.x, c.ty - c.y) <= REACHED;
+        let arrived = near
+            && (!(matches!(k.zone, Zone::Bottom | Zone::Surfaces) || k.live)
+                || (self.can_hold_cover(k, c) && self.creature_in_cover(c)));
+        let speed = if arrived {
             0
+        } else if k.live && k.zone == Zone::Mid {
+            super::live::swim_pace(k, c.id, self.tick)
         } else {
             k.cruise
         };
-        (c.tx, c.ty, speed)
+        (c.tx, if k.zone == Zone::Bottom { c.y } else { c.ty }, speed)
+    }
+
+    /// Walkers and crawlers can only settle where their body has support.
+    pub(super) fn can_hold_cover(&self, k: &Kind, c: &Creature) -> bool {
+        match k.zone {
+            Zone::Bottom => !self.fits(k, c.turn, c.x, c.y + ONE, c.band()),
+            Zone::Surfaces => c.pane == Pane::Off && self.on_surface(k, c.turn, c.x, c.y, c.band()),
+            Zone::Mid | Zone::Surface => true,
+        }
     }
 
     pub(super) fn choose_need_action(
@@ -454,12 +543,26 @@ impl World {
             // Cover keeps its own target: the wander target is not redrawn
             // while it holds (see `steering_target`).
             (c.tx, c.ty) = (x, y);
+            if matches!(k.zone, Zone::Bottom | Zone::Surfaces) {
+                c.dodging = 0;
+            }
             if c.dodging == 0 {
                 c.tz = z_of(band);
             }
             c.retarget = u32::from(remaining);
         } else if c.needs.action == Action::Cover {
             c.retarget = 0;
+        }
+        // A crawler setting out for food starts a fresh watch for a stall
+        // (see `World::forage_stall`), which keeps its notes in the same
+        // fields as Cover's aim and countdown and so runs only while it
+        // forages.
+        if best.1 == Action::Forage
+            && c.needs.action != Action::Forage
+            && k.zone == Zone::Surfaces
+            && c.pane == Pane::Off
+        {
+            (c.tx, c.ty, c.retarget) = (c.x, c.y, 0);
         }
         c.needs = State {
             action: best.1,
@@ -472,9 +575,16 @@ impl World {
 
     /// How much exposure a fish puts up with in the open before it wants
     /// cover: a bold fish's is larger.
-    fn exposure_tolerance(&self, c: &Creature) -> u64 {
-        self.quirks(c)
-            .scale(salt::BOLD, 70, 130, EXPOSURE_TOLERANCE)
+    fn exposure_tolerance(&self, k: &Kind, c: &Creature) -> u64 {
+        let tolerance = self
+            .quirks(c)
+            .scale(salt::BOLD, 70, 130, EXPOSURE_TOLERANCE);
+        // Nocturnal crawlers such as plecos seek shelter earlier in daylight.
+        if k.zone == Zone::Surfaces && k.rests == RestSpot::Never && !self.night_for(c) {
+            tolerance / 2
+        } else {
+            tolerance
+        }
     }
 
     /// Whether a fish that wants cover (see [`World::cover_option`]) is
@@ -482,7 +592,7 @@ impl World {
     fn tired_of_open_water(&self, k: &Kind, c: &Creature) -> bool {
         self.plant_count() > 0
             && k.needs.is_some_and(|w| w.shelter > 0)
-            && u64::from(c.needs.exposure) > self.exposure_tolerance(c)
+            && u64::from(c.needs.exposure) > self.exposure_tolerance(k, c)
     }
 
     /// What taking cover is worth to a fish that wants it: the score, and
@@ -496,7 +606,7 @@ impl World {
     /// its exposure counts. A hungry fish with food in reach weighs that
     /// against it (see the weights in `choose_need_action`).
     #[allow(clippy::many_single_char_names)] // cell maths
-    fn cover_option(&self, k: &Kind, c: &Creature) -> Option<(u64, i32, i32, u8)> {
+    fn cover_option(&self, k: &Kind, c: &mut Creature) -> Option<(u64, i32, i32, u8)> {
         let weights = k.needs.filter(|w| w.shelter > 0)?;
         let exposure = u64::from(c.needs.exposure);
         if exposure == 0 || self.plant_count() == 0 {
@@ -505,21 +615,69 @@ impl World {
         let q = self.quirks(c);
         let weight = q.scale(salt::SHELTER_WEIGHT, 85, 115, u64::from(weights.shelter));
         let (w, h) = extent(k, c.turn);
-        if self.in_cover(w, h, c.x, c.y, c.band()) {
+        if self.in_cover(w, h, c.x, c.y, c.band()) && self.can_hold_cover(k, c) {
             return Some((exposure * weight / 100, c.x, c.y, c.band()));
         }
-        let wanted = exposure.saturating_sub(self.exposure_tolerance(c));
+        let wanted = exposure.saturating_sub(self.exposure_tolerance(k, c));
         if wanted == 0 {
             return None;
         }
         // Looking round is a sense like the others: the idle fish that
         // reconsiders every tick looks every half second, not every tick.
+        // A swimmer's look is a scan of the water around it and is made at
+        // every decision. A walker or crawler first glances for plants it
+        // could reach (cheap, and made at every decision, so cover that
+        // newly comes into reach is found at once), then walks to look. That
+        // walk costs far more than a look at food, so one that has just
+        // walked and found no cover it can reach is `blocked`, and walks
+        // again only in one window in a few (see [`SEARCH_WINDOW`]). The
+        // window follows the tick and the fish's id, so it needs no saved
+        // state.
         let due = c.needs.action != Action::Idle
             || (self.tick + u64::from(c.id.0)).is_multiple_of(SHELTER_SAMPLE);
         if !due {
             return None;
         }
-        let (x, y, band) = self.find_cover_within(k, c, SHELTER_SENSE)?;
+        let walker = matches!(k.zone, Zone::Bottom | Zone::Surfaces);
+        if walker && c.needs.blocked && c.needs.action != Action::Cover {
+            if self.plants_in_reach(k, c, SHELTER_SENSE) == c.needs.seen {
+                let backoff = if c.needs.exposure < PERCENT {
+                    SEARCH_BACKOFF
+                } else {
+                    SEARCH_BACKOFF_EXPOSED
+                };
+                let window = (self.tick + u64::from(c.id.0)) / SEARCH_WINDOW;
+                if !window.is_multiple_of(backoff) {
+                    return None;
+                }
+            } else {
+                // Plants in reach have come, grown or gone since it walked:
+                // cover may be in its reach now. It walks at once.
+                (c.needs.blocked, c.needs.seen) = (false, 0);
+            }
+        }
+        let found = if walker {
+            if self.cover_in_reach(k, c, SHELTER_SENSE) {
+                #[cfg(test)]
+                COVER_SEARCHES.with(|n| n.set(n.get() + 1));
+                let found = self.find_walk_cover(k, c, SHELTER_SENSE);
+                c.needs.blocked = found.is_none();
+                c.needs.seen = if c.needs.blocked {
+                    self.plants_in_reach(k, c, SHELTER_SENSE)
+                } else {
+                    0
+                };
+                found
+            } else {
+                (c.needs.blocked, c.needs.seen) = (false, 0);
+                None
+            }
+        } else {
+            #[cfg(test)]
+            COVER_SEARCHES.with(|n| n.set(n.get() + 1));
+            self.find_cover_within(k, c, SHELTER_SENSE)
+        };
+        let (x, y, band) = found?;
         Some((
             benefit(wanted * weight / 100, dist(c.x - x, c.y - y)),
             x,
@@ -619,9 +777,11 @@ impl World {
             ));
         }
         for (c, &encoded) in self.creatures.list.iter_mut().zip(saved) {
-            let weights = self.creatures.kinds[usize::from(c.species.0)].and_then(|k| k.needs);
+            let kind = self.creatures.kinds[usize::from(c.species.0)];
+            let weights = kind.and_then(|k| k.needs);
+            let walks = kind.is_some_and(|k| matches!(k.zone, Zone::Bottom | Zone::Surfaces));
             let state = decode(encoded, weights)
-                .filter(|&state| allowed(weights, state))
+                .filter(|&state| allowed(weights, walks, state))
                 .ok_or_else(|| SaveError::Invalid("invalid creature need state".into()))?;
             c.needs = state;
         }
@@ -631,7 +791,9 @@ impl World {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{BITE, FORAGE_GIVE_UP, SEARCH_EVERY, to_i64};
+    mod shelter;
+
+    use super::super::{BITE, FITS_CALLS, FORAGE_GIVE_UP, SEARCH_EVERY, to_i64};
     use super::NeedLevel::{Comfortable, Critical, Low, Middling};
     use super::*;
     use crate::{CreatureId, MaterialTable, Rect, WorldConfig, save};
@@ -1147,6 +1309,8 @@ mod tests {
         let species = world.creature(fish).unwrap().species;
         world.add_creature(species, 195, 76).unwrap();
         let stem = world.materials().id("stem").unwrap();
+        let band = world.creature(fish).unwrap().band();
+        world.set_build_band(Some(band.checked_sub(2).unwrap_or(band + 2)));
         world
             .fill_rect(
                 crate::Rect {
@@ -1159,6 +1323,7 @@ mod tests {
                 crate::Brush::Replace,
             )
             .unwrap();
+        world.set_build_band(None);
         let c = world.creature_mut(fish).unwrap();
         c.satiety = FULL;
         // The loach has spent a while in the open and is due for a choice.
@@ -1246,7 +1411,7 @@ mod tests {
         );
         c.fear = 1;
         let flee = super::super::pursuit::flee_target(&k, &c).unwrap();
-        assert_eq!(world.steering_target(&k, &mut c, None, &mut rng), flee);
+        assert_eq!(world.steering_target(&k, &mut c, &mut None, &mut rng), flee);
         assert_eq!(c.needs.remaining, 0);
 
         c.fear = 0;
@@ -1549,7 +1714,7 @@ mod tests {
         // Leaving out hunger would leave its food unsteered.
         assert!(load(&gourami.replace("hunger = 150", "")).is_err());
         let worm = include_str!("../../../../../assets/species/live_bloodworm.toml");
-        assert!(load(&format!("{worm}\n[needs]\nshelter = 100\n")).is_ok());
+        assert!(load(worm).is_ok());
         assert!(
             load(
                 &gourami
@@ -1591,7 +1756,7 @@ mod tests {
         let mut c = world.creature(fish).unwrap().clone();
         let k = world.grown_kind(&c).unwrap();
         let mut rng = crate::rng::chunk_stream(1, world.tick, 99);
-        let target = world.steering_target(&k, &mut c, None, &mut rng);
+        let target = world.steering_target(&k, &mut c, &mut None, &mut rng);
         assert!(target.0 > c.x);
         assert_eq!(target.2, k.cruise);
 
@@ -1778,7 +1943,7 @@ mod tests {
         let mut rng = crate::rng::chunk_stream(7, world.tick, 99);
         c.needs.interrupt();
         c.needs.action = Action::Wander;
-        world.steering_target(&k, &mut c, None, &mut rng);
+        world.steering_target(&k, &mut c, &mut None, &mut rng);
         assert_eq!(c.needs.action, Action::Cover);
         let spot = (c.tx, c.ty);
 
@@ -1786,13 +1951,16 @@ mod tests {
         let mut scared = c.clone();
         scared.fear = 1;
         let flee = super::super::pursuit::flee_target(&k, &scared).unwrap();
-        assert_eq!(world.steering_target(&k, &mut scared, None, &mut rng), flee);
+        assert_eq!(
+            world.steering_target(&k, &mut scared, &mut None, &mut rng),
+            flee
+        );
         assert_eq!(scared.needs.action, Action::Idle);
 
         // An overdue breath takes it up for air, as it would any gourami.
         let mut gasping = c.clone();
         gasping.next_breath = world.tick;
-        let (_, y, _) = world.steering_target(&k, &mut gasping, None, &mut rng);
+        let (_, y, _) = world.steering_target(&k, &mut gasping, &mut None, &mut rng);
         assert!(y < gasping.y, "swims up for air");
         assert_eq!((gasping.tx, gasping.ty), spot, "then returns to its cover");
         assert_eq!(gasping.needs.action, Action::Cover);
@@ -1800,7 +1968,7 @@ mod tests {
         // The cursor too: it shies from it and forgets the commitment.
         world.set_creature_cursor(Some((i64::from((c.x - ONE) >> 8), i64::from(c.y >> 8))));
         let mut shy = c.clone();
-        let target = world.steering_target(&k, &mut shy, None, &mut rng);
+        let target = world.steering_target(&k, &mut shy, &mut None, &mut rng);
         assert_eq!(shy.needs.action, Action::Idle);
         assert!(target.0 > c.x || target.1 != c.y);
     }
