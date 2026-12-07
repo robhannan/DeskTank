@@ -615,8 +615,12 @@ fn a_courtship_swims_to_the_mate_and_without_the_need_nothing_does() {
         sum / looks
     };
     let (with, without) = (mean_gap(true), mean_gap(false));
+    // (Without it they are about 95 cells apart: the angelfish's claim is
+    // 60 cells in radius, most of this tank, so they wander near each
+    // other more than they did in a 24 cell claim, at about 140.)
     assert!(with <= 40, "{with} cells apart with the need");
-    assert!(without >= 100, "{without} cells apart without it");
+    assert!(without >= 75, "{without} cells apart without it");
+    assert!(without >= 3 * with, "{without} cells apart without it");
 }
 
 #[test]
@@ -1135,8 +1139,13 @@ fn run(need: bool, ratio: u16, ticks: u64) -> Run {
     // A female begins a brood at most once in a rest (and one more for the
     // first, which hadn't a rest to wait out).
     let life = ticks * u64::from(ratio);
+    // (A founder that died is no longer a mother: at the fastest ratio a
+    // fish kept from the surface a while suffocates, and a gourami in an
+    // angelfish's claim now sometimes is.)
     out.too_soon = ids.iter().any(|&id| {
-        let c = world.creature(id).unwrap();
+        let Some(c) = world.creature(id) else {
+            return false;
+        };
         let rest = u64::from(world.kind(c.species()).unwrap().breeding.unwrap().rest);
         seen[&id].2 > life / rest + 1
     });
