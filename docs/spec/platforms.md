@@ -329,15 +329,29 @@ over the keyguard while charging).
   - The full-screen Activity forwards touch actions with pointer IDs,
     surface pixel coordinates and monotonic event times. Rust applies §3.5's
     gestures using an 8 dp slop and a 500 ms long-press deadline.
-  - Tap the menu button on a phone or press OK or Menu on TV to open the
-    palette. The menu reads the grouped tools, swatches and current tool
-    from Rust each time it opens. On TV the D-pad moves focus, OK selects
-    a tool or opens Settings, and Back closes the menu. Settings closes
-    the platform menu and opens a Rust-drawn pixel-art window over the
-    live tank. While the window is open, taps act on its rows and D-pad
-    up/down moves focus. Left/right cycles a choice and OK activates
-    the focused row. Back or a tap outside closes the window. The
-    Activity restores an open window after resuming or recreation.
+  - Tap the menu button (a pixel-art slot icon in the HUD's colours, at a
+    whole device-pixel scale) on a phone or press OK or Menu on TV to open
+    the tank tools: the HUD palette the desktop draws (`hud.rs`: tabs,
+    sub-tabs, items and a selected creature's morphs, the selection marked,
+    its species card below), drawn by the tank over the live tank at an
+    integer scale that makes a slot about 44 dp wide where the surface has
+    room (`Tank::set_palette_scale`). A cog slot ends the tab row for hosts
+    that ask for it (`Palette::settings`). Rust owns the palette's state;
+    Kotlin only forwards touches and keys while it is open and hears
+    `closed` or `settings`. A tap on a slot acts as a click on the desktop;
+    picking a material or tool closes the palette, while a creature or
+    plant keeps it open so its card can be read and a morph picked. A tap on
+    the tank outside it, or Back, closes it without painting. On TV the
+    D-pad moves a ringed focus (`PaletteShape::step`: left/right within a
+    row, up/down between rows, stopping at the ends) and OK activates the
+    slot; the ring shows after the first key and hides on a touch. The
+    palette is never shown in the Dream. Its image is rebuilt only when
+    its state changes, so it adds no redraws. The cog closes it and opens
+    a Rust-drawn pixel-art settings window over the live tank. While the
+    window is open, taps act on its rows and D-pad up/down moves focus.
+    Left/right cycles a choice and OK activates the focused row. Back or a
+    tap outside closes the window. The Activity restores an open window
+    after resuming or recreation.
 
   `desktank-android` turns the `Surface` into an `ANativeWindow`
   (`ndk::NativeWindow::from_surface`), makes a wgpu surface from its

@@ -115,6 +115,47 @@ export async function recordedFatals(since: string): Promise<string[]> {
   return appFatals(crash, main);
 }
 
+// Where the tank-tools palette's slots are, from the host's
+// `palette: layout ...` log line, written each time the palette's image is
+// rebuilt: its top-left and the surface pixels per palette pixel, and how many
+// slots each row has (`tabs` doesn't count the Settings slot after them).
+export interface PaletteLayout {
+  x: number;
+  y: number;
+  scale: number;
+  tabs: number;
+  subs: number;
+  items: number;
+  morphs: number;
+}
+
+export function lastPaletteLayout(log: string): PaletteLayout | undefined {
+  const lines = [...log.matchAll(
+    / I DeskTank\s*: palette: layout origin=(\d+),(\d+) scale=(\d+) tabs=(\d+) subs=(\d+) items=(\d+) morphs=(\d+) settings=1/g,
+  )];
+  const m = lines.at(-1);
+  if (!m) return undefined;
+  const [x, y, scale, tabs, subs, items, morphs] = m.slice(1).map(Number);
+  return { x, y, scale, tabs, subs, items, morphs };
+}
+
+// The surface-pixel centre of a palette slot: rows are tabs, then sub-tabs if
+// any, items, then morphs if any. Slots are 10 palette pixels, 11 apart, with
+// a 1-pixel gap in front of each row and column (hud.rs).
+export function paletteSlot(
+  layout: PaletteLayout,
+  row: "tabs" | "subs" | "items" | "morphs",
+  column: number,
+): { x: number; y: number } {
+  const rows = ["tabs", ...(layout.subs > 0 ? ["subs"] : []), "items", ...(layout.morphs > 0 ? ["morphs"] : [])];
+  const index = rows.indexOf(row);
+  if (index < 0) throw new Error(`the palette has no ${row} row: ${JSON.stringify(layout)}`);
+  return {
+    x: Math.round(layout.x + layout.scale * (1 + 11 * column + 5)),
+    y: Math.round(layout.y + layout.scale * (1 + 11 * index + 5)),
+  };
+}
+
 export interface Image {
   width: number;
   height: number;

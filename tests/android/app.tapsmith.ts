@@ -8,7 +8,10 @@ import {
   adb,
   decodePng,
   logcat,
+  lastPaletteLayout,
   logcatTime,
+  paletteSlot,
+  type PaletteLayout,
   readPrefs,
   recordedFatals,
   settingsWindow,
@@ -114,41 +117,109 @@ test("the Activity draws, pours with touch and saves on Back", async ({ device }
   expect(await recordedFatals(logStart)).toEqual([]);
 });
 
-test("the menu selects a tool and opens settings by touch or remote", async ({ device }) => {
-  const television = (await shell("pm", "list", "features")).split("\n")
-    .includes("feature:android.software.leanback");
-  const openMenu = async (remoteKey = "DPAD_CENTER") => {
-    if (television) await key(remoteKey);
-    else await device.getByDescription("Tank menu").tap();
-    await expect(device.getByText("Tank tools", { exact: true })).toBeVisible();
-  };
+const isTelevision = async () =>
+  (await shell("pm", "list", "features")).split("\n").includes("feature:android.software.leanback");
+
+// The tank-tools palette is drawn by Rust, so there are no views to find: the
+// menu button opens it (OK or Menu on a TV), the host logs where its slots
+// are after each change, and a selection logs `palette: selected <name>`.
+async function openPalette(device: Device, television: boolean, remoteKey = "DPAD_CENTER") {
+  const button = device.getByDescription("Tank menu");
+  const since = await logcatTime();
+  if (television) await key(remoteKey);
+  else await button.tap();
+  const layout = await nextLayout(since);
+  await expect(button).not.toBeVisible();
+  return layout;
+}
+
+async function nextLayout(since: string): Promise<PaletteLayout> {
+  let layout: PaletteLayout | undefined;
+  await expect.poll(async () => {
+    layout = lastPaletteLayout((await logcat(since)).main);
+    return layout !== undefined;
+  }, { timeout: 15_000 }).toBe(true);
+  if (layout === undefined) throw new Error("no palette layout logged");
+  return layout;
+}
+
+const tapAt = ({ x, y }: { x: number; y: number }) => shell("input", "tap", String(x), String(y));
+
+const selectedLog = (name: string) => new RegExp(` I DeskTank\\s*: palette: selected ${name} `);
+
+test("the palette picks a tool by touch or remote and a tap outside closes it without painting", async ({ device }) => {
+  const television = await isTelevision();
   const started = await logcatTime();
   expect(await shell("am", "start", "-W", "-n", ACTIVITY)).toContain("Status: ok");
-  await openMenu();
-  await expect(device.getByText("Active tool · Sand", { exact: true })).toBeVisible();
+  const surface = await waitForFirstFrame("App", started, 30_000);
+  const button = device.getByDescription("Tank menu");
 
-  const scoop = device.getByText("Scoop", { exact: true });
+  // It opens on the selection: the sand tab (with sub-tabs) and its item.
+  let layout = await openPalette(device, television);
+  expect(layout.subs).toBeGreaterThan(0);
+  expect(layout.tabs).toBeGreaterThan(5);
+  expect(layout.scale).toBeGreaterThanOrEqual(television ? 4 : 8);
+  const picked = await logcatTime();
   if (television) {
-    await key("DPAD_DOWN");
-    await expect(scoop).toBeFocused();
+    // The focus starts on the selected item; up to the tabs, left to the
+    // tools tab, OK opens it, down into it, OK picks the scoop.
+    await key("DPAD_UP", "DPAD_UP", "DPAD_UP");
+    const shot = await device.takeScreenshot();
+    if (!shot.success) throw new Error(`screenshot failed: ${shot.errorMessage}`);
+    await writeFile(`${OUT}/palette-focus.png`, shot.data);
+    await key(...Array<string>(12).fill("DPAD_LEFT"));
     await key("DPAD_CENTER");
+    await nextLayout(picked);
+    await key("DPAD_DOWN", "DPAD_CENTER");
   } else {
-    await scoop.tap();
+    await tapAt(paletteSlot(layout, "tabs", 0));
+    layout = await nextLayout(picked);
+    await tapAt(paletteSlot(layout, "items", 0));
   }
-  await expect(device.getByText("Tank tools", { exact: true })).not.toBeVisible();
-  await openMenu();
-  await expect(device.getByText("Active tool · Scoop", { exact: true })).toBeVisible();
-  await expect(scoop).toBeChecked();
+  await expect.poll(async () => (await logcat(picked)).main, { timeout: 15_000 })
+    .toMatch(selectedLog("scoop"));
+  // A tool is ready to use: the palette closes.
+  await expect(button).toBeVisible();
 
-  await key("BACK");
-  await expect(device.getByText("Tank tools", { exact: true })).not.toBeVisible();
-  await openMenu("MENU");
-  const settings = device.getByText("Settings", { exact: true });
+  // Reopened, it is on the tools tab (no sub-tabs, five tools).
+  layout = await openPalette(device, television, "MENU");
+  expect([layout.subs, layout.items]).toEqual([0, 5]);
+  const shot = await device.takeScreenshot();
+  if (!shot.success) throw new Error(`screenshot failed: ${shot.errorMessage}`);
+  await writeFile(`${OUT}/palette-reopened.png`, shot.data);
+
+  // Back, or a tap on the tank away from the palette, closes it. Neither
+  // paints: no stroke is logged.
+  const outside = await logcatTime();
   if (television) {
-    await expect(settings).toBeFocused();
+    await key("BACK");
+  } else {
+    await tapAt({ x: Math.round(surface.width / 2), y: Math.round(surface.height * 0.8) });
+  }
+  await expect(button).toBeVisible();
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  expect((await logcat(outside)).main).not.toMatch(/ I DeskTank\s*: touch: /);
+  expect(await recordedFatals(logStart)).toEqual([]);
+});
+
+test("Settings opens from the palette's gear slot and its toggles persist", async ({ device }) => {
+  const television = await isTelevision();
+  // A fresh start, so there is a first frame to wait for.
+  await shell("am", "force-stop", PACKAGE);
+  const started = await logcatTime();
+  expect(await shell("am", "start", "-W", "-n", ACTIVITY)).toContain("Status: ok");
+  await waitForFirstFrame("App", started, 30_000);
+  const layout = await openPalette(device, television, "MENU");
+  if (television) {
+    // Up to the tabs, right to the end of the row: the gear.
+    await key("DPAD_UP", "DPAD_UP", "DPAD_UP");
+    await key(...Array<string>(layout.tabs + 2).fill("DPAD_RIGHT"));
+    const shot = await device.takeScreenshot();
+    if (!shot.success) throw new Error(`screenshot failed: ${shot.errorMessage}`);
+    await writeFile(`${OUT}/palette-gear-focus.png`, shot.data);
     await key("DPAD_CENTER");
   } else {
-    await settings.tap();
+    await tapAt(paletteSlot(layout, "tabs", layout.tabs));
   }
   const initial = await captureSettings(device, "settings", ({ focusY }) => focusY !== undefined);
   await key("DPAD_DOWN", "DPAD_DOWN");
