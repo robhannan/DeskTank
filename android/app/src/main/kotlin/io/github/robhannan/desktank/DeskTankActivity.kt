@@ -19,6 +19,8 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import java.util.function.IntConsumer
 
 /** The launcher host for the shared tank. Rust handles all touch gestures. */
@@ -27,6 +29,9 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
     private val television by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) }
     private var orientationRequest = 0
     private var menu: AlertDialog? = null
+    private lateinit var menuButton: ImageButton
+    private val settings by lazy { TankSettings(this, token, television, ::settingsVisibilityChanged) }
+    private val settingsBack by lazy { OnBackInvokedCallback { settings.key(KeyEvent.KEYCODE_BACK) } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -40,7 +45,17 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         Native.applyEasyMode(this, token)
         requestedOrientation = requestTankOrientation(freshIntent)
         attachTankView()
+        if (savedInstanceState?.getBoolean(OPEN_SETTINGS) == true ||
+            freshIntent?.getBooleanExtra(OPEN_SETTINGS, false) == true
+        ) {
+            openSettings()
+        }
         enterImmersiveMode()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(OPEN_SETTINGS, settings.isOpen)
     }
 
     private fun attachTankView() {
@@ -54,7 +69,9 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
             contentDescription = getString(R.string.tank_menu)
             tooltipText = contentDescription
             setOnClickListener { openMenu() }
+            visibility = if (settings.isOpen) View.INVISIBLE else View.VISIBLE
         }
+        menuButton = button
         val buttonSize = dp(48)
         val position = FrameLayout.LayoutParams(buttonSize, buttonSize, Gravity.TOP or Gravity.END)
         val margin = dp(if (television) 32 else 12)
@@ -77,18 +94,47 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun openMenu() {
-        if (menu != null) return
+        if (menu != null || settings.isOpen) return
         menu = tankMenu(
             onSelect = { Native.select(token, it) },
-            onSettings = { startActivity(Intent(this, SettingsActivity::class.java)) },
+            onSettings = ::openSettings,
         ).apply {
             setOnDismissListener { menu = null }
             show()
         }
     }
 
+    private fun openSettings() {
+        menu?.dismiss()
+        settings.open()
+    }
+
+    private fun settingsVisibilityChanged(open: Boolean) {
+        menuButton.visibility = if (open) View.INVISIBLE else View.VISIBLE
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (open) {
+                onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, settingsBack,
+                )
+            } else {
+                onBackInvokedDispatcher.unregisterOnBackInvokedCallback(settingsBack)
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION") // Gesture and system Back on API 26–32
+    override fun onBackPressed() {
+        if (settings.isOpen) settings.key(KeyEvent.KEYCODE_BACK) else super.onBackPressed()
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val keyCode = event.keyCode
+        if (settings.isOpen && (keyCode in SETTINGS_KEYS || keyCode == KeyEvent.KEYCODE_MENU)) {
+            if (event.action == KeyEvent.ACTION_UP && !event.isCanceled && keyCode != KeyEvent.KEYCODE_MENU) {
+                settings.key(if (keyCode == KeyEvent.KEYCODE_BUTTON_A) KeyEvent.KEYCODE_DPAD_CENTER else keyCode)
+            }
+            return true
+        }
         if (keyCode != KeyEvent.KEYCODE_MENU && (!television || keyCode !in TV_SELECT_KEYS)) {
             return super.dispatchKeyEvent(event)
         }
@@ -103,6 +149,7 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         Native.applyOled(this, token, intent)
         Native.applyEasyMode(this, token)
         requestTankOrientation(intent)
+        if (intent.getBooleanExtra(OPEN_SETTINGS, false)) openSettings()
     }
 
     private fun requestTankOrientation(intent: Intent?): Int {
@@ -132,6 +179,7 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         Native.applyPendingScale(this, token)
         Native.started(token, app = true, tour = false, tourCard = false)
         Native.multiWindowMode(token, isInMultiWindowMode)
+        settings.resume()
     }
 
     override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
@@ -140,6 +188,7 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
     }
 
     override fun onPause() {
+        settings.pause()
         Native.stopped(token)
         super.onPause()
     }
@@ -200,7 +249,12 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         return true
     }
 
-    private companion object {
-        val TV_SELECT_KEYS = setOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A)
+    companion object {
+        internal const val OPEN_SETTINGS = "open_settings"
+        private val TV_SELECT_KEYS = setOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A)
+        private val SETTINGS_KEYS = TV_SELECT_KEYS + setOf(
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT,
+            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE,
+        )
     }
 }

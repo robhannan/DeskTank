@@ -51,10 +51,9 @@
 
         <activity
             android:name=".SettingsActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:exported="true"
             android:label="@string/settings"
-            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+            android:theme="@android:style/Theme.NoDisplay" />
 
         <!-- The screensaver. Only the system may bind it (BIND_DREAM_SERVICE),
              and the intent filter lists it in Settings and for

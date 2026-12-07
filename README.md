@@ -109,8 +109,11 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -W -n io.github.robhannan.desktank/.DeskTankActivity
 ```
 
-**Settings** saves your scale, rendering backend, easy mode, OLED mode,
-and screensaver tour options. Changing scale starts a fresh tank when the
+**Settings** opens a pixel-art window over the live tank. Tap a control
+or use the D-pad to move focus, Left/Right to cycle choices and OK to
+activate the focused row. Back or a tap outside closes the window.
+Settings saves your scale, rendering backend, easy mode, OLED mode and
+screensaver tour options. Changing scale starts a fresh tank when the
 tank next opens and keeps the previous one as a backup.
 
 To set DeskTank as your screensaver, open **Settings → Screensaver** and
