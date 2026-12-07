@@ -2047,6 +2047,47 @@ fn a_compact_camera_preserves_the_zoomed_mapping() {
     check_zoomed_camera_mapping(&gpu);
 }
 
+#[test]
+fn the_cover_pan_draws_cells_outside_the_targets_plain_layout() {
+    let Some(gpu) = gpu() else { return };
+    let materials = MaterialTable::builtin().unwrap();
+    let rock = materials.id("rock").unwrap();
+    let mut world = World::new(
+        WorldConfig {
+            width: 32,
+            height: 96,
+            seed: 7,
+            water_level: 1.0,
+        },
+        materials,
+    )
+    .unwrap();
+    world
+        .fill_rect(
+            desktank_sim::Rect {
+                x0: 0,
+                y0: 80,
+                x1: 32,
+                y1: 96,
+            },
+            rock,
+            Brush::Replace,
+        )
+        .unwrap();
+    let mut tank = Tank::new(world, TankConfig::default());
+    tank.set_oled(true);
+    tank.set_cover_on_shape_mismatch(true);
+    let target = (64, 24);
+    // The first view is at the bottom of the grid, below all 24 rows
+    // drawn by the plain layout. Rock should fill it edge to edge, without
+    // the OLED letterbox colour (black).
+    let img = tank.capture(gpu, target).unwrap();
+    assert_eq!(
+        img.chunks_exact(4).filter(|px| px[..3] == [0; 3]).count(),
+        0
+    );
+}
+
 fn check_zoomed_camera_mapping(gpu: &Gpu) {
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let target = CAMERA_TARGET;

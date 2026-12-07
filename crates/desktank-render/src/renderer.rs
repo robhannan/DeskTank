@@ -1083,6 +1083,7 @@ impl Renderer {
         size: (u32, u32),
         layout: Layout,
         camera: Option<ViewRect>,
+        cover_pan: bool,
         overlay_water_alpha: Option<f32>,
         surface_row: usize,
         daylight: [f32; 3],
@@ -1100,14 +1101,22 @@ impl Renderer {
         } else {
             1
         };
-        let source_size = (size.0.div_ceil(divisor), size.1.div_ceil(divisor));
-        let source_layout = Layout {
+        let mut source_layout = Layout {
             scale: layout.scale / divisor,
             offset: (
                 layout.offset.0 / i64::from(divisor),
                 layout.offset.1 / i64::from(divisor),
             ),
             ..layout
+        };
+        let source_size = if cover_pan && camera.is_some() {
+            // A tank can overflow its ordinary integer layout at 1×.
+            // The cover pan needs to sample those cells as well.
+            source_layout.offset = (0, 0);
+            let (w, h) = layout.grid;
+            (w * source_layout.scale, h * source_layout.scale)
+        } else {
+            (size.0.div_ceil(divisor), size.1.div_ceil(divisor))
         };
         self.building = overlay.building;
         self.create_building_ground_pipeline(gpu);

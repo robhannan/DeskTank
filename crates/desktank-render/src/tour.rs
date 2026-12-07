@@ -19,7 +19,8 @@
 //!   zoom. The end of a glide to a creature follows the creature, so the
 //!   glide lands on it however it swam meanwhile.
 //! - **Hold**: after every 3–5 focuses the tour glides out to the full-tank
-//!   view and holds it for about 20 s.
+//!   view and holds it for about 20 s. A stage that requires cover uses
+//!   its slow minimum-zoom pan for the establishing and empty-tank views.
 //! - **Drift**: with no creatures the view wanders slowly round a 1.0–1.15×
 //!   ellipse, so the picture still moves.
 //!
@@ -29,7 +30,7 @@
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
 
-use desktank_sim::{Creature, CreatureId, World};
+use desktank_sim::{Creature, CreatureId, TICKS_PER_SECOND, World};
 
 use crate::camera::{MAX_ZOOM, ViewRect};
 use crate::inspect::InspectPage;
@@ -64,6 +65,8 @@ const DRIFT_PAN_SECONDS: f32 = 150.0;
 const DRIFT_ZOOM_SECONDS: f32 = 100.0;
 /// The drift clock wraps at a whole number of both periods.
 const DRIFT_WRAP_SECONDS: f32 = 300.0;
+/// One round trip of the establishing view, a minute in each direction.
+pub(crate) const COVER_PAN_TICKS: u32 = 120 * TICKS_PER_SECOND;
 
 /// Where the tour is shown: the tank's layout in the target and the target's
 /// size in pixels, which fix what a zoom and a centre mean.
@@ -73,6 +76,8 @@ pub(crate) struct Stage {
     pub(crate) layout: Layout,
     /// The target's size in pixels.
     pub(crate) target: (u32, u32),
+    /// The cover pan's phase in simulation ticks, if the target must fill.
+    pub(crate) cover_pan_tick: Option<u32>,
 }
 
 impl Stage {
@@ -91,16 +96,45 @@ impl Stage {
         ViewRect::min_cover_zoom(&self.layout, self.target)
     }
 
-    fn fit_pose(&self) -> Pose {
+    fn establishing_pose(&self) -> Pose {
+        if let Some(tick) = self.cover_pan_tick {
+            let zoom = self.min_zoom();
+            let fit = self.fit();
+            let (gw, gh) = self.grid();
+            #[allow(clippy::cast_precision_loss)] // one short pan cycle
+            let angle = TAU * tick as f32 / COVER_PAN_TICKS as f32;
+            let fraction = f32::midpoint(1.0, angle.cos());
+            let centre = |grid: f32, fit_len: f32| {
+                let view = (fit_len / zoom).min(grid);
+                view / 2.0 + (grid - view) * fraction
+            };
+            return Pose {
+                centre: (centre(gw, fit.w), centre(gh, fit.h)),
+                zoom,
+            };
+        }
         Pose {
             centre: self.grid_centre(),
             zoom: 1.0,
         }
     }
 
-    /// The view of `pose`: clamped inside the tank, whatever the centre.
+    /// The view of `pose`, covering both axes when the stage requires it.
     pub(crate) fn view(&self, pose: Pose) -> ViewRect {
-        ViewRect::cover(&self.layout, self.target, pose.centre, pose.zoom)
+        if self.cover_pan_tick.is_some() {
+            ViewRect::cover_grid(&self.layout, self.target, pose.centre, pose.zoom)
+        } else {
+            ViewRect::cover(&self.layout, self.target, pose.centre, pose.zoom)
+        }
+    }
+
+    /// The whole tank, or the minimum cover view panning through it.
+    pub(crate) fn establishing_view(&self) -> ViewRect {
+        if self.cover_pan_tick.is_some() {
+            self.view(self.establishing_pose())
+        } else {
+            self.fit()
+        }
     }
 
     /// The view of the whole tank, letterboxed if the target's shape
@@ -149,8 +183,8 @@ enum Dest {
     /// A focus on a creature, at the zoom its size wants (before the
     /// target's minimum is applied).
     Creature { id: CreatureId, zoom: f32 },
-    /// The full tank.
-    Fit,
+    /// The establishing view.
+    Establishing,
     /// The empty-tank drift.
     Drift,
 }
@@ -341,10 +375,16 @@ impl Tour {
         })
     }
 
-    /// The view to show on `stage`: before the first step, the full tank.
+    /// Whether the cover pan is on screen, so consecutive wide views
+    /// continue the same sweep.
+    pub(crate) fn is_establishing(&self) -> bool {
+        matches!(self.state, State::Drift | State::Hold { .. })
+    }
+
+    /// The view to show on `stage`: before the first step, the establishing view.
     pub(crate) fn view(&self, stage: &Stage) -> ViewRect {
         self.pose
-            .map_or_else(|| stage.fit(), |pose| stage.view(pose))
+            .map_or_else(|| stage.establishing_view(), |pose| stage.view(pose))
     }
 
     /// Advances by `dt` seconds of world time (a step of about 50 ms is
@@ -370,13 +410,14 @@ impl Tour {
             }
             State::Hold { left } => {
                 let left = left - dt;
+                let pose = stage.establishing_pose();
                 if left <= 0.0 {
                     let to = self.pick(world).unwrap_or(Dest::Drift);
-                    self.begin_glide(to, stage.fit_pose());
+                    self.begin_glide(to, pose);
                 } else {
                     self.state = State::Hold { left };
                 }
-                stage.fit_pose()
+                pose
             }
         };
         self.pose = Some(pose);
@@ -410,7 +451,7 @@ impl Tour {
                     t: 0.0,
                     dur: self.rng.range(FOCUS_SECONDS),
                 },
-                Dest::Fit => State::Hold { left: HOLD_SECONDS },
+                Dest::Establishing => State::Hold { left: HOLD_SECONDS },
                 Dest::Drift => State::Drift,
             };
         } else {
@@ -451,7 +492,7 @@ impl Tour {
         let to = if self.focuses >= self.pull_after {
             self.focuses = 0;
             self.pull_after = Self::roll_pull_after(&mut self.rng);
-            Dest::Fit
+            Dest::Establishing
         } else {
             self.pick(world).unwrap_or(Dest::Drift)
         };
@@ -480,7 +521,7 @@ impl Tour {
                     zoom: focus_zoom(zoom, stage),
                 }
             }
-            Dest::Fit => stage.fit_pose(),
+            Dest::Establishing => stage.establishing_pose(),
             Dest::Drift => self.drift_pose(stage),
         }
     }
@@ -522,6 +563,9 @@ impl Tour {
     /// stays still on a target of another shape), panning round an
     /// ellipse as wide as the zoom leaves room for.
     fn drift_pose(&self, stage: &Stage) -> Pose {
+        if stage.cover_pan_tick.is_some() {
+            return stage.establishing_pose();
+        }
         let min = stage.min_zoom();
         let breathe = 0.5 * (1.0 - (TAU * self.drift_t / DRIFT_ZOOM_SECONDS).cos());
         let zoom = (min * (1.0 + DRIFT_ZOOM_SPAN * breathe)).min(MAX_ZOOM);
@@ -539,11 +583,15 @@ impl Tour {
 }
 
 /// `want` as a zoom of `stage`: never below the one that covers the target
-/// (so no letterbox shows) nor above [`MAX_ZOOM`]. Past an aspect about
-/// 14:1 wider than the tank's, covering needs more than [`MAX_ZOOM`] and a
-/// letterbox shows; no real display gets there.
+/// (so no letterbox shows), with the usual cap except on stages that must fill.
 fn focus_zoom(want: f32, stage: &Stage) -> f32 {
-    want.max(stage.min_zoom()).clamp(1.0, MAX_ZOOM)
+    let min = stage.min_zoom();
+    let max = if stage.cover_pan_tick.is_some() {
+        MAX_ZOOM.max(min)
+    } else {
+        MAX_ZOOM
+    };
+    want.max(min).clamp(1.0, max)
 }
 
 /// `p` held inside the grid.
@@ -613,6 +661,7 @@ mod tests {
         Stage {
             layout: Layout::fit((160, 90), target),
             target,
+            cover_pan_tick: None,
         }
     }
 
@@ -623,6 +672,84 @@ mod tests {
     fn inside(v: ViewRect) -> bool {
         let e = 1e-3;
         v.x >= -e && v.y >= -e && v.x + v.w <= 160.0 + e && v.y + v.h <= 90.0 + e
+    }
+
+    fn assert_cover(v: ViewRect, stage: &Stage) {
+        let (w, h) = stage.grid();
+        let (sx, sy) = v.pixels_per_cell(stage.target);
+        let e = 1e-3;
+        assert!(v.is_valid() && v.x >= 0.0 && v.y >= 0.0, "{v:?}");
+        assert!(v.x + v.w <= w + e && v.y + v.h <= h + e, "{v:?}");
+        assert!((sx - sy).abs() < f64::from(e), "{sx} vs {sy}");
+        assert!(zoom_of(v, stage) >= stage.min_zoom() - e, "{v:?}");
+    }
+
+    #[test]
+    fn cover_pan_shows_both_ends_of_the_cropped_axis_without_letterbox() {
+        for (grid, target) in [
+            ((540, 1200), (2401, 1083)),
+            ((400, 180), (1081, 2403)),
+            ((540, 1200), (4801, 1083)), // minimum zoom exceeds the usual cap
+        ] {
+            let mut stage = Stage {
+                layout: Layout::fit(grid, target),
+                target,
+                cover_pan_tick: Some(0),
+            };
+            let (w, h) = stage.grid();
+            let start = stage.establishing_view();
+            for tick in 1..=COVER_PAN_TICKS {
+                stage.cover_pan_tick = Some(tick);
+                let v = stage.establishing_view();
+                assert_cover(v, &stage);
+                assert!((zoom_of(v, &stage) - stage.min_zoom()).abs() < 1e-3);
+                if tick == COVER_PAN_TICKS / 2 {
+                    assert!(v.x.abs() < 1e-3 && v.y.abs() < 1e-3, "{v:?}");
+                    assert!(start.x - v.x > 1.0 || start.y - v.y > 1.0);
+                }
+            }
+            assert!((start.x + start.w - w).abs() < 1e-3, "{start:?}");
+            assert!((start.y + start.h - h).abs() < 1e-3, "{start:?}");
+            assert_eq!(stage.establishing_view(), start);
+        }
+    }
+
+    #[test]
+    fn a_cover_tour_fills_in_every_phase_and_pans_its_establishing_view() {
+        let mut stage = stage((723, 1281));
+        stage.cover_pan_tick = Some(0);
+        let mut tour = Tour::new(7);
+        assert_eq!(tour.view(&stage), stage.establishing_view());
+        assert_cover(tour.view(&stage), &stage);
+
+        let empty = world(&[]);
+        stage.cover_pan_tick = Some(300);
+        tour.advance(STEP, &empty, &stage);
+        assert_eq!(tour.phase(), TourPhase::Drift);
+        assert_eq!(tour.view(&stage), stage.establishing_view());
+
+        let populated = world(&FISH);
+        let (mut glided, mut focused, mut panned) = (false, false, false);
+        let mut last_hold = None;
+        for tick in 301..5200 {
+            stage.cover_pan_tick = Some(tick % COVER_PAN_TICKS);
+            tour.advance(STEP, &populated, &stage);
+            let view = tour.view(&stage);
+            assert_cover(view, &stage);
+            match tour.phase() {
+                TourPhase::Glide => glided = true,
+                TourPhase::Focus => focused = true,
+                TourPhase::Hold => {
+                    assert!((zoom_of(view, &stage) - stage.min_zoom()).abs() < 1e-3);
+                    if let Some(last) = last_hold {
+                        panned |= view != last;
+                    }
+                    last_hold = Some(view);
+                }
+                TourPhase::Drift => {}
+            }
+        }
+        assert!(glided && focused && panned);
     }
 
     /// Everything a test might compare, per step.

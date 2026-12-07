@@ -73,22 +73,51 @@ impl ViewRect {
     /// [`ViewRect::min_cover_zoom`] up, no letterbox shows on either.
     #[must_use]
     pub fn cover(layout: &Layout, target: (u32, u32), centre: (f32, f32), zoom: f32) -> Self {
-        let fit = Self::fit(layout, target);
         let zoom = if zoom.is_nan() {
             1.0
         } else {
             zoom.clamp(1.0, MAX_ZOOM)
         };
+        Self::zoomed(layout, target, centre, zoom, false)
+    }
+
+    /// A cover-only view. When filling a target is mandatory, the minimum
+    /// cover zoom takes precedence over the usual zoom cap.
+    pub(crate) fn cover_grid(
+        layout: &Layout,
+        target: (u32, u32),
+        centre: (f32, f32),
+        zoom: f32,
+    ) -> Self {
+        let min = Self::min_cover_zoom(layout, target);
+        Self::zoomed(
+            layout,
+            target,
+            centre,
+            zoom.clamp(min, MAX_ZOOM.max(min)),
+            true,
+        )
+    }
+
+    fn zoomed(
+        layout: &Layout,
+        target: (u32, u32),
+        centre: (f32, f32),
+        zoom: f32,
+        cover_grid: bool,
+    ) -> Self {
+        let fit = Self::fit(layout, target);
         #[allow(clippy::cast_precision_loss)] // grid cells
         let grid = (layout.grid.0 as f32, layout.grid.1 as f32);
         let axis = |fit_at: f32, fit_len: f32, grid_len: f32, at: f32| {
             let len = fit_len / zoom;
-            let start = if len >= grid_len {
-                fit_at + (fit_len - len) / 2.0
-            } else {
-                (at - len / 2.0).clamp(0.0, grid_len - len)
-            };
-            (start, len)
+            if !cover_grid && len >= grid_len {
+                return (fit_at + (fit_len - len) / 2.0, len);
+            }
+            // At minimum cover zoom division can round the view a fraction
+            // of a cell larger than the grid. Pin that edge to the glass.
+            let len = len.min(grid_len);
+            ((at - len / 2.0).clamp(0.0, grid_len - len), len)
         };
         let (x, w) = axis(fit.x, fit.w, grid.0, centre.0);
         let (y, h) = axis(fit.y, fit.h, grid.1, centre.1);
