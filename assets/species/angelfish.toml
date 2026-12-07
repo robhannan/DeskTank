@@ -14,13 +14,16 @@ speed = 4.0
 max_speed = 10.0
 diet = ["flake_food", "sinking_pellet", "bloodworm", "brine_shrimp"]
 prey_cm = 2.0
-territory_cm = 12
+# Radius in cm of the claim: a large cichlid that holds a big patch of
+# mid-water, twice a betta's.
+territory_cm = 30
 
-# How far it wants to range (cm of recent extent). An adult keeps to the
-# 12 cm radius of its claim, whose extent is at most about 34 cm and a
-# fish that crosses it twice a minute holds about 12, so this is how well
-# it patrols its claim. (A young one with no claim has the whole tank.)
-space_cm = 12
+# How far it wants to range (cm of recent extent): a lot, as a tall 9 cm
+# cichlid with a 30 cm radius to patrol, where a betta wants 12. It is less
+# than the 60 cm across of the claim, since a fish that crosses it every
+# half minute at its 4 cells/s holds about this much. (A young one with no
+# claim has the whole tank.)
+space_cm = 36
 
 [needs]
 # Eats readily, but puts more weight on defending its patch.

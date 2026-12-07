@@ -735,9 +735,11 @@ impl World {
             super::needs::Action::ReturnHome => super::needs::home_target(k, c),
             // A roam keeps a curious fish's interest in the cursor, like a
             // rival-free patrol, but is not given up for it.
+            // A claim holder keeps to its claim as on a patrol.
             super::needs::Action::Roam => self
                 .curious_cursor_target(k, c)
                 .filter(|_| k.curious)
+                .map(|target| self.cursor_within_claim(k, c, target))
                 .or_else(|| Some(self.wander_target(k, c))),
             super::needs::Action::Patrol => {
                 if let Some(target) = self.chase_target(k, c) {
@@ -748,11 +750,7 @@ impl World {
                 {
                     // A rival-free patrol keeps a curious fish's interest in
                     // the cursor, though it does not follow it out of the claim.
-                    // A fish outside its claim doesn't hover where it is: it
-                    // swims back to the nearest point inside.
-                    let (cx, cy) = self.within_claim(k, c, x, y);
-                    let speed = if (cx, cy) == (x, y) { speed } else { k.cruise };
-                    Some((cx, cy, speed))
+                    Some(self.cursor_within_claim(k, c, (x, y, speed)))
                 } else {
                     Some(self.patrol_target(k, c))
                 }
@@ -768,10 +766,24 @@ impl World {
         self.wander_target(k, c)
     }
 
+    /// The cursor target `(x, y, speed)` kept inside the radius of `c`'s
+    /// claim. A fish outside its claim doesn't hover where it is: it swims
+    /// back to the nearest point inside, at cruise.
+    fn cursor_within_claim(
+        &self,
+        k: &Kind,
+        c: &Creature,
+        (x, y, speed): (i32, i32, i32),
+    ) -> (i32, i32, i32) {
+        let (cx, cy) = self.within_claim(k, c, x, y);
+        (cx, cy, if (cx, cy) == (x, y) { speed } else { k.cruise })
+    }
+
     /// The point nearest `(x, y)` inside the radius of `c`'s claim, or
     /// `(x, y)` itself when it is inside already or there is no claim.
-    fn within_claim(&self, k: &Kind, c: &Creature, x: i32, y: i32) -> (i32, i32) {
-        let Some((hx, hy)) = c.home else {
+    pub(super) fn within_claim(&self, k: &Kind, c: &Creature, x: i32, y: i32) -> (i32, i32) {
+        // A home owner without a territory (a crab) has no claim to keep to.
+        let Some((hx, hy)) = c.home.filter(|_| k.territory > 0) else {
             return (x, y);
         };
         let (hx, hy) = (centre_of(i64::from(hx)), centre_of(i64::from(hy)));

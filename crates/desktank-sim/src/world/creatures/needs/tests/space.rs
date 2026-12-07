@@ -949,3 +949,235 @@ fn being_carried_does_not_fill_the_bar() {
     let [x0, x1, ..] = c.needs.space;
     assert!(x0 <= coarse(c.x) && coarse(c.x) <= x1, "{x0}..{x1}");
 }
+
+#[test]
+fn an_angelfish_wants_clearly_more_room_than_a_betta() {
+    let (mut betta_tank, betta) = open_tank("betta", (120, 64), 8, 60, 16);
+    let (mut angel_tank, angel) = open_tank("angelfish", (120, 64), 8, 60, 30);
+    // Large cichlids want a lot of room, bettas little: the range an
+    // angelfish wants (and the claim it patrols) is a good deal more.
+    let (wanted_betta, wanted_angel) = (wanted(&betta_tank, betta), wanted(&angel_tank, angel));
+    assert!(
+        wanted_angel >= wanted_betta * 5 / 2,
+        "angelfish {wanted_angel} against betta {wanted_betta}"
+    );
+    let claim = |world: &World, id| {
+        let c = world.creature(id).unwrap();
+        i64::from(world.grown_kind(c).unwrap().territory)
+    };
+    assert!(claim(&angel_tank, angel) >= claim(&betta_tank, betta) * 2);
+    // The same tank, the same fed fish: the angelfish reads less content.
+    let (bettas, angels) = (
+        fed_run(&mut betta_tank, betta, 300),
+        fed_run(&mut angel_tank, angel, 300),
+    );
+    let (betta_bar, angel_bar) = (
+        mean(bettas[60..].iter().map(|r| r.0)),
+        mean(angels[60..].iter().map(|r| r.0)),
+    );
+    assert!(betta_bar >= 75, "betta {betta_bar}");
+    assert!(angel_bar < betta_bar, "{angel_bar} against {betta_bar}");
+}
+
+#[test]
+fn a_fish_with_room_only_up_or_down_roams_there() {
+    // Ten cells of room along the tank and sixteen up it: the sixteen
+    // count as eight against the ten, but are the only side that is enough.
+    let (world, id) = open_tank("common_goldfish", (160, 96), 12, 80, 40);
+    let c = world.creature(id).unwrap().clone();
+    let k = world.grown_kind(&c).unwrap();
+    let (columns, rows) = world.coarse_limits();
+    // An extent that fills the tank but for a gap to the left (short of
+    // enough) and a longer one above it (enough, but only half as much by
+    // the weighting).
+    let mut found = None;
+    for x0 in 1..=columns {
+        for y0 in 1..=rows {
+            let mut probe = c.clone();
+            probe.needs.space = [x0, columns, y0, rows];
+            let [left, right, up, down] = world.roam_room(&k, &probe);
+            if (7..ROAM_MIN_ROOM).contains(&left)
+                && right < ROAM_MIN_ROOM
+                && down < ROAM_MIN_ROOM
+                && up >= ROAM_MIN_ROOM
+                && up / 2 < left
+            {
+                found = Some(([x0, columns, y0, rows], left, up));
+            }
+        }
+    }
+    let (extent, left, up) = found.expect("an extent with room only on two sides");
+    let mut c = c;
+    c.needs.space = extent;
+    assert_eq!(world.roam_room(&k, &c)[0], left);
+    assert!(world.has_roam_room(&k, &c), "{left} left, {up} up");
+    for tick in 0..24 {
+        let mut c = c.clone();
+        let mut rng = chunk_stream(world.seed, tick, 99);
+        assert!(world.commit_roam(&k, &mut c, &mut rng), "try {tick}");
+        // The target is above the extent, where there is room, not along it.
+        let top = (i64::from(extent[2]) - 1) * SPACE_CELL;
+        assert!(
+            i64::from(c.ty >> 8) < top,
+            "try {tick}: {} vs {top}",
+            c.ty >> 8
+        );
+    }
+}
+
+/// A territorial fish in a tank wider than its claim, claiming a patch round
+/// column 80 with its extent spent, so it wants to roam.
+fn claim_tank(name: &str) -> (World, CreatureId, (i32, i32), i64) {
+    let row = if name == "betta" { 18 } else { 42 };
+    let (mut world, id) = open_tank(name, (220, 96), 7, 80, row);
+    let c = world.creature_mut(id).unwrap();
+    c.home = Some((80, u32::try_from(row).unwrap()));
+    c.satiety = FULL;
+    set_extent(&mut world, id, 0, 0);
+    let c = world.creature(id).unwrap();
+    let k = world.grown_kind(c).unwrap();
+    let (hx, hy) = c.home.unwrap();
+    let home = (centre_of(i64::from(hx)), centre_of(i64::from(hy)));
+    (world, id, home, i64::from(k.territory * ONE))
+}
+
+#[test]
+fn a_roam_target_stays_inside_a_circular_claim() {
+    // The claim is a circle but the wander bounds are its rectangle, which
+    // in a wide tank has corners far outside it.
+    for name in ["angelfish", "flowerhorn"] {
+        let (world, id, home, radius) = claim_tank(name);
+        let c = world.creature(id).unwrap().clone();
+        let k = world.grown_kind(&c).unwrap();
+        let ((x0, x1), _) = world.wander_bounds(&k, &c);
+        assert!(
+            x1 - x0 > 2 * radius / i64::from(ONE),
+            "{name}: the tank is wider than the claim"
+        );
+        let mut farthest = 0;
+        for tick in 0..120 {
+            let mut c = c.clone();
+            let mut rng = chunk_stream(world.seed, tick, 99);
+            assert!(world.commit_roam(&k, &mut c, &mut rng), "{name} try {tick}");
+            let away = dist(c.tx - home.0, c.ty - home.1);
+            farthest = farthest.max(away);
+            assert!(away <= radius, "{name} try {tick}: {away} of {radius}");
+            // The patience is for the trip it takes, not the one it set out on.
+            assert!(c.retarget > ROAM_SLACK, "{name}");
+        }
+        // Many of the draws are on the far side of the claim's edge.
+        assert!(farthest > radius / 2, "{name}: {farthest} of {radius}");
+    }
+}
+
+#[test]
+fn a_curious_claim_holder_on_a_roam_keeps_the_cursor_inside_its_claim() {
+    for name in ["betta", "pea_puffer"] {
+        let (mut world, fish, home, radius) = claim_tank(name);
+        let k = world.grown_kind(world.creature(fish).unwrap()).unwrap();
+        // Out past the edge of its claim, with the cursor a cell from it.
+        let outside = radius / i64::from(ONE) + 40;
+        let c = world.creature_mut(fish).unwrap();
+        c.x = home.0 + i32::try_from(outside * i64::from(ONE)).unwrap();
+        c.y = home.1;
+        set_extent(&mut world, fish, 0, 0);
+        let (fx, fy) = {
+            let c = world.creature(fish).unwrap();
+            (i64::from(c.x / ONE), i64::from(c.y / ONE))
+        };
+        world.set_creature_cursor(Some((fx + 1, fy)));
+        let tick = (0..2000)
+            .find(|&t| super::super::super::steering::interested(world.seed, fish, t))
+            .unwrap();
+        world.tick = tick - tick % 8 + 8 - u64::from(fish.0);
+        let list = std::mem::take(&mut world.creatures.list);
+        world.snapshot_near(&list);
+        world.creatures.list = list;
+        // Part-way through a roam, with its patience left.
+        let mut c = world.creature(fish).unwrap().clone();
+        c.needs.action = Action::Roam;
+        c.needs.remaining = 9;
+        (c.tx, c.ty, c.retarget) = (c.x + 20 * ONE, c.y, 400);
+        let mut rng = chunk_stream(world.seed, world.tick, 99);
+        let (x, y, speed) = world.steering_target(&k, &mut c, &mut None, &mut rng);
+        assert_eq!(c.needs.action, Action::Roam, "{name}");
+        assert!(dist(c.x - home.0, c.y - home.1) > radius, "{name}");
+        assert!(
+            dist(x - home.0, y - home.1) <= radius,
+            "{name} aims outside"
+        );
+        assert_eq!(speed, k.cruise, "{name}");
+    }
+}
+
+#[test]
+fn a_far_follower_rejoins_its_school_rather_than_roaming() {
+    let (mut world, first) = open_tank("neon_tetra", (640, 120), 13, 20, 40);
+    let species = world.species().id("neon_tetra").unwrap();
+    let second = world.add_creature(species, 600, 40).unwrap();
+    // One tick gathers the school.
+    world.tick();
+    let (lead, follower) = if world.leads_school(world.creature(first).unwrap()) {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert!(!world.leads_school(world.creature(follower).unwrap()));
+    for (who, wants) in [(lead, true), (follower, false)] {
+        let mut c = world.creature(who).unwrap().clone();
+        let k = world.grown_kind(&c).unwrap();
+        c.satiety = FULL;
+        c.needs.space = extent_round(&c, 0, 0);
+        c.needs.action = Action::Idle;
+        // Fed, with nothing in the way and no room in its Space: it roams
+        // if it may, and 290 cells from its only mate that is the lead's
+        // own business.
+        assert!(world.roam_option(&k, &c).is_some(), "{who:?} could roam");
+        let mut rng = chunk_stream(world.seed, world.tick, 99);
+        let action = world.choose_need_action(&k, &mut c, None, None, None, &mut rng);
+        assert_eq!(action == Action::Roam, wants, "{who:?}: {action:?}");
+        if !wants {
+            assert_eq!(action, Action::School);
+        }
+    }
+}
+
+#[test]
+fn a_gourami_that_goes_from_cover_to_roam_keeps_its_patience() {
+    let (mut world, gourami) = gourami_tank(true);
+    open_spot_near_cover(&mut world, gourami);
+    world.release_creature(gourami);
+    set_extent(&mut world, gourami, 0, 0);
+    let c = world.creature_mut(gourami).unwrap();
+    c.satiety = FULL;
+    c.next_breath = 400;
+    let mut c = world.creature(gourami).unwrap().clone();
+    let k = world.grown_kind(&c).unwrap();
+    let mut roamed = 0;
+    for who in 1..=24 {
+        c.id = CreatureId(who);
+        c.needs.interrupt();
+        c.needs.exposure = 0;
+        // Out of the cover it was holding, with the countdown of that hold
+        // still running.
+        c.needs.action = Action::Cover;
+        c.needs.remaining = 1;
+        c.retarget = 7;
+        let mut rng = chunk_stream(world.seed, world.tick, 99);
+        let action = world.choose_need_action(&k, &mut c, None, None, None, &mut rng);
+        if action == Action::Roam {
+            roamed += 1;
+            assert!(c.retarget > ROAM_SLACK, "id {who}: patience {}", c.retarget);
+            assert!(roam_underway_after(&c), "id {who}");
+        }
+    }
+    assert!(roamed >= 12, "{roamed} of 24 left cover for a roam");
+}
+
+/// Whether `c` has the roam it was just given still to make, as the next
+/// tick's decision sees it (its action is committed to the state by then).
+fn roam_underway_after(c: &Creature) -> bool {
+    let mut c = c.clone();
+    c.needs.action = Action::Roam;
+    roam_underway(&c)
+}

@@ -1087,6 +1087,17 @@ impl World {
             .then_some(if underway { score + ROAM_STICK } else { score })
     }
 
+    /// [`roam_option`](Self::roam_option) for a fish deciding with
+    /// `school_available` (it has mates to keep). A schooler's follower keeps
+    /// with its school wherever it goes, and a roam isn't discounted by
+    /// distance as the company is, so a follower far from its school would
+    /// otherwise go off alone: only the lead (or a sub-lead) roams while
+    /// there is a school to keep.
+    fn roam_choice(&self, k: &Kind, c: &Creature, school_available: bool) -> Option<u64> {
+        self.roam_option(k, c)
+            .filter(|_| !(k.schooling && school_available && !self.leads_school(c)))
+    }
+
     /// Sets `c` out on a new roam: a target on the side with the most room
     /// to grow its extent (a vertical side counts half, as a fish goes
     /// along the tank more easily than up and down it), in the far half of
@@ -1101,10 +1112,12 @@ impl World {
             [1, 0, 3, 2]
         };
         // The last of several equal sides: the order above is the tie-break.
+        // Only a side with room enough is ranked, so a short one can't win
+        // the weighing over a vertical side that has it.
         let Some(side) = sides
             .into_iter()
-            .max_by_key(|&i| if i < 2 { room[i] } else { room[i] / 2 })
             .filter(|&i| room[i] >= ROAM_MIN_ROOM)
+            .max_by_key(|&i| if i < 2 { room[i] } else { room[i] / 2 })
         else {
             return false;
         };
@@ -1122,10 +1135,13 @@ impl World {
             2 => (span(x0, x1), (by0 - 1) * SPACE_CELL - reach),
             _ => (span(x0, x1), by1 * SPACE_CELL + reach),
         };
-        (c.tx, c.ty) = (
+        let target = (
             centre_of(x.clamp(x0, (x1 - 1).max(x0))),
             centre_of(y.clamp(y0, (y1 - 1).max(y0))),
         );
+        // The wander bounds are the claim's rectangle: a corner of it is
+        // outside the circle, so a claim holder's target is brought in.
+        (c.tx, c.ty) = self.within_claim(k, c, target.0, target.1);
         let trip = u32::try_from(dist(c.tx - c.x, c.ty - c.y) / i64::from(k.cruise.max(1)))
             .unwrap_or(u32::MAX);
         c.retarget = (trip / 100)
@@ -1277,7 +1293,7 @@ impl World {
         let air = self.surface_option(k, c, weights.air);
         let surface = air.is_some();
         let homeward = !c.needs.gave_up_home && (home_available(k, c) || home_underway(k, c));
-        let roam = self.roam_option(k, c);
+        let roam = self.roam_choice(k, c, school_available);
         let feasible = match c.needs.action {
             // An idle fish that has had enough of open water looks for cover
             // on its shelter-sample cadence rather than carrying on.
@@ -1315,8 +1331,9 @@ impl World {
         let hunger = q.scale(salt::HUNGER_WEIGHT, 85, 115, u64::from(weights.hunger));
         let sociability = q.scale(salt::SOCIAL_WEIGHT, 85, 115, u64::from(weights.social));
         let forage = food.map(|(x, y, _)| forage_score(c, weights, hunger, dist(c.x - x, c.y - y)));
-        // The school follows its lead wherever it roams.
-        let kept = school_available && !(roam.is_some() && k.schooling && self.leads_school(c));
+        // The school follows its lead wherever it roams (its followers
+        // have no roam of their own, above).
+        let kept = school_available && !(roam.is_some() && k.schooling);
         let school = nearest.filter(|_| kept).map(|distance| {
             // Even a satisfied fish can maintain contact with its school.
             let company = if k.shoaling { SHOAL_COMPANY } else { COMPANY };
@@ -1342,10 +1359,12 @@ impl World {
             rng,
         );
         let remaining = MAX_COMMITMENT - u8::try_from(rng.next_u32() % 8).unwrap_or(0);
-        let action = self.begin_roam(k, c, action, rng);
+        // These reset the aim and patience of the action being left, so
+        // they come before a new roam sets its own.
         commit_cover(k, c, action, cover, remaining);
         commit_forage(k, c, action);
         commit_home(c, action);
+        let action = self.begin_roam(k, c, action, rng);
         if action == Action::Patrol {
             if c.quarry.is_some() || drive.is_some() {
                 c.pursuit = 0;
