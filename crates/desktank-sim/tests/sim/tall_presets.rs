@@ -27,7 +27,9 @@ fn config(
     }
 }
 
-fn bed_top(world: &World) -> usize {
+/// The highest row holding substrate anywhere in the tank (not each
+/// column's bed top).
+fn highest_substrate_row(world: &World) -> usize {
     (0..world.width() * world.height())
         .find(|&i| world.substrate_front_band(i).is_some() || world.covered_substrate(i).is_some())
         .map_or(world.height(), |i| i / world.width())
@@ -126,7 +128,7 @@ fn assert_climbing_scape(world: &World, preset: TankPreset, top: usize, layered:
     );
     assert!(
         high >= 2,
-        "{what}: only {high} plants climb at least a quarter of the water above the bed"
+        "{what}: only {high} plants climb at least a quarter of the water above the highest substrate"
     );
 }
 
@@ -143,7 +145,7 @@ fn portrait_presets_fit_the_grid_and_repeat_for_the_seed() {
                     let cfg = config(preset, size, seed, layered);
                     let world = cfg.build().unwrap();
                     let what = format!("{} {size:?} seed {seed} layered {layered}", preset.id());
-                    let top = bed_top(&world);
+                    let top = highest_substrate_row(&world);
                     assert!(size.1 - top <= cap, "{what}: bed exceeds the landscape cap");
                     assert_device_placement(&world, preset, &what);
                     match preset {
@@ -212,7 +214,7 @@ fn portrait_dutch_backdrop_reaches_midwater_where_mature_plants_can_reach() {
             let world = config(TankPreset::Dutch, (44, 84), seed, layered)
                 .build()
                 .unwrap();
-            let top = bed_top(&world);
+            let top = highest_substrate_row(&world);
             let water = world.height() - world.surface_row();
             let mut tall_stem = false;
             let mut tall_val = false;

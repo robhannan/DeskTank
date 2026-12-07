@@ -381,8 +381,8 @@ pub(super) fn dutch(world: &mut World, site: &mut Site) -> Result<(), WorldError
             start + (end - start).div_ceil(2)
         };
         let tall = site.layered || start < site.across(78);
-        // A street whose bed is too dim for its species grows the hardiest
-        // plant of its kind instead.
+        // A street whose bed is too dim for its species and hygrophila falls
+        // back to vallisneria, unchecked: it may still thin out there (#583).
         let street = site.col(start);
         let sp = site
             .thrives(world, street, &[rear[i % rear.len()], "hygrophila"])?
