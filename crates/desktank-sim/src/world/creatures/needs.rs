@@ -3176,18 +3176,19 @@ mod tests {
         );
 
         let bytes = save::encode(&world);
-        assert_eq!(save::check(&bytes), Ok(24));
+        assert_eq!(save::check(&bytes), Ok(save::FORMAT_VERSION));
         let raw = lz4_flex::block::decompress_size_prepended(&bytes[save::HEADER_LEN..]).unwrap();
-        let snapshot: crate::save::v24::Save = postcard::from_bytes(&raw).unwrap();
+        let snapshot: crate::save::v25::Save = postcard::from_bytes(&raw).unwrap();
         // The regular decoder uses the built-in species table. Restore the
         // test weights before loading the saved need states.
-        let mut loaded = World::from_v19(snapshot.base, world.materials().clone()).unwrap();
+        let mut loaded = World::from_v19(snapshot.base.base, world.materials().clone()).unwrap();
         give_guppies_social_and_shelter(&mut loaded);
-        loaded.load_needs(&snapshot.needs).unwrap();
+        loaded.load_needs(&snapshot.base.needs).unwrap();
+        loaded.load_pitch_degrees(&snapshot.pitch_degrees).unwrap();
         assert_eq!(state(&loaded, fish), before);
         assert_eq!(loaded.state_hash(), world.state_hash());
 
-        let mut invalid = snapshot.needs;
+        let mut invalid = snapshot.base.needs;
         invalid[0].action = Action::Forage as u8;
         assert!(matches!(
             loaded.load_needs(&invalid),
