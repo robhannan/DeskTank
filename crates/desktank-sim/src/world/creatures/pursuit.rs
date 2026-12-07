@@ -166,6 +166,11 @@ pub(super) struct Near {
     live: bool,
 }
 
+pub(super) struct Intruder {
+    pub id: CreatureId,
+    pub distance: i64,
+}
+
 impl World {
     /// Fills the sensing snapshot from `list` (the creatures in id order),
     /// or empties it when no creature there hunts, keeps a territory, is shy or is skittish.
@@ -240,7 +245,10 @@ impl World {
         }
         self.take_fright(k, c);
         if c.quarry.is_none() && c.pursuit == 0 && c.fear == 0 {
-            c.quarry = self.find_prey(k, c).or_else(|| self.find_intruder(k, c));
+            c.quarry = self.find_prey(k, c);
+            if c.quarry.is_none() && k.needs.is_none_or(|w| w.territory == 0) {
+                c.quarry = self.find_intruder(k, c).map(|n| n.id);
+            }
         }
         if k.needs.is_none() {
             self.steer_to_quarry_band(k, c);
@@ -267,6 +275,13 @@ impl World {
             i32::midpoint(k.cruise, k.top)
         };
         Some((n.x, n.y, speed))
+    }
+
+    /// A drive-off uses the usual quarry and rest timers, distinct from a hunt.
+    pub(super) fn driving_intruder(&self, k: &Kind, c: &Creature) -> bool {
+        c.quarry
+            .and_then(|q| self.near(q))
+            .is_some_and(|n| !self.is_prey(k, c, n))
     }
 
     /// Whether `c` could hunt now: a hungry adult predator, outside easy
@@ -390,11 +405,11 @@ impl World {
     }
 
     /// The nearest intruder in `c`'s territory, if it keeps one.
-    fn find_intruder(&self, k: &Kind, c: &Creature) -> Option<CreatureId> {
+    pub(super) fn find_intruder(&self, k: &Kind, c: &Creature) -> Option<Intruder> {
         if k.territory == 0 || c.home.is_none() || c.growth < k.maturity {
             return None;
         }
-        let mut best: Option<(i64, CreatureId)> = None;
+        let mut best: Option<Intruder> = None;
         let sense = i64::from(HUNT_SENSE * ONE);
         for n in &self.creatures.near {
             let rival = n.species == c.species && n.adult && n.female == c.female;
@@ -409,11 +424,14 @@ impl World {
                 continue;
             }
             let d = dist(n.x - c.x, n.y - c.y);
-            if d <= sense && best.is_none_or(|(bd, _)| d < bd) {
-                best = Some((d, n.id));
+            if d <= sense && best.as_ref().is_none_or(|b| d < b.distance) {
+                best = Some(Intruder {
+                    id: n.id,
+                    distance: d,
+                });
             }
         }
-        best.map(|(_, id)| id)
+        best
     }
 
     /// On a sensing tick: takes fright at the nearest hunter that could eat

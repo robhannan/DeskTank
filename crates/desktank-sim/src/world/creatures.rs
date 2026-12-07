@@ -631,6 +631,9 @@ pub(super) struct Creatures {
     /// Whether a schooler is frightened enough this tick to startle its
     /// mates (see [`pursuit`]); calm tanks skip the look.
     scared: bool,
+    /// Whether a creature moved substrate this tick (a burrower digging or
+    /// backfilling), so swimmers that levelled earlier re-check their art.
+    pub(super) substrate_moved: bool,
     /// Reused start-of-tick snapshot for hunting and territory, in id
     /// order (empty while no creature hunts or keeps a territory).
     near: Vec<pursuit::Near>,
@@ -799,6 +802,7 @@ impl Creatures {
             schedule: crate::daylight::DaylightSchedule::FIXED,
             school,
             scared: false,
+            substrate_moved: false,
             gaps: Vec::new(),
             near: Vec::new(),
             next_id: 1,
@@ -1684,9 +1688,22 @@ impl World {
                 school::divide(mates, self.seed, self.tick);
             }
         }
+        self.creatures.substrate_moved = false;
         for c in &mut list {
             let pose = (c.z, c.pitch);
             changed |= self.update_creature(c) || (c.z, c.pitch) != pose;
+        }
+        // A burrower later in the list may have moved substrate under the
+        // art of a swimmer that has already levelled this tick; only then
+        // is a second look needed.
+        if self.creatures.substrate_moved {
+            #[cfg(test)]
+            RELEVEL_PASSES.with(|n| n.set(n.get() + 1));
+            for c in &mut list {
+                let pitch = c.pitch;
+                self.level_to_fit(c);
+                changed |= c.pitch != pitch;
+            }
         }
         changed |= self.intake_suction(&mut list);
         self.creatures.list = list;
@@ -1986,16 +2003,17 @@ impl World {
 
     fn blocked_steering(&self, k: &Kind, c: &mut Creature, rng: &mut Pcg32) {
         let mut retreat = false;
-        if k.needs.is_none() || c.needs.action == needs::Action::Forage {
-            if let Some(food) = c.food.take() {
-                c.ignore = Some(food);
-                retreat = open_water(k.zone)
-                    && to_i64(food as usize / self.width) < i64::from(c.y >> 8)
-                    && self.food_on_hardscape(food, Some(c.band()));
-                if retreat {
-                    c.needs.interrupt();
-                }
+        let foraging = k.needs.is_none() || c.needs.action == needs::Action::Forage;
+        if foraging && let Some(food) = c.food.take() {
+            c.ignore = Some(food);
+            retreat = open_water(k.zone)
+                && to_i64(food as usize / self.width) < i64::from(c.y >> 8)
+                && self.food_on_hardscape(food, Some(c.band()));
+            if retreat {
+                c.needs.interrupt();
             }
+        }
+        if k.territory > 0 || foraging {
             self.pursuit_blocked(k, c);
         }
         // After an obstacle cuts off the route to company, wander away
@@ -2094,11 +2112,26 @@ impl World {
     }
 
     /// The world moved something solid into `c`: it shifts to a free band
-    /// where it is, or hops out. Returns whether it was stuck (which takes
-    /// its tick).
+    /// where it is, or hops out. A crawler on a pane keeps to the pane's
+    /// band (see [`panes`]): it hops out within it, or lets go of the glass.
+    /// Returns whether it was stuck (which takes its tick).
     fn unstick(&self, k: &Kind, c: &mut Creature) -> bool {
         if self.fits(k, c.turn, c.x, c.y, c.band()) {
             return false;
+        }
+        if c.pane != Pane::Off {
+            if let Some((x, y)) = self.nearest_fit(k, c.turn, c.x, c.y, c.band(), UNSTUCK_RADIUS) {
+                (c.x, c.y, c.vx, c.vy) = (x, y, 0, 0);
+                c.retarget = 0;
+                return true;
+            }
+            self.step_off(k, c);
+            if c.pane == Pane::Off {
+                return true;
+            }
+            // Buried with nowhere to step off in its own band: it lets go
+            // of the pane and is freed like any other creature.
+            (c.pane, c.turn) = (Pane::Off, 0);
         }
         if let Some(b) = self.free_band(k, c.turn, c.x, c.y, c.band()) {
             (c.z, c.tz) = (z_of(b), z_of(b));
@@ -3180,6 +3213,8 @@ fn zone(k: &Kind, surface_row: usize, height: usize) -> (usize, usize) {
 #[cfg(test)]
 thread_local! {
     pub(crate) static FITS_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// End-of-tick re-levelling passes on this thread.
+    pub(crate) static RELEVEL_PASSES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The band a depth (1/256 band) rounds to.

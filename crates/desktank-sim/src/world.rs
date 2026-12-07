@@ -1146,6 +1146,7 @@ impl World {
             }
         }
         self.swap(i, j);
+        self.creatures.substrate_moved = true;
     }
 
     /// Random -1 or +1 from the chunk's stream.

@@ -636,6 +636,9 @@ pub struct NeedWeights {
     /// Influence of exposure away from plant cover. Zero leaves the need out.
     #[serde(default)]
     pub shelter: u8,
+    /// Influence of intrusions into a claimed territory. Zero leaves the need out.
+    #[serde(default)]
+    pub territory: u8,
 }
 
 impl NeedWeights {
@@ -646,6 +649,7 @@ impl NeedWeights {
             crate::Need::Hunger => self.hunger > 0,
             crate::Need::Social => self.social > 0,
             crate::Need::Shelter => self.shelter > 0,
+            crate::Need::Territory => self.territory > 0,
             crate::Need::Light | crate::Need::Co2 | crate::Need::Nutrients => false,
         }
     }
@@ -1054,19 +1058,20 @@ fn validate(
         }
     }
     if let Some(w) = d.needs {
-        if w.hunger == 0 && w.social == 0 && w.shelter == 0 {
+        if w.hunger == 0 && w.social == 0 && w.shelter == 0 && w.territory == 0 {
             return Err(invalid("needs must weight at least one need"));
         }
-        // Food and chases reach steering through the hunger need, so a
-        // creature without one must have nothing to eat, hunt or drive off.
         if w.hunger == 0
             && (!d.diet.is_empty()
                 || d.prey_cm.is_some()
-                || d.temperament == Temperament::Territorial)
+                || (d.territory_cm.is_some() && w.territory == 0))
         {
             return Err(invalid(
-                "only a creature that eats, hunts and defends nothing may leave out hunger",
+                "feeding and hunting require hunger, and defence requires territory or hunger",
             ));
+        }
+        if w.territory > 0 && d.territory_cm.is_none() {
+            return Err(invalid("territory needs territory_cm"));
         }
         if (w.social > 0
             && !matches!(

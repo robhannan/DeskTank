@@ -833,6 +833,31 @@ mod tests {
     }
 
     #[test]
+    fn relevel_pass_runs_only_on_ticks_a_burrower_moved_substrate() {
+        use super::super::RELEVEL_PASSES;
+        let passes = || RELEVEL_PASSES.with(std::cell::Cell::get);
+        let mut w = tank(5, "sand", None);
+        let neon = w.species().id("neon_tetra").unwrap();
+        w.add_creature(neon, 40, 20).unwrap();
+        RELEVEL_PASSES.with(|n| n.set(0));
+        for _ in 0..TICKS_PER_SECOND * 5 {
+            w.tick();
+        }
+        assert_eq!(passes(), 0, "no burrower, no pass");
+        add(&mut w, "kuhli_loach", 80);
+        let ticks = 400 * TICKS_PER_SECOND;
+        for _ in 0..ticks {
+            w.tick();
+        }
+        assert!(passes() > 0, "a burrower moved substrate");
+        assert!(
+            passes() < u64::from(ticks / 2),
+            "not every tick: {}",
+            passes()
+        );
+    }
+
+    #[test]
     fn burrowing_moves_the_substrate_and_leaves_a_settled_bed() {
         let mut w = tank(5, "sand", None);
         let loach = add(&mut w, "kuhli_loach", 80);
