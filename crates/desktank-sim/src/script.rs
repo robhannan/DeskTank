@@ -12,6 +12,10 @@
 //! height = 90
 //! water_level = 0.96 # fraction of the height (default 0.96)
 //! starter = true     # lay out the starter scene first (default false)
+//! preset = "nature"  # or build a New Tank preset ("nature", "iwagumi", "dutch",
+//!                    # "artificial" or "empty"; default: none); not with `starter`
+//! layered = true     # with `preset`: lay it out in depth bands (default false)
+//! devices = false    # with `preset`: place its starter devices (default true)
 //!
 //! [[pour]]
 //! tick = 0           # first tick to pour on (default 0)
@@ -72,12 +76,12 @@
 //! `[[pour]]` entry is one stroke: the rigid cells of all its repeats form
 //! one body, held still until its last repeat (D17).
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
 use crate::{
-    BodyId, Brush, Creature, CreatureId, MaterialTable, Placeable, PlantSpeciesTable, Propagule,
-    World, WorldConfig, WorldError,
+    BodyId, Brush, Creature, CreatureId, MaterialTable, NewTankConfig, Placeable,
+    PlantSpeciesTable, Propagule, TankPreset, World, WorldConfig, WorldError,
 };
 
 /// Most creatures one `[[creature]]` entry may add.
@@ -90,6 +94,9 @@ pub enum ScriptError {
     /// `frame_every` is zero.
     #[error("frame_every must be at least 1")]
     ZeroFrameEvery,
+    /// `[world]` sets both `starter` and a `preset`.
+    #[error("[world] can't set both starter and preset")]
+    StarterWithPreset,
     /// The TOML didn't parse or has unknown keys.
     #[error("bad script: {0}")]
     Parse(#[from] toml::de::Error),
@@ -219,6 +226,27 @@ pub struct WorldSpec {
     pub water_level: f32,
     /// Lay out the host's starter scene before the script runs.
     pub starter: bool,
+    /// Build the world from this New Tank preset instead of an empty tank.
+    #[serde(deserialize_with = "preset_id")]
+    pub preset: Option<TankPreset>,
+    /// With `preset`: lay it out in depth bands ([`NewTankConfig::layered`]).
+    pub layered: bool,
+    /// With `preset`: place its starter devices ([`NewTankConfig::include_devices`]).
+    pub devices: bool,
+}
+
+/// Reads a preset id (see [`TankPreset::from_id`]); an unknown one is an error.
+fn preset_id<'de, D: Deserializer<'de>>(d: D) -> Result<Option<TankPreset>, D::Error> {
+    let Some(id) = Option::<String>::deserialize(d)? else {
+        return Ok(None);
+    };
+    TankPreset::from_id(&id).map(Some).ok_or_else(|| {
+        let known: Vec<_> = TankPreset::ALL.iter().map(TankPreset::id).collect();
+        serde::de::Error::custom(format!(
+            "unknown preset {id:?}; expected one of {}",
+            known.join(", ")
+        ))
+    })
 }
 
 impl Default for WorldSpec {
@@ -228,6 +256,9 @@ impl Default for WorldSpec {
             height: 90,
             water_level: WorldConfig::default().water_level,
             starter: false,
+            preset: None,
+            layered: false,
+            devices: true,
         }
     }
 }
@@ -491,6 +522,9 @@ impl Script {
         if script.frame_every == 0 {
             return Err(ScriptError::ZeroFrameEvery);
         }
+        if script.world.starter && script.world.preset.is_some() {
+            return Err(ScriptError::StarterWithPreset);
+        }
         if let Some(p) = script
             .places
             .iter()
@@ -568,6 +602,34 @@ impl Script {
             seed,
             water_level: self.world.water_level,
         }
+    }
+
+    /// The New Tank configuration for `seed`, when `[world]` names a preset.
+    #[must_use]
+    pub fn new_tank_config(&self, seed: u64) -> Option<NewTankConfig> {
+        self.world.preset.map(|preset| NewTankConfig {
+            world: self.world_config(seed),
+            preset,
+            layered: self.world.layered,
+            include_devices: self.world.devices,
+            ..NewTankConfig::default()
+        })
+    }
+
+    /// Builds the script's world for `seed`: its preset's tank when `[world]`
+    /// names one, else an empty tank of the configured size. The `starter`
+    /// scene is the host's to lay out.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the size or water level is out of range.
+    pub fn build_world(&self, seed: u64) -> Result<World, ScriptError> {
+        if let Some(config) = self.new_tank_config(seed) {
+            return Ok(config.build()?);
+        }
+        let materials =
+            MaterialTable::builtin().map_err(|e| WorldError::Materials(e.to_string()))?;
+        Ok(World::new(self.world_config(seed), materials)?)
     }
 
     /// A player that replays this script against one world.

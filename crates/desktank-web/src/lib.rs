@@ -228,7 +228,11 @@ impl WebTank {
         }
         let config = script.world_config(u64::from(seed));
         check_side(side(config.width), side(config.height))?;
-        let mut world = World::new(config, builtin()?).map_err(|e| e.to_string())?;
+        let mut world = match script.new_tank_config(u64::from(seed)) {
+            Some(tank) => tank.build(),
+            None => World::new(config, builtin()?),
+        }
+        .map_err(|e| e.to_string())?;
         script
             .run(&mut world, script.ticks)
             .map_err(|e| e.to_string())?;

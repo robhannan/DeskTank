@@ -37,6 +37,11 @@ width = 160        # grid size in cells (default 160×90)
 height = 90
 water_level = 0.96 # fraction of the height, from the floor (default 0.96)
 starter = true     # lay out the seeded starter scene first (default false)
+preset = "nature"  # or build a New Tank preset: "nature", "iwagumi", "dutch", "artificial" or
+                   # "empty" (default: none; an unknown id is an error, as is `starter` too).
+                   # Seeded by `--seed`, like the New Tank dialog's
+layered = true     # with `preset`: lay it out in depth bands, "advanced building" (default false)
+devices = false    # with `preset`: place its starter devices (default true)
 
 [[pour]]           # any number of these
 tick = 0           # first tick to pour on (default 0)

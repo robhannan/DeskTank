@@ -188,6 +188,10 @@ impl NewTankConfig {
             seed: self.world.seed,
             include_devices: self.include_devices,
             layered: self.layered,
+            bed_cap: crate::world::water_rows(
+                self.world.width.min(self.world.height),
+                self.world.water_level,
+            ) / 3,
         };
         match self.preset {
             TankPreset::Empty => {}
@@ -230,6 +234,8 @@ struct Plan {
     include_devices: bool,
     /// Lay out depth bands ([`NewTankConfig::layered`]).
     layered: bool,
+    /// A third of the water rows at the equivalent landscape height.
+    bed_cap: usize,
 }
 
 /// A depth band range, inclusive, from the front glass (0) to the back
@@ -362,10 +368,29 @@ fn fill_banded(
     Ok(())
 }
 
-/// The bed is this share (percent) of the tank height at its lowest and
-/// highest, never more than a third of the water.
+/// The bed is this share (percent) of the shorter side at its lowest and
+/// highest.
 const BED_LOW_PCT: usize = 8;
 const BED_HIGH_PCT: usize = 12;
+
+fn bed_range(side: usize, cap: usize, lo: usize, hi: usize) -> (usize, usize) {
+    let low = (side * lo / 100).max(2).min(cap);
+    let high = (side * hi / 100).clamp(low, cap);
+    (low, high)
+}
+
+/// Portrait tanks hang the filter near the surface. Bed mounts still get
+/// the midpoint so they can drop onto the bed using normal placement.
+fn device_y(world: &World, kind: DeviceKind) -> i64 {
+    let surface = world.surface_row();
+    let rows = world.height() - surface;
+    let down = if world.height() > world.width() && kind == DeviceKind::InternalFilter {
+        rows * 3 / 10
+    } else {
+        rows / 2
+    };
+    i64::try_from(surface + down).unwrap_or(0)
+}
 
 /// A uniform value in `lo..=hi` (`hi` raised to `lo` if smaller).
 fn between(rng: &mut Pcg32, lo: usize, hi: usize) -> usize {
@@ -478,26 +503,18 @@ fn place_ornament(
 /// The Artificial preset: gravel bed, (optionally) devices, one ornament,
 /// then rocks.
 fn artificial(world: &mut World, plan: Plan) -> Result<(), WorldError> {
-    let Plan {
-        seed,
-        include_devices,
-        ..
-    } = plan;
+    let include_devices = plan.include_devices;
     let mut bands = Bands::new(plan, 0);
     let (w, h) = (world.width(), world.height());
     let gravel = crate::scene::material(world, "clown_vomit_gravel")?;
     let rock = crate::scene::material(world, "rock")?;
-    let mut rng = Pcg32::new(splitmix64(seed ^ LAYOUT_SALT), 0x5ced);
+    let mut rng = Pcg32::new(splitmix64(plan.seed ^ LAYOUT_SALT), 0x5ced);
 
     // A gentle bed, never more than a third of the water so small tanks
     // keep room above it.
     let surface = world.surface_row();
-    let water_rows = h - surface;
-    let low = (h * BED_LOW_PCT / 100).max(2).min(water_rows / 3);
-    let high = (h * BED_HIGH_PCT / 100)
-        .max(low)
-        .min(water_rows / 3)
-        .max(low);
+    let side = w.min(h);
+    let (low, high) = bed_range(side, plan.bed_cap, BED_LOW_PCT, BED_HIGH_PCT);
     let mut profile = bed_profile(&mut rng, w, low, high);
     // A layered gravel bed slopes gently from band 0 at the front glass to
     // band 3 where it is tallest.
@@ -519,10 +536,9 @@ fn artificial(world: &mut World, plan: Plan) -> Result<(), WorldError> {
     let mut keep_clear: Vec<(usize, usize)> = Vec::new();
     // Devices keep their default depth, against the back glass.
     world.set_build_band(None);
+    let filter_left = include_devices && rng.next_u32() & 1 == 0;
     if include_devices {
-        let mid = i64::try_from(surface + water_rows / 2).unwrap_or(0);
         let w_i = i64::try_from(w).unwrap_or(0);
-        let filter_left = rng.next_u32() & 1 == 0;
         let filter_x = if filter_left { 0 } else { w_i - 1 };
         let bubbler_pct = if filter_left { 55..=80 } else { 20..=45 };
         let bubbler_x = i64::try_from(between(
@@ -535,7 +551,7 @@ fn artificial(world: &mut World, plan: Plan) -> Result<(), WorldError> {
             (DeviceKind::InternalFilter, filter_x),
             (DeviceKind::Bubbler, bubbler_x),
         ] {
-            if let Some(id) = world.add_device(kind, x, mid, false)?
+            if let Some(id) = world.add_device(kind, x, device_y(world, kind), false)?
                 && let Some(d) = world.device(id)
             {
                 let width = world.device_kinds().get(kind).size.0;
@@ -544,18 +560,25 @@ fn artificial(world: &mut World, plan: Plan) -> Result<(), WorldError> {
         }
     }
 
-    // One ornament, set before the rocks so they keep clear of it. It is
-    // the focal piece: a layered tank sets it nearer than the rocks.
+    // On a portrait grid build vertically before reserving a spot for the
+    // smaller ornament. The tower and the bubbler occupy opposite sides.
     let focal = bands.focal();
-    if let Some(span) = place_ornament(world, &mut rng, &mut profile, &keep_clear, focal, layering)?
-    {
-        keep_clear.push(span);
+    let tower = if h > w {
+        artificial_tower(world, &profile, rock, bands.companion(focal), filter_left)?
+    } else {
+        None
+    };
+    keep_clear.extend(tower);
+    let ornament = place_ornament(world, &mut rng, &mut profile, &keep_clear, focal, layering)?;
+    keep_clear.extend(ornament);
+    if tower.is_some() {
+        return Ok(());
     }
 
     // Two to four rocks sitting in the bed, glued so they never shift.
     let count = between(&mut rng, 2, 4);
-    let max_r = (h / 14).min(w / 20).max(2);
-    let min_r = (h / 28).clamp(1, max_r);
+    let max_r = (side / 14).min(w / 20).max(2);
+    let min_r = (side / 28).clamp(1, max_r);
     let mut rocks: Vec<(usize, usize)> = Vec::new(); // (cx, r)
     for _ in 0..count {
         for _ in 0..24 {
@@ -592,4 +615,66 @@ fn artificial(world: &mut World, plan: Plan) -> Result<(), WorldError> {
         }
     }
     Ok(())
+}
+
+/// A cairn of overlapping cobbles on the filter side, below the device.
+fn artificial_tower(
+    world: &mut World,
+    profile: &[usize],
+    rock: MaterialId,
+    band: Option<u8>,
+    left: bool,
+) -> Result<Option<(usize, usize)>, WorldError> {
+    let (width, height) = (world.width(), world.height());
+    let radius = width * 14 / 100;
+    let water = height - world.surface_row();
+    if radius < 3 || water < 16 {
+        return Ok(None);
+    }
+    let x = if left {
+        width / 4
+    } else {
+        width - 1 - width / 4
+    };
+    let bed = height - profile[x];
+    let rise = (water * 43 / 100).min(bed.saturating_sub(world.surface_row() + 2) / 2);
+    if rise < 5 {
+        return Ok(None);
+    }
+    let peak = bed - rise;
+    let int = |v| i64::try_from(v).unwrap_or(0);
+    let mut body = None;
+    let mut y = bed + radius / 4;
+    let mut stagger = false;
+    let mut bounds = (x, x + 1);
+    world.set_build_band(band);
+    let result = loop {
+        let r = radius.midpoint(radius * y.saturating_sub(peak).min(rise) / rise);
+        let cx = if stagger { x - r / 4 } else { x + r / 4 };
+        let cy = y.max(peak + r);
+        match world.paint_into(
+            int(cx),
+            int(cy),
+            u32::try_from(r).unwrap_or(1),
+            rock,
+            Brush::Pour,
+            body,
+        ) {
+            Ok((_, next)) => body = next,
+            Err(err) => break Err(err),
+        }
+        bounds.0 = bounds.0.min(cx - r);
+        bounds.1 = bounds.1.max(cx + r + 1);
+        if cy == peak + r {
+            break Ok(());
+        }
+        y = cy - r;
+        stagger = !stagger;
+    };
+    world.set_build_band(None);
+    result?;
+    if let Some(body) = body {
+        world.set_anchored(body, true);
+    }
+    Ok(body.map(|_| bounds))
 }
