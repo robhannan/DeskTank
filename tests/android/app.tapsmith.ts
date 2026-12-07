@@ -26,7 +26,8 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await shell("am", "force-stop", PACKAGE);
+  // Leave no changed settings (easy mode, 6× scale) or replaced tank for later tests.
+  await shell("pm", "clear", PACKAGE);
   const { crash, main } = await logcat(logStart);
   await writeFile(`${OUT}/logcat.txt`, main);
   await writeFile(`${OUT}/logcat-crash.txt`, crash);

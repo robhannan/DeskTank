@@ -133,7 +133,13 @@ class SettingsActivity : Activity() {
             .setTitle(R.string.scale)
             .setSingleChoiceItems(scaleValues.map(::scaleLabel).toTypedArray(), scaleValues.indexOf(selected)) { dialog, index ->
                 dialog.dismiss()
-                if (scaleValues[index] != selected) confirmScale(scaleValues[index])
+                val value = scaleValues[index]
+                when {
+                    value == selected -> Unit
+                    // Back to the tank's own scale: drop the pending change, no new tank.
+                    value == prefs.getInt(Native.SCALE, 0) -> prefs.edit().remove(Native.PENDING_SCALE).apply()
+                    else -> confirmScale(value)
+                }
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
