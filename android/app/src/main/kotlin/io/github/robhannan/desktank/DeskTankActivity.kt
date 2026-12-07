@@ -198,7 +198,6 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
                 }
             }
         })
-        settings.setTankOrientation(tall)
         return tankOrientation(tall)
     }
 

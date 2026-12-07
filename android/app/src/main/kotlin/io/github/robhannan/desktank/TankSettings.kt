@@ -34,7 +34,7 @@ internal class TankSettings(
     private val main = Handler(Looper.getMainLooper())
     private var session: Any? = null
     private var confirmation: NewTank? = null
-    private var tankIsTall = false
+    private var tankIsTall: Boolean? = null
     private var requestedTall: Boolean? = null
     var deferScale = false
         private set
@@ -129,7 +129,8 @@ internal class TankSettings(
                 when (key) {
                     Native.SCALE -> if (confirmation !is NewTank.Orientation) stepScale(step)
                     ORIENTATION -> if (!television && requestedTall == null && confirmation !is NewTank.Scale) {
-                        confirmation = if (confirmation == null) NewTank.Orientation(!tankIsTall) else null
+                        val current = tankIsTall ?: return
+                        confirmation = if (confirmation == null) NewTank.Orientation(!current) else null
                     }
                     Native.BACKEND -> if (confirmation == null) {
                         val next = stepIndex(backendIndex(), step, backendValues.size)
@@ -206,7 +207,7 @@ internal class TankSettings(
         append("title\t").append(activity.getString(R.string.settings))
         row("choice", Native.SCALE, R.string.scale, scaleLabel(requestedScale()))
         if (prefs.contains(Native.PENDING_SCALE)) row("text", "scale_pending", R.string.scale_pending)
-        if (!television) orientationRow(tankIsTall)
+        if (!television) tankIsTall?.let { orientationRow(it) }
         row("choice", Native.BACKEND, R.string.backend, activity.getString(backendLabels[backendIndex()]))
         row("text", "backend_restart", R.string.backend_restart)
         toggle(Native.EASY_MODE, R.string.easy_mode, prefs, false)
