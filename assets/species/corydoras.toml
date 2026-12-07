@@ -27,6 +27,11 @@ diet = ["sinking_pellet", "algae_wafer", "bloodworm", "brine_shrimp", "flake_foo
 [needs]
 hunger = 170
 social = 95
+# Breeding (35) weighs below Hunger (170) and Social (95): a courting cory
+# stays in its shoal, as the mate is in it. The urge builds as the 14-day
+# rest between broods does, full in a quarter of it (35 minutes); courting
+# eases it and spawning clears it.
+breeding = 35
 
 # Sticks its eggs to glass and leaves; they hatch in 3–5 days.
 # Broods are scaled down for a desktop tank; days are on the life clock.

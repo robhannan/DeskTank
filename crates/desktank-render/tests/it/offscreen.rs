@@ -1875,8 +1875,8 @@ fn the_inspect_card_shows_need_meters_in_two_columns_or_one() {
         materials,
     )
     .unwrap();
-    let tetra = world.species().id("neon_tetra").unwrap();
-    let ids = [(30, 20), (34, 20), (38, 20)].map(|(x, y)| world.add_creature(tetra, x, y).unwrap());
+    let cory = world.species().id("corydoras").unwrap();
+    let ids = [(30, 20), (34, 20), (38, 20)].map(|(x, y)| world.add_creature(cory, x, y).unwrap());
     let mut tank = Tank::new(world, TankConfig::default());
     tank.set_saver_mode(true);
     tank.set_inspected(Some(desktank_render::Inspected::Creature(ids[0])));
@@ -2573,7 +2573,7 @@ fn a_gourami_card_shows_shelter_in_the_open_in_cover_and_without_any() {
     // and settles there.
     let (mut tank, id) = tank_of(true, "honey_gourami", (60, 24));
     let labels: Vec<_> = readings(&tank, id).iter().map(|r| r.0).collect();
-    assert_eq!(labels, ["Hunger", "Shelter", "Air", "Space"]);
+    assert_eq!(labels, ["Hunger", "Shelter", "Air", "Space", "Breeding"]);
     let mut unsettled = false;
     for _ in 0..4000 {
         tank.step();
@@ -2609,7 +2609,7 @@ fn a_gourami_card_shows_shelter_in_the_open_in_cover_and_without_any() {
         tetra.step();
     }
     let labels: Vec<_> = readings(&tetra, id).iter().map(|r| r.0).collect();
-    assert_eq!(labels, ["Hunger", "Social", "Space"]);
+    assert_eq!(labels, ["Hunger", "Social", "Space", "Breeding"]);
     shot(&mut tetra, "neon-tetra");
 }
 

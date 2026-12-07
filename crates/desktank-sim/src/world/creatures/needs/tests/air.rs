@@ -314,15 +314,19 @@ fn individuals_differ_at_each_species_food_and_air_crossover() {
 #[test]
 fn inspect_lists_the_air_bar_last_and_it_refills_after_a_breath() {
     let order = [
-        ("betta", 20, &["Hunger", "Territory", "Air", "Space"][..]),
+        (
+            "betta",
+            20,
+            &["Hunger", "Territory", "Air", "Space", "Breeding"][..],
+        ),
         (
             "honey_gourami",
             30,
-            &["Hunger", "Shelter", "Air", "Space"][..],
+            &["Hunger", "Shelter", "Air", "Space", "Breeding"][..],
         ),
-        ("african_dwarf_frog", 70, &["Hunger", "Air"][..]),
+        ("african_dwarf_frog", 70, &["Hunger", "Air", "Breeding"][..]),
         ("common_frog", 14, &["Hunger", "Air"][..]),
-        ("axolotl", 96, &["Hunger", "Shelter", "Air"][..]),
+        ("axolotl", 96, &["Hunger", "Shelter", "Air", "Breeding"][..]),
     ];
     for (name, row, expected) in order {
         let (mut world, id) = air_tank(name, row);

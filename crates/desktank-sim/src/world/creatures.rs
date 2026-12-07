@@ -348,8 +348,8 @@ impl Creature {
     pub(super) fn drop_wander_target(&mut self) {
         match self.needs.action {
             needs::Action::ReturnHome => {}
-            // A roam dropped is not a roam given up: it starts over.
-            needs::Action::Roam => {
+            // A roam or a court dropped is not one given up: it starts over.
+            needs::Action::Roam | needs::Action::Court => {
                 self.needs.interrupt();
                 self.retarget = 0;
             }
@@ -650,6 +650,9 @@ pub(super) struct Creatures {
     schedule: crate::daylight::DaylightSchedule,
     /// Reused start-of-tick snapshots by species, each in creature id order.
     school: Vec<Vec<Schoolmate>>,
+    /// Reused start-of-tick snapshots of the adults of each species that
+    /// weights Breeding, to court (see [`breeding`]).
+    mates: Vec<breeding::Mates>,
     /// Whether a schooler is frightened enough this tick to startle its
     /// mates (see [`pursuit`]); calm tanks skip the look.
     scared: bool,
@@ -823,6 +826,11 @@ impl Creatures {
                 .max()
                 .unwrap_or(0)
         ];
+        let mates = species
+            .iter()
+            .map(|s| usize::from(s.id.0) + 1)
+            .max()
+            .unwrap_or(0);
         Self {
             species,
             list: Vec::new(),
@@ -830,6 +838,7 @@ impl Creatures {
             minute: crate::daylight::NOON,
             schedule: crate::daylight::DaylightSchedule::FIXED,
             school,
+            mates: (0..mates).map(|_| breeding::Mates::default()).collect(),
             scared: false,
             substrate_moved: false,
             gaps: Vec::new(),
@@ -1655,6 +1664,10 @@ impl World {
         let mut list = mem::take(&mut self.creatures.list);
         let mut changed = false;
         let mut dead = Vec::new();
+        // Who is to be had as a mate this tick, taken before the breeding
+        // pass builds its urges from it, so that a world loaded from a save
+        // (whose snapshot starts empty) matches one that never was.
+        self.note_mates(&list);
         let mut breeding = self.breed_tick(&list);
         let mut died_live = Vec::new();
         let life_ticks = self.life_ticks;
@@ -1928,6 +1941,7 @@ impl World {
                         | needs::Action::Surface
                         | needs::Action::ReturnHome
                         | needs::Action::Roam
+                        | needs::Action::Court
                 )
         }) {
             self.swim_step(&k, c, swim);
@@ -2095,6 +2109,10 @@ impl World {
         if c.needs.action == needs::Action::Roam {
             c.needs.give_up_roam();
         }
+        // A courtship that is blocked is given up as a roam is.
+        if c.needs.action == needs::Action::Court {
+            c.needs.give_up_court();
+        }
         if c.needs.action != needs::Action::ReturnHome {
             self.pick_target(k, c, rng);
         }
@@ -2160,7 +2178,10 @@ impl World {
             && bottom_walking
             && matches!(
                 c.needs.action,
-                needs::Action::Forage | needs::Action::Cover | needs::Action::ReturnHome
+                needs::Action::Forage
+                    | needs::Action::Cover
+                    | needs::Action::ReturnHome
+                    | needs::Action::Court
             )
             && c.vx == 0
             && (tx - c.x).abs() >= ONE

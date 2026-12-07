@@ -29,6 +29,11 @@ territory = 185
 # worth at most 25, so defending its claim and a meal both come first.
 # A roam stays inside its claim.
 space = 25
+# Breeding (30) weighs below Territory (185) and Hunger (175), and above
+# Space (25): a puffer drives off a rival and eats before it courts. The
+# urge builds as the 28-day rest between broods does, full in a quarter of
+# it (70 minutes); courting eases it and spawning clears it.
+breeding = 30
 
 [breeding]
 mode = "eggs"

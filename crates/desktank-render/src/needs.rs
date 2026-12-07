@@ -14,7 +14,9 @@
 //! there, so labels and meters never shift as trends come and go.
 //!
 //! Two columns are used where the card has room and one wider column on a
-//! narrow card ([`crate::inspect::InspectCard::set_narrow`]). Everything is
+//! narrow card ([`crate::inspect::InspectCard::set_narrow`]) with few
+//! enough needs to stack: past [`MAX_STACKED`] it keeps the two columns, or
+//! five stacked rows would be cut off at the card's height. Everything is
 //! drawn at the card's own pixel scale in the shared HUD palette and font.
 //!
 //! The simulation keeps only each need's current satisfaction, so the
@@ -31,7 +33,14 @@ use crate::hud::{ICON_BG, PANEL};
 use crate::inspect::Inspected;
 
 /// The most needs a card shows; a species with more draws the first few.
-pub(crate) const MAX_NEEDS: usize = 4;
+pub(crate) const MAX_NEEDS: usize = 5;
+
+/// The most needs a narrow card stacks in its one wide column. Each stacked
+/// meter is a row of its own, so four or five of them, with the Name prompt
+/// or a name being typed, are taller than the card can be
+/// ([`crate::card::CARD_MAX`]). A narrow card with more needs lays them out
+/// in two columns, as a wide one does, and is no taller than that.
+pub(crate) const MAX_STACKED: usize = 3;
 
 /// Distinct fill lengths a meter can show: half a percent point per step,
 /// so a card is rebuilt at most every other percent, never per frame.
@@ -167,7 +176,7 @@ pub(crate) fn draw(page: &mut Page, bars: &[NeedBar], narrow: bool) {
         return;
     }
     page.section("Needs");
-    let columns = Columns::new(narrow);
+    let columns = Columns::new(narrow && bars.len() <= MAX_STACKED);
     let per_row = usize::try_from(columns.count).unwrap_or(1);
     let rows = bars.chunks(per_row).count();
     for (n, row) in bars.chunks(per_row).enumerate() {
@@ -439,6 +448,7 @@ pub(crate) mod tests {
             Need::Air,
             Need::Home,
             Need::Space,
+            Need::Breeding,
             Need::Light,
             Need::Co2,
             Need::Nutrients,
@@ -648,17 +658,17 @@ pub(crate) mod tests {
 
     #[test]
     fn low_partly_filled_and_full_meters_show_a_boundary_at_every_level() {
-        let levels = [0_u8, 1, 30, 50, 99, 100];
+        let levels = [0_u8, 5, 30, 50, 99, 100];
         let bars: Vec<_> = levels.iter().map(|&s| bar(s, 0)).collect();
-        let img = card(&bars, true);
+        let img = card(&bars, false);
         let at = meters(&img);
         assert_eq!(at.len(), levels.len());
-        let track = WIDE_METER_W - 2;
+        let track = METER_W - 2;
         let mut last = None;
         for (&place, &s) in at.iter().zip(&levels) {
             let (left, top, width) = place;
             let fill = fill_length(&img, place);
-            assert_eq!(width, WIDE_METER_W);
+            assert_eq!(width, METER_W);
             // Proportional to the satisfaction, empty at 0 and the whole
             // track at 100.
             let expected = u32::from(NeedBar::of(reading(Need::Hunger, s)).fill) * track / 50;
@@ -761,6 +771,21 @@ pub(crate) mod tests {
             }
         }
         assert_ne!(steady.pixels, rising.pixels);
+    }
+
+    /// A narrow card stacks up to [`MAX_STACKED`] needs in one column; more
+    /// keep the two columns of a wide card, so five never grow past it.
+    #[test]
+    fn a_narrow_card_stacks_only_as_many_needs_as_fit() {
+        for count in 1..=MAX_NEEDS {
+            let bars = vec![bar(50, 0); count];
+            let (wide, narrow) = (card(&bars, false), card(&bars, true));
+            let stacked = meters(&narrow)[0].2 > meters(&wide)[0].2;
+            assert_eq!(stacked, count <= MAX_STACKED, "{count} needs");
+            if count > MAX_STACKED {
+                assert_eq!(narrow.pixels, wide.pixels, "{count} needs");
+            }
+        }
     }
 
     #[test]

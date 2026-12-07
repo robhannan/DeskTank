@@ -131,15 +131,19 @@ fn all_new_hunger_species_find_food_and_their_readings_rise_when_they_feed() {
         let creature = creature.clone();
         let kind = world.grown_kind(&creature).unwrap();
         assert_eq!(choose(&world, &creature, None, 1), Action::Idle, "{name}");
-        let expected = if name == "axolotl" || name == "honey_gourami" {
-            &["Hunger", "Shelter", "Air"][..]
+        let mut expected = if name == "axolotl" || name == "honey_gourami" {
+            vec!["Hunger", "Shelter", "Air"]
         } else if FED_AND_SHY.contains(&name) {
-            &["Hunger", "Shelter"][..]
+            vec!["Hunger", "Shelter"]
         } else if name == "fancy_goldfish" {
-            &["Hunger", "Space"][..]
+            vec!["Hunger", "Space"]
         } else {
-            &["Hunger"][..]
+            vec!["Hunger"]
         };
+        // A species that breeds has the Breeding bar last.
+        if kind.needs.is_some_and(|w| w.breeding > 0) {
+            expected.push("Breeding");
+        }
         assert_eq!(labels(&world, id), expected, "{name}");
         assert_eq!(readings(&world, id)[0], 0, "{name}");
         let body = world.creature_body(&creature);
@@ -197,19 +201,20 @@ fn shelter_species_reach_cover_and_settle_when_cover_is_available() {
         creature.needs.action = Action::Wander;
         let creature = creature.clone();
         assert_eq!(choose(&world, &creature, None, 1), Action::Idle, "{name}");
-        assert_eq!(
-            labels(&world, id),
-            if LIVE.contains(&name) {
-                &["Shelter"][..]
-            } else if name == "honey_gourami" {
-                &["Hunger", "Shelter", "Air", "Space"][..]
-            } else if name == "axolotl" {
-                &["Hunger", "Shelter", "Air"][..]
-            } else {
-                &["Hunger", "Shelter"][..]
-            },
-            "{name}"
-        );
+        let mut expected = if LIVE.contains(&name) {
+            vec!["Shelter"]
+        } else if name == "honey_gourami" {
+            vec!["Hunger", "Shelter", "Air", "Space"]
+        } else if name == "axolotl" {
+            vec!["Hunger", "Shelter", "Air"]
+        } else {
+            vec!["Hunger", "Shelter"]
+        };
+        let kind = world.grown_kind(&creature).unwrap();
+        if kind.needs.is_some_and(|w| w.breeding > 0) {
+            expected.push("Breeding");
+        }
+        assert_eq!(labels(&world, id), expected, "{name}");
         shelter_by_the_bed(&mut world, id);
         let creature = world.creature(id).unwrap();
         assert!(!in_cover(&world, id), "{name} starts exposed");

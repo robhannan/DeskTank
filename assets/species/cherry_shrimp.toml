@@ -38,6 +38,11 @@ grazing = { diatoms = 80, green_film = 60, green_spot = 0, green_dust = 0 }
 [needs]
 hunger = 160
 shelter = 155
+# Breeding (35) weighs below Hunger (160) and Shelter (155): an exposed or
+# hungry shrimp does not court. The urge builds as the 7-day rest between
+# broods does, full in a quarter of it (17.5 minutes); courting eases it and
+# spawning clears it.
+breeding = 35
 
 # The female carries her eggs under her tail ("berried", carrying_frames
 # below) for about 30 days and releases tiny shrimplets (real broods of

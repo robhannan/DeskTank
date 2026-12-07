@@ -28,6 +28,11 @@ diet = ["sinking_pellet", "bloodworm", "brine_shrimp"]
 hunger = 175
 social = 85
 shelter = 145
+# Breeding (25) weighs below Hunger (175) and Shelter (145): a shy loach
+# courts only when fed and not exposed. The urge builds as the 28-day rest
+# between broods does, full in a quarter of it (70 minutes); courting eases
+# it and spawning clears it.
+breeding = 25
 
 [breeding]
 mode = "eggs"

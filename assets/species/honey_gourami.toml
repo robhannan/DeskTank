@@ -53,6 +53,11 @@ air = 130
 # most 25, and hiding from a full 90 points of exposure is worth about 70,
 # so an exposed gourami goes for the plants first.
 space = 25
+# Breeding (40) weighs below Shelter (120), Air (130) and Hunger (150): an
+# exposed gourami hides, and a due breath or a meal comes first, before it
+# courts. The urge builds as the 14-day rest between broods does, full in a
+# quarter of it (35 minutes); courting eases it and spawning clears it.
+breeding = 40
 
 # A bubble nester; eggs hatch in about a day.
 # Broods are scaled down for a desktop tank; days are on the life clock.
