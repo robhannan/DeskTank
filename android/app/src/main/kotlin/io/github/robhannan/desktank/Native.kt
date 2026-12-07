@@ -22,12 +22,19 @@ internal object Native {
 
     fun nextToken(): Long = tokens.incrementAndGet()
 
-    /** Called from each host's onCreate, on the main thread. */
+    /** Called on the main thread. Backend changes take effect on the next app process start. */
     @Synchronized
     fun initialize(context: Context) {
         if (!initialized) {
             val television = context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
-            init(context.filesDir.absolutePath, television, SystemClock.uptimeMillis())
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            init(
+                context.filesDir.absolutePath,
+                television,
+                SystemClock.uptimeMillis(),
+                prefs.getString("backend", "auto"),
+                prefs.getInt("scale", 0),
+            )
             initialized = true
         }
     }
@@ -57,9 +64,36 @@ internal object Native {
         setOled(id, prefs.getBoolean(OLED, false))
     }
 
+    fun applyEasyMode(context: Context, id: Long) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        setEasyMode(id, prefs.getBoolean("easy_mode", false))
+    }
+
     @JvmStatic private external fun setOled(id: Long, enabled: Boolean)
 
-    @JvmStatic private external fun init(path: String, television: Boolean, uptimeMs: Long)
+    @JvmStatic private external fun init(
+        path: String,
+        television: Boolean,
+        uptimeMs: Long,
+        backend: String?,
+        scale: Int,
+    )
+
+    /** Rows in palette order, each with tab-separated label, category path, colour and description. */
+    @JvmStatic external fun palette(): Array<String>
+
+    @JvmStatic external fun select(id: Long, index: Int)
+
+    /** Last palette index selected by the render thread, initially the sand entry. */
+    @JvmStatic external fun selected(): Int
+
+    @JvmStatic external fun setEasyMode(id: Long, enabled: Boolean)
+
+    /**
+     * Scale is 0 for auto or even from 2 to 8. Waits for a usable surface if needed.
+     * [resolved] runs on the render thread with 1 if replaced or 0 if refused.
+     */
+    @JvmStatic external fun newTank(id: Long, scale: Int, resolved: IntConsumer)
 
     /** Returns the last published shape and reports the resolved shape from the render thread. */
     @JvmStatic external fun tankIsTall(id: Long, requested: String?, resolved: IntConsumer): Boolean

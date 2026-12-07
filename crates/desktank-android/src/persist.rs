@@ -16,7 +16,9 @@ use crate::{Grid, NewWorldError, new_world};
 pub const AUTOSAVE: Duration = Duration::from_mins(5);
 const TANK: &str = "main";
 #[cfg(any(target_os = "android", test))]
-const BEFORE_SHAPE_CHANGE: &str = "before-shape-change";
+pub(crate) const BEFORE_SHAPE_CHANGE: &str = "before-shape-change";
+#[cfg(any(target_os = "android", test))]
+pub(crate) const BEFORE_SCALE_CHANGE: &str = "before-scale-change";
 
 /// Saved tank, ownership lock and autosave deadline.
 pub struct Persistence {
@@ -75,14 +77,14 @@ impl Persistence {
     ///
     /// Returns a lock or write error if the backup cannot be saved.
     #[cfg(any(target_os = "android", test))]
-    pub(crate) fn backup_for_shape_change(&self, world: &World) -> io::Result<PathBuf> {
+    pub(crate) fn backup_for_change(&self, world: &World, name: &str) -> io::Result<PathBuf> {
         if !self.store.owns() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "another process owns the active tank",
             ));
         }
-        let mut backup = SaveStore::open(self.store.dir(), BEFORE_SHAPE_CHANGE)?;
+        let mut backup = SaveStore::open(self.store.dir(), name)?;
         backup.try_lock()?;
         backup.write(&save::encode(world))
     }
@@ -105,20 +107,32 @@ impl Persistence {
         if !self.store.owns() || self.saved_tick == Some(world.tick_count()) {
             return;
         }
+        if let Err(e) = self.write(world, why) {
+            log::warn!("{why} failed in {}: {e}", self.store.dir().display());
+        }
+    }
+
+    /// Commits the replacement before the live tank is swapped, even if both
+    /// worlds are at the same tick.
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn save_replacement(&mut self, world: &World, now: Duration) -> io::Result<()> {
+        self.write(world, "new tank")?;
+        self.next_autosave = now + AUTOSAVE;
+        Ok(())
+    }
+
+    fn write(&mut self, world: &World, why: &str) -> io::Result<()> {
         let started = Instant::now();
         let bytes = save::encode(world);
-        match self.store.write(&bytes) {
-            Ok(path) => {
-                self.saved_tick = Some(world.tick_count());
-                log::info!(
-                    "{why}: {} ({} KiB, {:.1} ms)",
-                    path.display(),
-                    bytes.len().div_ceil(1024),
-                    started.elapsed().as_secs_f64() * 1e3,
-                );
-            }
-            Err(e) => log::warn!("{why} failed in {}: {e}", self.store.dir().display()),
-        }
+        let path = self.store.write(&bytes)?;
+        self.saved_tick = Some(world.tick_count());
+        log::info!(
+            "{why}: {} ({} KiB, {:.1} ms)",
+            path.display(),
+            bytes.len().div_ceil(1024),
+            started.elapsed().as_secs_f64() * 1e3,
+        );
+        Ok(())
     }
 }
 
@@ -236,11 +250,15 @@ mod tests {
         let mut wide = new_world(tv_grid(640, 360)).unwrap();
         persist.save(&wide, "before changing shape", Duration::ZERO);
         wide.tick();
-        let backup = persist.backup_for_shape_change(&wide).unwrap();
+        let backup = persist
+            .backup_for_change(&wide, BEFORE_SHAPE_CHANGE)
+            .unwrap();
         assert!(backup.ends_with("before-shape-change-0000000001.dtank"));
         assert_eq!(persist.load().unwrap().tick_count(), 0);
 
-        let mut tall = new_world(crate::TankShape::Tall.phone_grid((240, 480))).unwrap();
+        let mut tall =
+            new_world(crate::TankShape::Tall.phone_grid((240, 480), crate::CellScale::Auto))
+                .unwrap();
         persist.mark_edited();
         persist.save(&tall, "new tank", Duration::ZERO);
         for _ in 0..3 {
@@ -252,6 +270,39 @@ mod tests {
             decode(&fs::read(backup).unwrap()).unwrap().state_hash(),
             wide.state_hash()
         );
+    }
+
+    #[test]
+    fn replacement_saves_at_the_same_tick_and_scale_backups_keep_three() {
+        use crate::CellScale;
+
+        let dir = TempDir::new("scale-change");
+        let mut persist = Persistence::open(&dir.0, Duration::ZERO).unwrap();
+        let mut world = new_world(tv_grid(640, 360)).unwrap();
+        persist.save(&world, "first tank", Duration::ZERO);
+        let first = persist
+            .backup_for_change(&world, BEFORE_SCALE_CHANGE)
+            .unwrap();
+        for scale in [4, 6, 8] {
+            let replacement = new_world(CellScale::Fixed(scale).tv_grid((640, 360))).unwrap();
+            assert_eq!(replacement.tick_count(), world.tick_count());
+            let backup = persist
+                .backup_for_change(&world, BEFORE_SCALE_CHANGE)
+                .unwrap();
+            assert_eq!(
+                decode(&fs::read(backup).unwrap()).unwrap().state_hash(),
+                world.state_hash()
+            );
+            persist
+                .save_replacement(&replacement, Duration::ZERO)
+                .unwrap();
+            assert_eq!(
+                persist.load().unwrap().state_hash(),
+                replacement.state_hash()
+            );
+            world = replacement;
+        }
+        assert!(!first.exists());
     }
 
     #[test]

@@ -14,6 +14,8 @@
 #![allow(unsafe_code)]
 
 mod lifecycle;
+#[cfg(any(target_os = "android", test))]
+mod palette;
 pub mod persist;
 #[cfg(any(target_os = "android", test))]
 mod touch;
@@ -106,6 +108,34 @@ pub struct Grid {
 }
 
 #[cfg(any(target_os = "android", test))]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum CellScale {
+    #[default]
+    Auto,
+    Fixed(u32),
+}
+
+#[cfg(any(target_os = "android", test))]
+impl CellScale {
+    fn from_pref(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Auto),
+            2 | 4 | 6 | 8 => u32::try_from(value).ok().map(Self::Fixed),
+            _ => None,
+        }
+    }
+
+    fn tv_grid(self, (width, height): (u32, u32)) -> Grid {
+        match self {
+            Self::Auto => tv_grid(width, height),
+            Self::Fixed(scale) => {
+                grid_at_scale(width.max(height), width.min(height), scale, u32::MAX)
+            }
+        }
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TankShape {
     Wide,
@@ -134,26 +164,25 @@ impl TankShape {
         }
     }
 
-    fn phone_grid(self, (width, height): (u32, u32)) -> Grid {
+    fn phone_grid(self, (width, height): (u32, u32), scale: CellScale) -> Grid {
         let short = width.min(height);
         let long = width.max(height);
-        match self {
-            Self::Wide => phone_grid(long, short),
-            Self::Tall => {
-                let mut grid = phone_grid(long, short);
-                grid.cells = (grid.cells.1, grid.cells.0);
-                if grid.cells.0 == grid.cells.1 {
-                    // The scale or side limits can round a nearly square
-                    // surface to a square grid, which would reload as wide.
-                    if grid.cells.1 < PHONE_MAX_SIDE {
-                        grid.cells.1 += 1;
-                    } else {
-                        grid.cells.0 -= 1;
-                    }
+        let mut grid = match scale {
+            CellScale::Auto => phone_grid(long, short),
+            CellScale::Fixed(scale) => grid_at_scale(long, short, scale, PHONE_MAX_SIDE),
+        };
+        if self == Self::Tall {
+            grid.cells = (grid.cells.1, grid.cells.0);
+            if grid.cells.0 == grid.cells.1 {
+                // Rounding or clamping can make a square grid, which reloads as wide.
+                if grid.cells.1 < PHONE_MAX_SIDE {
+                    grid.cells.1 += 1;
+                } else {
+                    grid.cells.0 -= 1;
                 }
-                grid
             }
         }
+        grid
     }
 }
 
@@ -184,12 +213,7 @@ pub fn tv_grid(width: u32, height: u32) -> Grid {
     let (width, height) = (width.max(height), width.min(height));
     let fit = (width / TV_CELLS.0).min(height / TV_CELLS.1);
     let scale = even_scale(fit.clamp(SCALES.0, SCALES.1));
-    let max = u32::try_from(desktank_sim::MAX_SIDE).unwrap_or(u32::MAX);
-    let cells = |px: u32| (px / scale).clamp(MIN_SIDE, max);
-    Grid {
-        scale,
-        cells: (cells(width), cells(height)),
-    }
+    grid_at_scale(width, height, scale, u32::MAX)
 }
 
 /// The grid for a new tank on a phone (SPEC §3.5–3.6). Like the web, use
@@ -199,9 +223,13 @@ pub fn tv_grid(width: u32, height: u32) -> Grid {
 pub fn phone_grid(width: u32, height: u32) -> Grid {
     const MIN_ACROSS: u32 = 320;
     let scale = even_scale((width / MIN_ACROSS).clamp(1, SCALES.1));
+    grid_at_scale(width, height, scale, PHONE_MAX_SIDE)
+}
+
+fn grid_at_scale(width: u32, height: u32, scale: u32, cap: u32) -> Grid {
     let max = u32::try_from(desktank_sim::MAX_SIDE)
         .unwrap_or(u32::MAX)
-        .min(PHONE_MAX_SIDE);
+        .min(cap);
     let cells = |px: u32| (px / scale).clamp(MIN_SIDE, max);
     Grid {
         scale,
@@ -243,12 +271,15 @@ pub enum NewWorldError {
 }
 
 /// The wgpu backends to try, in order, from the `debug.desktank.backend`
-/// system property (`adb shell setprop debug.desktank.backend gl`): `vulkan`
-/// or `gl` forces one; anything else (or unset) tries Vulkan, then GLES
-/// (SPEC §3.6).
+/// system property (`adb shell setprop debug.desktank.backend gl`) or the
+/// saved app preference. `vulkan` or `gl` forces one; anything else tries
+/// Vulkan, then GLES (SPEC §3.6).
 #[must_use]
-pub fn backend_order(property: Option<&str>) -> &'static [wgpu::Backends] {
-    match property.map(str::trim) {
+pub fn backend_order(
+    property: Option<&str>,
+    preference: Option<&str>,
+) -> &'static [wgpu::Backends] {
+    match property.or(preference).map(str::trim) {
         Some("vulkan") => &[wgpu::Backends::VULKAN],
         Some("gl" | "gles") => &[wgpu::Backends::GL],
         _ => &[wgpu::Backends::VULKAN, wgpu::Backends::GL],
@@ -376,14 +407,14 @@ mod tests {
     fn phone_grid_uses_the_requested_shape_in_either_surface_orientation() {
         for size in [(1080, 2400), (2400, 1080)] {
             assert_eq!(
-                TankShape::Wide.phone_grid(size),
+                TankShape::Wide.phone_grid(size, CellScale::Auto),
                 Grid {
                     scale: 6,
                     cells: (400, 180)
                 }
             );
             assert_eq!(
-                TankShape::Tall.phone_grid(size),
+                TankShape::Tall.phone_grid(size, CellScale::Auto),
                 Grid {
                     scale: 6,
                     cells: (180, 400)
@@ -391,7 +422,7 @@ mod tests {
             );
         }
         for size in [(1, 1), (640, 641), (u32::MAX, u32::MAX)] {
-            let (width, height) = TankShape::Tall.phone_grid(size).cells;
+            let (width, height) = TankShape::Tall.phone_grid(size, CellScale::Auto).cells;
             assert!(width >= MIN_SIDE && height > width && height <= 2048);
         }
     }
@@ -401,6 +432,50 @@ mod tests {
         assert_eq!(tv_grid(1080, 1920), tv_grid(1920, 1080));
         assert_eq!(TankShape::Wide.replacement(Some("tall"), true), None);
         assert_eq!(TankShape::Wide.replacement(Some("wide"), true), None);
+    }
+
+    #[test]
+    fn forced_scales_control_grid_size_without_changing_phone_shape() {
+        for (pref, scale) in [(2, 2), (4, 4), (6, 6), (8, 8)] {
+            let forced = CellScale::from_pref(pref).unwrap();
+            let (long, short) = (2400 / scale, 1080 / scale);
+            assert_eq!(
+                TankShape::Wide.phone_grid((1080, 2400), forced),
+                Grid {
+                    scale,
+                    cells: (long, short)
+                }
+            );
+            assert_eq!(
+                TankShape::Tall.phone_grid((2400, 1080), forced),
+                Grid {
+                    scale,
+                    cells: (short, long)
+                }
+            );
+            assert_eq!(
+                forced.tv_grid((2160, 3840)),
+                Grid {
+                    scale,
+                    cells: (3840 / scale, 2160 / scale)
+                }
+            );
+        }
+        assert_eq!(CellScale::from_pref(0), Some(CellScale::Auto));
+        for invalid in [-2, 1, 3, 5, 7, 9, 10] {
+            assert_eq!(CellScale::from_pref(invalid), None);
+        }
+        let forced = CellScale::Fixed(2);
+        assert_eq!(TankShape::Tall.phone_grid((10, 10), forced).cells, (16, 17));
+        assert_eq!(forced.tv_grid((10, 10)).cells, (16, 16));
+        assert_eq!(
+            TankShape::Wide.phone_grid((u32::MAX, 1080), forced).cells,
+            (PHONE_MAX_SIDE, 540)
+        );
+        assert_eq!(
+            forced.tv_grid((u32::MAX, 1080)).cells.0 as usize,
+            desktank_sim::MAX_SIDE
+        );
     }
 
     #[test]
@@ -461,13 +536,29 @@ mod tests {
     #[test]
     fn backend_property_forces_one_or_tries_vulkan_first() {
         use wgpu::Backends;
-        assert_eq!(backend_order(Some("vulkan")), [Backends::VULKAN]);
-        assert_eq!(backend_order(Some("gl")), [Backends::GL]);
-        assert_eq!(backend_order(Some(" gles\n")), [Backends::GL]);
+        assert_eq!(backend_order(Some("vulkan"), None), [Backends::VULKAN]);
+        assert_eq!(backend_order(Some("gl"), None), [Backends::GL]);
+        assert_eq!(backend_order(Some(" gles\n"), None), [Backends::GL]);
         let both = [Backends::VULKAN, Backends::GL];
-        assert_eq!(backend_order(None), both);
-        assert_eq!(backend_order(Some("")), both);
-        assert_eq!(backend_order(Some("metal")), both);
+        assert_eq!(backend_order(None, None), both);
+        assert_eq!(backend_order(Some(""), None), both);
+        assert_eq!(backend_order(Some("metal"), None), both);
+    }
+
+    #[test]
+    fn backend_property_takes_precedence_over_the_app_preference() {
+        use wgpu::Backends;
+
+        let both = [Backends::VULKAN, Backends::GL];
+        assert_eq!(backend_order(None, Some("vulkan")), [Backends::VULKAN]);
+        assert_eq!(backend_order(None, Some("gl")), [Backends::GL]);
+        assert_eq!(backend_order(None, Some("auto")), both);
+        assert_eq!(backend_order(Some("gl"), Some("vulkan")), [Backends::GL]);
+        assert_eq!(
+            backend_order(Some("vulkan"), Some("gl")),
+            [Backends::VULKAN]
+        );
+        assert_eq!(backend_order(Some("auto"), Some("gl")), both);
     }
 
     #[test]
