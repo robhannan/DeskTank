@@ -213,6 +213,12 @@ modes; it is a "window mode" in a page.
   - two-finger drag to scoop;
   - long-press to inspect.
 
+  With a device, ornament or placed-plant tool, touch (and a pen's
+  press) previews instead (§2.5): the ghost shows where the finger lands,
+  follows a drag and is placed on lift where it fits. A long press doesn't
+  inspect, and a second finger cancels the placement without scooping. A
+  hovering pen moves the ghost as a mouse does.
+
   The canvas sets `touch-action: none` and suppresses the context menu,
   so browser pinch, scroll and long-press defaults don't interfere. The
   rest of the page stays normally zoomable.
@@ -370,7 +376,8 @@ over the keyguard while charging).
     card names the focused slot, and a brief label names a selection that
     closes the palette. A tap on the tank outside it, or Back, closes it
     without painting. Inspecting (the Inspect tool, or a long press with
-    any tool) pins the same inspect card as the web and desktop
+    any tool but a placement tool, whose ghost a long press only holds in
+    place, §2.5) pins the same inspect card as the web and desktop
     (`Tank::set_inspected`, SPEC §2.5): a tap on the card turns its page,
     a tap on empty water with Inspect, or Back, removes it, and another
     tool removes it too. Rust reports `pinned` / `unpinned` on the palette

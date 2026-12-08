@@ -2180,12 +2180,13 @@ const touch: PointerHandler = {
   },
 };
 
+// A pen placing a tool is a finger while it touches; its hover moves stay the
+// mouse's, so the ghost follows the hovering pen.
 const isTouchInput = (e: PointerEvent) =>
   e.pointerType === "touch" ||
   (e.pointerType === "pen" &&
     (touches.has(e.pointerId) ||
-      (tank.placesOnLift() &&
-        (e.type === "pointerdown" ? e.button === 0 : e.type === "pointermove" && e.buttons === 0))));
+      (tank.placesOnLift() && e.type === "pointerdown" && e.button === 0)));
 const handler = (e: PointerEvent) => (isTouchInput(e) ? touch : mouse);
 
 function endGestures() {
