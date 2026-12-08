@@ -732,4 +732,166 @@ mod tests {
         assert!(tools.set_creature_morph(&world, None));
         assert_eq!(tool_event(&world, &tools, item, false), automatic);
     }
+
+    /// A portrait palette on a phone whose back gesture takes a 24 dp edge
+    /// each side: its column sits in the left edge.
+    struct EdgePalette {
+        layout: desktank_render::PaletteLayout,
+        edges: desktank_render::HudInsets,
+        filter: crate::touch::EdgeFilter,
+        touch: crate::settings::ModalTouch,
+    }
+
+    const SURFACE: (u32, u32) = (1080, 2400);
+    const DENSITY: f64 = 2.75;
+
+    impl EdgePalette {
+        fn new(ui: &PaletteUi, world: &World, tools: &Tools) -> Self {
+            use desktank_render::{HudInsets, Layout, PaletteLayout};
+            // 24 dp at 2.75 px per dp.
+            let edge = 66;
+            let edges = crate::touch::gesture_margins(
+                HudInsets {
+                    left: edge,
+                    top: 0,
+                    right: edge,
+                    bottom: edge,
+                },
+                DENSITY,
+            );
+            let safe = HudInsets {
+                top: 90,
+                ..HudInsets::default()
+            };
+            let layout = PaletteLayout::fit_in(
+                SURFACE,
+                &Layout::fit((64, 140), SURFACE),
+                ui.view(world, tools).0.shape(),
+                preferred_scale(DENSITY),
+                crate::touch::hud_area(safe, edges),
+                PaletteOrientation::Vertical,
+            );
+            Self {
+                layout,
+                edges,
+                filter: crate::touch::EdgeFilter::default(),
+                touch: crate::settings::ModalTouch::default(),
+            }
+        }
+
+        /// Runs `events` as the host does with the palette open, returning
+        /// what the palette did.
+        fn gesture(
+            &mut self,
+            events: &[crate::touch::TouchEvent],
+            ui: &mut PaletteUi,
+            world: &World,
+            tools: &Tools,
+        ) -> Vec<Action> {
+            use crate::settings::ModalAction;
+            use crate::touch::{Admission, TouchEvent};
+            let mut actions = Vec::new();
+            for &event in events {
+                let on_hud = if let TouchEvent::Down { point, .. } = event {
+                    self.layout.contains(point.0, point.1)
+                } else {
+                    false
+                };
+                let admission = self.filter.admit(event, self.edges, SURFACE, on_hud);
+                assert_eq!(admission, Admission::TapOnly, "{event:?}");
+                if let Some(ModalAction::Tap((x, y))) = self.touch.handle(event, false)
+                    && let Some(hit) = self.layout.hit(x, y)
+                {
+                    actions.push(ui.tap(hit, world, tools));
+                }
+            }
+            actions
+        }
+    }
+
+    /// A tab slot inside the left gesture edge (the portrait column's
+    /// first) that isn't open yet.
+    fn closed_edge_tab(
+        layout: &desktank_render::PaletteLayout,
+        ui: &PaletteUi,
+        world: &World,
+        tools: &Tools,
+    ) -> ((f64, f64), usize) {
+        let open = ui.view(world, tools).0.open;
+        (0..66)
+            .flat_map(|x| {
+                (0..SURFACE.1)
+                    .step_by(4)
+                    .map(move |y| (f64::from(x), f64::from(y)))
+            })
+            .find_map(|(x, y)| match layout.hit(x, y) {
+                Some(PaletteHit::Tab(t)) if t != open => Some(((x, y), t)),
+                _ => None,
+            })
+            .expect("a closed tab slot in the left edge")
+    }
+
+    #[test]
+    fn a_tap_on_a_portrait_slot_in_the_left_gesture_edge_selects_it() {
+        use crate::touch::TouchEvent;
+        let (world, tools) = setup();
+        let mut ui = PaletteUi::new(&world, &tools, false);
+        let mut palette = EdgePalette::new(&ui, &world, &tools);
+        let (point, tab) = closed_edge_tab(&palette.layout, &ui, &world, &tools);
+        let actions = palette.gesture(
+            &[
+                TouchEvent::Down {
+                    id: 0,
+                    point,
+                    density: DENSITY,
+                },
+                TouchEvent::Tick,
+                TouchEvent::Up { id: 0, point },
+            ],
+            &mut ui,
+            &world,
+            &tools,
+        );
+        assert_eq!(actions, [Action::None]);
+        assert_eq!(ui.view(&world, &tools).0.open, tab);
+    }
+
+    #[test]
+    fn a_swipe_from_a_portrait_slot_the_system_cancels_selects_nothing() {
+        use crate::touch::TouchEvent;
+        let (world, tools) = setup();
+        let mut ui = PaletteUi::new(&world, &tools, false);
+        let open = ui.view(&world, &tools).0.open;
+        let mut palette = EdgePalette::new(&ui, &world, &tools);
+        let (point, _) = closed_edge_tab(&palette.layout, &ui, &world, &tools);
+        let swiped = (point.0 + 40.0, point.1);
+        for end in [
+            TouchEvent::Cancel,
+            // A swipe the system leaves to the app is no tap either.
+            TouchEvent::Up {
+                id: 0,
+                point: swiped,
+            },
+        ] {
+            let actions = palette.gesture(
+                &[
+                    TouchEvent::Down {
+                        id: 0,
+                        point,
+                        density: DENSITY,
+                    },
+                    TouchEvent::Move {
+                        id: 0,
+                        point: swiped,
+                    },
+                    end,
+                ],
+                &mut ui,
+                &world,
+                &tools,
+            );
+            assert_eq!(actions, [], "{end:?}");
+            assert_eq!(ui.view(&world, &tools).0.open, open);
+        }
+    }
 }
