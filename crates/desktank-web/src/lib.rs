@@ -916,6 +916,25 @@ impl WebTank {
         let Some(button) = to_button(button) else {
             return 0;
         };
+        self.pointer_press(button, x, y, false)
+    }
+
+    /// Whether the tool previews on touch down and commits on lift.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = placesOnLift))]
+    #[must_use]
+    pub fn places_on_lift(&self) -> bool {
+        self.tools.places_on_lift(self.tank.world())
+    }
+
+    /// Starts a touch or pen placement preview at canvas pixel `(x, y)`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = placementDown))]
+    pub fn placement_down(&mut self, x: f64, y: f64) {
+        self.tools.leave(self.tank.world_mut());
+        self.pointer_press(Button::Primary, x, y, true);
+        self.sync_cursor();
+    }
+
+    fn pointer_press(&mut self, button: Button, x: f64, y: f64, placement: bool) -> u32 {
         // A click on the species card closes it.
         if self.over_card(x, y) {
             self.closed_card = self.tank.card().map(|card| match card {
@@ -937,6 +956,12 @@ impl WebTank {
             return 0;
         }
         let cell = self.cell(x, y);
+        if placement {
+            if self.in_canvas(x, y) {
+                self.tools.begin_placement(self.tank.world(), cell);
+            }
+            return 0;
+        }
         let out = self.tools.press(self.tank.world_mut(), button, cell);
         self.outcome(out)
     }
@@ -956,18 +981,28 @@ impl WebTank {
         self.outcome(out)
     }
 
+    /// Moves a touch or pen placement preview, abandoning it off the tank
+    /// or over a card. Also samples the final position before release.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = placementMove))]
+    pub fn placement_move(&mut self, x: f64, y: f64) {
+        let cell = (self.in_canvas(x, y) && !self.over_card(x, y) && !self.over_inspect(x, y))
+            .then(|| self.cell(x, y));
+        if self.tools.move_placement(self.tank.world_mut(), cell) {
+            self.sync_cursor();
+        }
+    }
+
     /// `button` was released, ending the stroke it started (letting a
-    /// netted creature go, or lifting it out above the water). Returns 1 if
-    /// a creature was lifted out, else 0.
+    /// netted creature go, or committing a touch placement). Returns the
+    /// number of placed cells, or 1 for a creature lifted out of the tank.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = pointerUp))]
     pub fn pointer_up(&mut self, button: u32) -> u32 {
         let Some(button) = to_button(button) else {
             return 0;
         };
         let out = self.tools.release(self.tank.world_mut(), button);
-        self.dirty |= !matches!(out, Outcome::None | Outcome::Zoomed(_));
-        self.sync_cursor();
-        u32::from(matches!(out, Outcome::Removed(_)))
+        let removed = u32::from(matches!(out, Outcome::Removed(_)));
+        self.outcome(out).max(removed)
     }
 
     /// The pointer left the canvas (or was lost): ends any stroke and hides
@@ -975,7 +1010,7 @@ impl WebTank {
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = pointerLeave))]
     pub fn pointer_leave(&mut self) {
         // May let go of a netted creature; conservatively a change.
-        self.dirty |= self.tools.pointer().is_some();
+        self.dirty |= self.tools.pointer().is_some() && !self.tools.placement_active();
         self.tools.leave(self.tank.world_mut());
         self.sync_cursor();
     }
@@ -1574,6 +1609,10 @@ impl WebTank {
         self.tank
             .card_layout(self.size)
             .is_some_and(|c| c.contains(x, y))
+    }
+
+    fn in_canvas(&self, x: f64, y: f64) -> bool {
+        (0.0..f64::from(self.size.0)).contains(&x) && (0.0..f64::from(self.size.1)).contains(&y)
     }
 
     /// The cell under canvas pixel `(x, y)`, clamped to just outside the

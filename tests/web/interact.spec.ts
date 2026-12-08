@@ -428,6 +428,103 @@ test.describe("touch", () => {
     expect(errors).toEqual([]);
   });
 
+  test("touch previews a device while held and places it once on lift", async ({ page }) => {
+    await openPaused(page);
+    await choose(page, "Internal filter");
+    const touch = await touchscreen(page);
+    const [w, h] = await gridSize(page);
+    const y = Math.round(h / 2);
+    const start = await cellPoint(page, Math.round(w * 0.25), y);
+    const end = await cellPoint(page, Math.round(w * 0.75), y);
+    const canvas = page.locator("#tank");
+    const plain = await canvas.screenshot();
+    const before = await framesDrawn(page);
+
+    await touch.start([start]);
+    await expect.poll(() => framesDrawn(page)).toBeGreaterThan(before);
+    const leftGhost = await canvas.screenshot();
+    expect(leftGhost.equals(plain)).toBe(false);
+    expect(await cellCount(page, "device")).toBe(0);
+
+    const held = await framesDrawn(page);
+    await page.waitForTimeout(750);
+    expect(await framesDrawn(page)).toBe(held);
+    expect(await callTank(page, "inspectPage")).toBe(0);
+
+    await touch.move([end]);
+    await expect.poll(() => framesDrawn(page)).toBeGreaterThan(held);
+    expect((await canvas.screenshot()).equals(leftGhost)).toBe(false);
+    expect(await cellCount(page, "device")).toBe(0);
+    await touch.end();
+    expect(await cellCount(page, "device")).toBeGreaterThan(300);
+    expect(await materialAt(page, 4, y)).toBe("water");
+    expect(await materialAt(page, w - 5, y)).toBe("device");
+  });
+
+  test("touch drops an invalid or interrupted placement without editing the tank", async ({ page }) => {
+    await openPaused(page);
+    await choose(page, "Hygrophila");
+    const touch = await touchscreen(page);
+    const [w, h] = await gridSize(page);
+    const x = Math.round(w * 0.7);
+    const air = await cellPoint(page, x, 2);
+    const water = await cellPoint(page, x, Math.round(h / 2));
+    const other = await cellPoint(page, Math.round(w * 0.3), Math.round(h / 2));
+    const canvas = page.locator("#tank");
+    const plain = await canvas.screenshot();
+    const hash = await stateHash(page);
+    const ghostAppears = async (point: Point) => {
+      const before = await framesDrawn(page);
+      await touch.start([point]);
+      await expect.poll(() => framesDrawn(page)).toBeGreaterThan(before);
+      expect((await canvas.screenshot()).equals(plain)).toBe(false);
+    };
+    const previewGone = async () => {
+      await expect.poll(async () => (await canvas.screenshot()).equals(plain)).toBe(true);
+      expect(await stateHash(page)).toBe(hash);
+    };
+
+    await ghostAppears(air);
+    await touch.end();
+    await previewGone();
+
+    await ghostAppears(water);
+    await touch.cancel();
+    await previewGone();
+
+    await ghostAppears(water);
+    await touch.start([water, other]);
+    await previewGone();
+    await touch.end();
+    await previewGone();
+
+    const area = await boxOf(canvas);
+    await ghostAppears(water);
+    await touch.move([{ x: area.x + area.width + 10, y: water.y }]);
+    await previewGone();
+    await touch.move([water]);
+    await touch.end();
+    await previewGone();
+  });
+
+  test("pen placement previews on contact and commits on lift", async ({ page }) => {
+    await openPaused(page);
+    await choose(page, "Internal filter");
+    const [w, h] = await gridSize(page);
+    const p = await cellPoint(page, Math.round(w * 0.75), Math.round(h / 2));
+    const cdp = await page.context().newCDPSession(page);
+    const before = await framesDrawn(page);
+    await cdp.send("Input.dispatchMouseEvent", {
+      type: "mousePressed", pointerType: "pen", button: "left", buttons: 1, clickCount: 1, ...p,
+    });
+    await expect.poll(() => framesDrawn(page)).toBeGreaterThan(before);
+    expect(await cellCount(page, "device")).toBe(0);
+    await cdp.send("Input.dispatchMouseEvent", {
+      type: "mouseReleased", pointerType: "pen", button: "left", buttons: 0, clickCount: 1, ...p,
+    });
+    expect(await cellCount(page, "device")).toBeGreaterThan(300);
+  });
+
   test("a tap on the inspect card's Name row focuses the name input", async ({ page }) => {
     const errors = watchErrors(page);
     await openPaused(page);

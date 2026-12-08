@@ -304,6 +304,8 @@ enum Action {
     /// Placed a device or added a creature on press; the rest of the drag
     /// does nothing.
     Place,
+    /// A touch is previewing a placement. Only its release commits it.
+    PlaceOnRelease,
 }
 
 /// The tool state machine: the selected tool and material, the brush size,
@@ -389,23 +391,30 @@ impl Tools {
         }
     }
 
-    /// The whole plant a click would put down at the pointer, snapped to
-    /// where it can stand ([`World::plant_placement`]), if a plant slot
-    /// is selected with a juvenile or mature start. Its cells show where
-    /// the plant would go, and `fits` whether it can.
+    /// The whole plant a click would put down at the pointer, or the
+    /// starter piece being previewed by a touch placement. Its cells show
+    /// where the plant would go, and `fits` whether it can.
     #[must_use]
     pub fn plant_ghost(&self, world: &World) -> Option<PlantGhost> {
         let species = self.selected_plant()?;
-        let stage = self.plant_start(world)?.stage()?;
         let (x, y) = self.pointer?;
-        world.plant_placement_in(
-            species,
-            stage,
-            x,
-            y,
-            self.flip,
-            self.active_band.or(world.build_band()),
-        )
+        let start = self.plant_start(world)?;
+        if let Some(stage) = start.stage() {
+            return world.plant_placement_in(
+                species,
+                stage,
+                x,
+                y,
+                self.flip,
+                self.active_band.or(world.build_band()),
+            );
+        }
+        if self.placement_active()
+            && let PlantStart::Propagule(prop) = start
+        {
+            return world.propagule_placement(species, prop, x, y);
+        }
+        None
     }
 
     /// The ghost of the device the place tool would put down at the
@@ -849,6 +858,9 @@ impl Tools {
 
     /// Selects a palette item. Ends any stroke in progress.
     pub fn select(&mut self, item: PaletteItem) {
+        if self.placement_active() {
+            self.pointer = None;
+        }
         match item {
             PaletteItem::Material(m) => {
                 self.material = m;
@@ -868,6 +880,53 @@ impl Tools {
         let changed = r != self.radius;
         self.radius = r;
         changed
+    }
+
+    /// Whether the active tool previews a touch placement before committing.
+    /// Seeds pour with the brush, and stocking has no placement preview.
+    #[must_use]
+    pub fn places_on_lift(&self, world: &World) -> bool {
+        match self.tool {
+            Tool::Place(_) => true,
+            Tool::Plant(_) => self
+                .plant_start(world)
+                .is_some_and(|start| start != PlantStart::Propagule(Propagule::Seeds)),
+            _ => false,
+        }
+    }
+
+    /// Whether a touch placement is awaiting release.
+    #[must_use]
+    pub fn placement_active(&self) -> bool {
+        self.stroke
+            .is_some_and(|stroke| stroke.action == Action::PlaceOnRelease)
+    }
+
+    /// Starts a touch placement at a cell inside the tank.
+    pub fn begin_placement(&mut self, world: &World, cell: (i64, i64)) {
+        if self.stroke.is_none() && self.places_on_lift(world) && in_grid(world, cell) {
+            self.pointer = Some(cell);
+            self.stroke = Some(Stroke {
+                button: Button::Primary,
+                action: Action::PlaceOnRelease,
+                last: cell,
+                body: None,
+            });
+        }
+    }
+
+    /// Moves an active placement preview. Leaving the tank abandons it.
+    /// Returns whether the preview needs to be synced.
+    pub fn move_placement(&mut self, world: &mut World, cell: Option<(i64, i64)>) -> bool {
+        if !self.placement_active() || self.pointer == cell {
+            return false;
+        }
+        if let Some(cell) = cell.filter(|&cell| in_grid(world, cell)) {
+            self.moved(world, cell);
+        } else {
+            self.leave(world);
+        }
+        true
     }
 
     /// A button went down at `cell`. Ignored while another button's stroke
@@ -929,58 +988,62 @@ impl Tools {
             }
             Action::Glue(_) => Outcome::Glued(self.glue(world, cell)),
             Action::Inspect => inspect(world, cell),
-            Action::Place => match self.tool {
-                // The device material is in the table: the palette only
-                // offers placeables it has.
-                Tool::Place(p) => Outcome::Painted(
-                    world
-                        .place_flipped(p, cell.0, cell.1, self.flip)
-                        .unwrap_or(0),
-                ),
-                // One piece per click; a full tank or no open water there
-                // places nothing.
-                Tool::Plant(species) => self
-                    .plant_start(world)
-                    .and_then(|start| match start {
-                        PlantStart::Propagule(p) => world
-                            .place_propagule(cell.0, cell.1, species, p)
-                            .ok()
-                            .flatten(),
-                        PlantStart::Juvenile => {
-                            self.place_whole(world, species, PlantStage::Juvenile, cell)
-                        }
-                        PlantStart::Mature => {
-                            self.place_whole(world, species, PlantStage::Mature, cell)
-                        }
-                    })
-                    .map_or(Outcome::None, |id| {
-                        Outcome::Painted(world.plant(id).map_or(1, |p| p.size() as usize))
-                    }),
-                // No room (solid/air there) or a full tank reports why.
-                Tool::AddCreature(s) => {
-                    match world.add_palette_creature(s, cell.0, cell.1, self.morph_for(world, s)) {
-                        Ok(id) => Outcome::Added(id),
-                        Err(WorldError::PopulationCap(cap)) => Outcome::AddRefused {
-                            species: s,
-                            reason: AddRefused::PopulationCap {
-                                cap,
-                                live_food: world.species().get(s).is_some_and(|sp| sp.live_food),
-                            },
-                        },
-                        Err(WorldError::NoRoom) => Outcome::AddRefused {
-                            species: s,
-                            reason: AddRefused::NoRoom,
-                        },
-                        Err(_) => Outcome::None,
-                    }
-                }
-                _ => Outcome::None,
-            },
+            Action::Place => self.place(world, cell),
             Action::Net(Some((id, _))) => {
                 world.hold_creature(id);
                 Outcome::Caught(id)
             }
-            Action::Net(None) | Action::Magnify { .. } => Outcome::None,
+            Action::Net(None) | Action::Magnify { .. } | Action::PlaceOnRelease => Outcome::None,
+        }
+    }
+
+    fn place(&self, world: &mut World, cell: (i64, i64)) -> Outcome {
+        match self.tool {
+            // The device material is in the table: the palette only
+            // offers placeables it has.
+            Tool::Place(p) => Outcome::Painted(
+                world
+                    .place_flipped(p, cell.0, cell.1, self.flip)
+                    .unwrap_or(0),
+            ),
+            // One piece per click; a full tank or no open water there
+            // places nothing.
+            Tool::Plant(species) => self
+                .plant_start(world)
+                .and_then(|start| match start {
+                    PlantStart::Propagule(p) => world
+                        .place_propagule(cell.0, cell.1, species, p)
+                        .ok()
+                        .flatten(),
+                    PlantStart::Juvenile => {
+                        self.place_whole(world, species, PlantStage::Juvenile, cell)
+                    }
+                    PlantStart::Mature => {
+                        self.place_whole(world, species, PlantStage::Mature, cell)
+                    }
+                })
+                .map_or(Outcome::None, |id| {
+                    Outcome::Painted(world.plant(id).map_or(1, |p| p.size() as usize))
+                }),
+            // No room (solid/air there) or a full tank reports why.
+            Tool::AddCreature(s) => {
+                match world.add_palette_creature(s, cell.0, cell.1, self.morph_for(world, s)) {
+                    Ok(id) => Outcome::Added(id),
+                    Err(WorldError::PopulationCap(cap)) => Outcome::AddRefused {
+                        species: s,
+                        reason: AddRefused::PopulationCap {
+                            cap,
+                            live_food: world.species().get(s).is_some_and(|sp| sp.live_food),
+                        },
+                    },
+                    Err(WorldError::NoRoom) => Outcome::AddRefused {
+                        species: s,
+                        reason: AddRefused::NoRoom,
+                    },
+                    Err(_) => Outcome::None,
+                }
+            }
+            _ => Outcome::None,
         }
     }
 
@@ -1038,9 +1101,11 @@ impl Tools {
                 world.hold_creature(id);
                 Outcome::None
             }
-            Action::Net(None) | Action::Inspect | Action::Magnify { .. } | Action::Place => {
-                Outcome::None
-            }
+            Action::Net(None)
+            | Action::Inspect
+            | Action::Magnify { .. }
+            | Action::Place
+            | Action::PlaceOnRelease => Outcome::None,
         }
     }
 
@@ -1048,12 +1113,19 @@ impl Tools {
     /// is let go where it is, or lifted out of the tank if the pointer is
     /// above the water or outside the grid. A click (without crossing into
     /// another simulation cell) with [`Tool::Magnify`] cycles the
-    /// magnification level.
+    /// magnification level. A touch placement commits at its final cell.
     pub fn release(&mut self, world: &mut World, button: Button) -> Outcome {
         let Some(stroke) = self.stroke.filter(|s| s.button == button) else {
             return Outcome::None;
         };
         self.stroke = None;
+        if stroke.action == Action::PlaceOnRelease {
+            self.pointer = None;
+            let before = self.enter_band(world);
+            let outcome = self.place(world, stroke.last);
+            world.set_build_band(before);
+            return outcome;
+        }
         if matches!(stroke.action, Action::Magnify { moved: false }) {
             return Outcome::Zoomed(self.cycle_zoom());
         }
@@ -1062,8 +1134,7 @@ impl Tools {
         };
         let (x, y) = stroke.last;
         let surface = i64::try_from(world.surface_row()).unwrap_or(i64::MAX);
-        let inside = |v: i64, len: usize| usize::try_from(v).is_ok_and(|v| v < len);
-        if y < surface || !inside(x, world.width()) || !inside(y, world.height()) {
+        if y < surface || !in_grid(world, (x, y)) {
             world.remove_creature(id);
             return Outcome::Removed(id);
         }
@@ -1179,6 +1250,11 @@ impl Tools {
         stroke.action = Action::Glue(way);
         changed
     }
+}
+
+fn in_grid(world: &World, (x, y): (i64, i64)) -> bool {
+    usize::try_from(x).is_ok_and(|x| x < world.width())
+        && usize::try_from(y).is_ok_and(|y| y < world.height())
 }
 
 /// The bodies with a cell in the disc at `c`, in id order.

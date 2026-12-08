@@ -596,6 +596,9 @@ impl Host {
                 .get(&host.id)
                 .copied()
                 .unwrap_or_default();
+            if event.in_system_edge(edges, host.size) {
+                self.touch_actions(host.size, |touch, emit| touch.cancel_placement(emit));
+            }
             if !self.edge_filter.admits(event, edges, host.size) {
                 return;
             }
@@ -630,7 +633,14 @@ impl Host {
                 // a bigger scale to read it.
                 tank.set_card_min_scale(card_scale_for(density));
             }
-            self.touch_actions(host.size, |touch, emit| touch.handle(event, at, emit));
+            let placement = self
+                .brush
+                .as_ref()
+                .zip(self.tank.as_ref())
+                .is_some_and(|(brush, tank)| brush.tools().places_on_lift(tank.world()));
+            self.touch_actions(host.size, |touch, emit| {
+                touch.handle(event, at, placement, emit);
+            });
         }
     }
 

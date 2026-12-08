@@ -863,8 +863,8 @@ impl Tank {
         }
     }
 
-    /// Shows (or hides) the ghost of the whole plant the place tool would
-    /// put down: its cells, see-through, in the species' own colours and
+    /// Shows (or hides) the ghost of the plant or starter piece the tool
+    /// would put down: its cells, see-through, in the species' own colours and
     /// tinted red when it doesn't fit
     /// ([`desktank_sim::tools::Tools::plant_ghost`]). `None` costs nothing;
     /// setting the same ghost again asks for no extra frame.

@@ -30,10 +30,23 @@ pub enum TouchEvent {
     Cancel,
 }
 
+impl TouchEvent {
+    pub fn in_system_edge(self, edges: HudInsets, size: (u32, u32)) -> bool {
+        match self {
+            Self::Down { point, .. } | Self::Move { point, .. } | Self::Up { point, .. } => {
+                inside_edges(point, edges, size)
+            }
+            Self::Cancel => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TouchAction {
     Press(Button, Point),
     Move(Point),
+    BeginPlacement(Point),
+    MovePlacement(Point),
     Release(Button),
     Leave,
     InspectAt(Point),
@@ -46,6 +59,7 @@ enum Mode {
         slop: f64,
         deadline: Duration,
     },
+    Placement,
     Stroke,
     Scoop,
     #[default]
@@ -78,7 +92,13 @@ impl Touch {
         }
     }
 
-    pub fn handle(&mut self, event: TouchEvent, at: Duration, mut emit: impl FnMut(TouchAction)) {
+    pub fn handle(
+        &mut self,
+        event: TouchEvent,
+        at: Duration,
+        placement: bool,
+        mut emit: impl FnMut(TouchAction),
+    ) {
         if event == TouchEvent::Cancel {
             self.cancel(emit);
             return;
@@ -87,9 +107,11 @@ impl Touch {
         // thread is busy. Resolve it in event-time order.
         self.advance(at, &mut emit);
         match event {
-            TouchEvent::Down { id, point, density } => self.down(id, point, density, at, emit),
+            TouchEvent::Down { id, point, density } => {
+                self.down(id, point, density, at, placement, emit);
+            }
             TouchEvent::Move { id, point } => self.moved(id, point, emit),
-            TouchEvent::Up { id, .. } => self.up(id, emit),
+            TouchEvent::Up { id, point } => self.up(id, point, emit),
             TouchEvent::Cancel => {}
         }
     }
@@ -100,6 +122,7 @@ impl Touch {
         point: Point,
         density: f64,
         at: Duration,
+        placement: bool,
         mut emit: impl FnMut(TouchAction),
     ) {
         if self.fingers.iter().any(|&(finger, _)| finger == id) {
@@ -107,6 +130,10 @@ impl Touch {
         }
         self.fingers.push((id, point));
         match self.fingers.as_slice() {
+            [_] if placement => {
+                self.mode = Mode::Placement;
+                emit(TouchAction::BeginPlacement(point));
+            }
             [_] => {
                 self.mode = Mode::Pending {
                     start: point,
@@ -121,7 +148,7 @@ impl Touch {
                 self.mode = Mode::Scoop;
                 emit(TouchAction::Press(Button::Secondary, midpoint(*a, *b)));
             }
-            _ => {}
+            _ => self.cancel_placement(emit),
         }
     }
 
@@ -137,6 +164,7 @@ impl Touch {
             emit(TouchAction::Press(Button::Primary, start));
         }
         match self.mode {
+            Mode::Placement => emit(TouchAction::MovePlacement(point)),
             Mode::Stroke => emit(TouchAction::Move(point)),
             Mode::Scoop => {
                 if let [(_, a), (_, b), ..] = self.fingers.as_slice() {
@@ -147,16 +175,23 @@ impl Touch {
         }
     }
 
-    fn up(&mut self, id: PointerId, mut emit: impl FnMut(TouchAction)) {
+    fn up(&mut self, id: PointerId, point: Point, mut emit: impl FnMut(TouchAction)) {
         let Some(index) = self.fingers.iter().position(|&(finger, _)| finger == id) else {
             return;
         };
         self.fingers.remove(index);
-        if let Mode::Pending { start, .. } = self.mode {
-            emit(TouchAction::Press(Button::Primary, start));
-            emit(TouchAction::Release(Button::Primary));
-        } else {
-            self.end_stroke(&mut emit);
+        match self.mode {
+            Mode::Pending { start, .. } => {
+                emit(TouchAction::Press(Button::Primary, start));
+                emit(TouchAction::Release(Button::Primary));
+            }
+            Mode::Placement => {
+                emit(TouchAction::MovePlacement(point));
+                emit(TouchAction::Release(Button::Primary));
+            }
+            Mode::Stroke => emit(TouchAction::Release(Button::Primary)),
+            Mode::Scoop => emit(TouchAction::Release(Button::Secondary)),
+            Mode::Done => {}
         }
         self.mode = Mode::Done;
         if self.fingers.is_empty() {
@@ -176,11 +211,12 @@ impl Touch {
         }
     }
 
-    fn end_stroke(&self, mut emit: impl FnMut(TouchAction)) {
-        match self.mode {
-            Mode::Stroke => emit(TouchAction::Release(Button::Primary)),
-            Mode::Scoop => emit(TouchAction::Release(Button::Secondary)),
-            _ => {}
+    /// An extra finger or a system margin abandons the placement. Keep
+    /// tracking the contacts until they lift so the gesture cannot restart.
+    pub fn cancel_placement(&mut self, emit: impl FnOnce(TouchAction)) {
+        if matches!(self.mode, Mode::Placement) {
+            self.mode = Mode::Done;
+            emit(TouchAction::Leave);
         }
     }
 }
@@ -263,7 +299,7 @@ mod tests {
 
     fn send(touch: &mut Touch, event: TouchEvent, ms: u64) -> Vec<TouchAction> {
         let mut actions = Vec::new();
-        touch.handle(event, Duration::from_millis(ms), |a| actions.push(a));
+        touch.handle(event, Duration::from_millis(ms), false, |a| actions.push(a));
         actions
     }
 
@@ -430,7 +466,9 @@ mod tests {
     fn a_finger_that_starts_clear_may_wander_into_an_edge_and_a_cancel_forgets_the_rest() {
         let mut filter = EdgeFilter::default();
         assert!(admits(&mut filter, down(1, (500.0, 500.0))));
-        assert!(admits(&mut filter, moved(1, (5.0, 500.0))));
+        let edge_move = moved(1, (5.0, 500.0));
+        assert!(edge_move.in_system_edge(EDGES, SURFACE));
+        assert!(admits(&mut filter, edge_move));
         assert!(admits(
             &mut filter,
             TouchEvent::Up {

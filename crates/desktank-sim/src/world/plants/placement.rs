@@ -33,7 +33,8 @@ use super::PlantId;
 use crate::material::MaterialId;
 use crate::plants::{
     BallForm, EpiphyteForm, FloaterForm, Form, LEAF_UPPER, LeafShape, MAX_POSITION, MatForm, Part,
-    PlantSpecies, PlantSpeciesId, PlantStage, RosetteForm, SHOOT_LEAN, StemForm, plant_variant,
+    PlantSpecies, PlantSpeciesId, PlantStage, PlantStart, RosetteForm, SHOOT_LEAN, StemForm,
+    plant_variant,
 };
 use crate::rng::splitmix64;
 use crate::world::{World, WorldError};
@@ -67,13 +68,13 @@ pub struct PlantGhostCell {
     pub variant: u8,
 }
 
-/// The whole plant [`World::plant_placement`] would put down.
+/// A plant or starter piece previewed before placement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlantGhost {
     /// The species.
     pub species: PlantSpeciesId,
-    /// How grown it is.
-    pub stage: PlantStage,
+    /// The whole plant's stage or the type of starter piece.
+    pub start: PlantStart,
     /// Its base cell (the plant's `base`, also its first cell): the first
     /// stem of a stem plant, a rosette's or carpet's first crown cell, a
     /// floater's first floating leaf, an epiphyte's or mat's first cell
@@ -81,9 +82,8 @@ pub struct PlantGhost {
     pub base: (usize, usize),
     /// Its cells, each after the cell it grows from.
     pub cells: Vec<PlantGhostCell>,
-    /// Whether it can be placed here: the species can stand at the
-    /// snapped spot with its base in place and the tank isn't at its plant
-    /// cap. If not, the cells are the ideal shape, clipped to the grid.
+    /// Whether this start fits here and the tank has room for another plant.
+    /// An invalid preview still has a silhouette clipped to the grid.
     pub fits: bool,
 }
 
@@ -350,7 +350,10 @@ impl World {
             .map_or((px as usize, py as usize), |c| (c.x, c.y));
         Some(PlantGhost {
             species,
-            stage,
+            start: match stage {
+                PlantStage::Juvenile => PlantStart::Juvenile,
+                PlantStage::Mature => PlantStart::Mature,
+            },
             base,
             cells,
             fits,
@@ -393,7 +396,7 @@ impl World {
 
     /// Colour noise for a ghost cell: from the seed, species and cell, not
     /// the tick, so a ghost doesn't flicker as the pointer rests.
-    fn ghost_noise(&self, species: PlantSpeciesId, i: usize) -> u8 {
+    pub(super) fn ghost_noise(&self, species: PlantSpeciesId, i: usize) -> u8 {
         splitmix64(self.seed ^ splitmix64((u64::from(species.0) << 48) ^ i as u64)).to_le_bytes()[0]
     }
 

@@ -800,7 +800,7 @@ fn plant_ghost_on(gpu: &Gpu) {
     assert!(!tank.frame_wanted(), "no ghost still means no frame");
     let ghost = |fits| desktank_sim::PlantGhost {
         species,
-        stage: desktank_sim::PlantStage::Mature,
+        start: desktank_sim::PlantStart::Mature,
         base: (10, 14),
         cells: (10..15)
             .map(|y| desktank_sim::PlantGhostCell {

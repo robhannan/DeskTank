@@ -2041,9 +2041,10 @@ interface PointerHandler {
   up(e: PointerEvent): void;
 }
 
-// Mouse and pen: buttons map straight onto the tools.
+// Mouse and non-placement pen tools map buttons straight onto the tools.
 const mouse: PointerHandler = {
   down(e) {
+    if (gesture?.mode === "placement") return;
     const button = e.button === 2 ? SECONDARY : e.button === 0 ? PRIMARY : -1;
     if (button < 0) return;
     // The name input is invisible over the Name row, so a click lands on it
@@ -2053,9 +2054,11 @@ const mouse: PointerHandler = {
     tank.pointerDown(button, ...canvasPoint(e));
   },
   move(e) {
+    if (gesture?.mode === "placement") return;
     tank.pointerMove(...canvasPoint(e));
   },
   up(e) {
+    if (gesture?.mode === "placement") return;
     tank.pointerUp(e.button === 2 ? SECONDARY : PRIMARY);
   },
 };
@@ -2063,13 +2066,14 @@ const mouse: PointerHandler = {
 // Touch (SPEC §3.5): drag pours (the selected tool), two-finger drag
 // scoops, long-press inspects. A finger only starts a stroke once it moves
 // past the slop, so a long-press or a second finger doesn't pour first; a
-// quick tap uses the tool once.
+// quick tap uses the tool once. Placement tools preview immediately and
+// commit on lift, without a long-press timer.
 const touches = new Map<number, Point>(); // pointerId -> [x, y] canvas px
 interface Gesture {
-  mode: "pending" | "stroke" | "scoop" | "done";
+  mode: "pending" | "stroke" | "scoop" | "placement" | "done";
   id: number; // the first finger's pointerId
   start: Point;
-  timer: number;
+  timer?: number;
 }
 let gesture: Gesture | null = null;
 
@@ -2078,12 +2082,24 @@ function midpoint(): Point {
   return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
 }
 
+function cancelPlacement() {
+  if (gesture?.mode !== "placement") return false;
+  gesture.mode = "done";
+  tank.pointerLeave();
+  return true;
+}
+
 const touch: PointerHandler = {
   down(e) {
     canvas.setPointerCapture(e.pointerId);
-    touches.set(e.pointerId, canvasPoint(e));
+    const start = canvasPoint(e);
+    touches.set(e.pointerId, start);
     if (touches.size === 1) {
-      const start = touches.get(e.pointerId)!;
+      if (tank.placesOnLift()) {
+        gesture = { mode: "placement", id: e.pointerId, start };
+        tank.placementDown(...start);
+        return;
+      }
       gesture = {
         mode: "pending",
         id: e.pointerId,
@@ -2091,11 +2107,14 @@ const touch: PointerHandler = {
         timer: setTimeout(() => {
           if (gesture?.mode !== "pending") return;
           gesture.mode = "done";
-          tank.inspectAt(...start);
-          after();
+          if (!tank.placesOnLift()) {
+            tank.inspectAt(...start);
+            after();
+          }
         }, LONG_PRESS_MS),
       };
     } else if (touches.size === 2 && gesture) {
+      if (cancelPlacement()) return;
       // A second finger turns the gesture into a scoop at the midpoint.
       clearTimeout(gesture.timer);
       if (gesture.mode === "stroke") tank.pointerUp(PRIMARY);
@@ -2109,6 +2128,10 @@ const touch: PointerHandler = {
     if (!touches.has(e.pointerId) || !gesture) return;
     const p = canvasPoint(e);
     touches.set(e.pointerId, p);
+    if (gesture.mode === "placement") {
+      tank.placementMove(...p);
+      return;
+    }
     if (gesture.mode === "pending" && e.pointerId === gesture.id) {
       const slop = TOUCH_SLOP * pixelRatio();
       if (Math.hypot(p[0] - gesture.start[0], p[1] - gesture.start[1]) < slop) return;
@@ -2121,7 +2144,13 @@ const touch: PointerHandler = {
   },
   up(e) {
     if (!touches.delete(e.pointerId) || !gesture) return;
-    if (gesture.mode === "pending" && e.type === "pointercancel") {
+    if (gesture.mode === "placement") {
+      if (e.type === "pointerup") {
+        tank.placementMove(...canvasPoint(e));
+        tank.pointerUp(PRIMARY);
+        gesture.mode = "done";
+      } else cancelPlacement();
+    } else if (gesture.mode === "pending" && e.type === "pointercancel") {
       // The browser took the touch: no tap.
       clearTimeout(gesture.timer);
       gesture.mode = "done";
@@ -2151,7 +2180,13 @@ const touch: PointerHandler = {
   },
 };
 
-const handler = (e: PointerEvent) => (e.pointerType === "touch" ? touch : mouse);
+const isTouchInput = (e: PointerEvent) =>
+  e.pointerType === "touch" ||
+  (e.pointerType === "pen" &&
+    (touches.has(e.pointerId) ||
+      (tank.placesOnLift() &&
+        (e.type === "pointerdown" ? e.button === 0 : e.type === "pointermove" && e.buttons === 0))));
+const handler = (e: PointerEvent) => (isTouchInput(e) ? touch : mouse);
 
 function endGestures() {
   if (gesture) clearTimeout(gesture.timer);
@@ -2246,6 +2281,16 @@ function wireTourEnd() {
 
 function wireInput() {
   wireTourEnd();
+  window.addEventListener("pointerdown", (e) => {
+    // The other finger may land outside the canvas while the first is captured.
+    if (e.target !== canvas && isTouchInput(e) && cancelPlacement()) after();
+  }, { capture: true });
+  window.addEventListener("blur", () => {
+    if (gesture?.mode === "placement") {
+      endGestures();
+      after();
+    }
+  });
   canvas.addEventListener("pointerdown", (e) => {
     // The New tank preview isn't for editing.
     if (stashedTank) return e.preventDefault();
@@ -2272,16 +2317,18 @@ function wireInput() {
     // After a normal pointerup this repeats it harmlessly; otherwise the
     // capture was taken away mid-stroke.
     if (stashedTank) return;
-    if (e.pointerType === "touch") up(e);
+    if (isTouchInput(e)) up(e);
     else if (e.buttons === 0) {
-      tank.pointerUp(PRIMARY);
-      tank.pointerUp(SECONDARY);
+      if (gesture?.mode !== "placement") {
+        tank.pointerUp(PRIMARY);
+        tank.pointerUp(SECONDARY);
+      }
       after();
     }
   });
   canvas.addEventListener("pointerleave", (e) => {
     // Hide the brush outline once the mouse is off the canvas.
-    if (e.pointerType !== "touch" && e.buttons === 0) {
+    if (!isTouchInput(e) && gesture?.mode !== "placement" && e.buttons === 0) {
       tank.pointerLeave();
       kick();
     }
