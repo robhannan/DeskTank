@@ -44,6 +44,7 @@ mod tank;
 mod testing;
 mod timer;
 mod tour;
+mod ui_size;
 
 /// The wgpu version this crate is built against, for hosts that create the
 /// instance and surfaces.
@@ -68,6 +69,7 @@ pub use settings_window::{
 pub use surface::{SurfaceError, TankSurface};
 pub use tank::{DrawError, SWAY_MAX_FPS, Tank, TankConfig, TourSettings};
 pub use tour::TourCard;
+pub use ui_size::UiSize;
 
 /// The field visualised over the tank.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

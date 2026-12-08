@@ -45,6 +45,7 @@ use crate::card::{
 use crate::hud::PaletteLayout;
 use crate::layout::Layout;
 use crate::needs::{self, NeedBar, Trends};
+use crate::ui_size::UiSize;
 
 /// The row of the HUD texture where the inspect card's region starts (below
 /// the species card's; its left edge is column 0).
@@ -369,14 +370,15 @@ impl InspectCard {
         camera: Option<&ViewRect>,
         palette: Option<&PaletteLayout>,
         min_scale: u32,
+        ui: UiSize,
     ) -> Option<CardLayout> {
         let image = self.image.as_ref()?;
         let anchor = anchor(world, self.what?)?;
         match camera {
-            None => CardLayout::beside(target, grid, palette, min_scale, anchor, image.size),
-            Some(view) => {
-                CardLayout::beside_view(target, grid, view, palette, min_scale, anchor, image.size)
-            }
+            None => CardLayout::beside(target, grid, palette, min_scale, ui, anchor, image.size),
+            Some(view) => CardLayout::beside_view(
+                target, grid, view, palette, min_scale, ui, anchor, image.size,
+            ),
         }
     }
 }
@@ -732,15 +734,17 @@ impl CardLayout {
     /// that has more room, vertically centred on it, then clamped inside
     /// the tank (the grid's area within `target`). Its scale is the one every
     /// species card is drawn at ([`card_scale`], from `palette` and
-    /// `min_scale` as the species card gets them), so both pages and the
+    /// `min_scale` and `ui` as the species card gets them), so both pages and the
     /// species card match; it drops only if `image` doesn't fit `target` at
     /// that scale. `None` if it doesn't fit even at 1.
     #[must_use]
+    #[allow(clippy::too_many_arguments)] // the surface, the HUD's scale inputs and the anchor
     pub fn beside(
         target: (u32, u32),
         grid: &Layout,
         palette: Option<&PaletteLayout>,
         min_scale: u32,
+        ui: UiSize,
         anchor: [f32; 4],
         image: (u32, u32),
     ) -> Option<Self> {
@@ -759,7 +763,7 @@ impl CardLayout {
             px(anchor[2], grid.offset.0),
             px(anchor[3], grid.offset.1),
         ];
-        Self::place(target, grid, palette, min_scale, tank, edges, image)
+        Self::place(target, grid, palette, min_scale, ui, tank, edges, image)
     }
 
     /// [`CardLayout::beside`] for a camera: `anchor` and the tank are the
@@ -767,12 +771,14 @@ impl CardLayout {
     /// scale still comes from `grid`, the integer layout the tank has
     /// without a camera, so it is as crisp and as big as ever.
     #[must_use]
+    #[allow(clippy::too_many_arguments)] // the surface, the HUD's scale inputs and the anchor
     pub fn beside_view(
         target: (u32, u32),
         grid: &Layout,
         view: &ViewRect,
         palette: Option<&PaletteLayout>,
         min_scale: u32,
+        ui: UiSize,
         anchor: [f32; 4],
         image: (u32, u32),
     ) -> Option<Self> {
@@ -782,17 +788,19 @@ impl CardLayout {
         let grid_cells = [0.0, 0.0, grid.grid.0 as f32, grid.grid.1 as f32];
         let tank = round(view.rect_to_screen(target, grid_cells));
         let edges = round(view.rect_to_screen(target, anchor));
-        Self::place(target, grid, palette, min_scale, tank, edges, image)
+        Self::place(target, grid, palette, min_scale, ui, tank, edges, image)
     }
 
     /// Places the card beside the anchor whose `[left, top, right, bottom]`
     /// target pixels are `edges`, inside the part of the `tank` rectangle
     /// (same form) that is on the target.
+    #[allow(clippy::too_many_arguments)] // the surface, the HUD's scale inputs and the anchor
     fn place(
         target: (u32, u32),
         grid: &Layout,
         palette: Option<&PaletteLayout>,
         min_scale: u32,
+        ui: UiSize,
         tank: [i64; 4],
         edges: [i64; 4],
         image: (u32, u32),
@@ -809,7 +817,7 @@ impl CardLayout {
             tank[3].min(target_h),
         ];
         let [left_edge, top_edge, right_edge, bottom_edge] = edges;
-        let want = card_scale(target, grid, palette, min_scale);
+        let want = card_scale(target, grid, palette, min_scale, ui);
         (1..=want).rev().find_map(|scale| {
             let width = i64::from(image.0) * i64::from(scale);
             let height = i64::from(image.1) * i64::from(scale);
@@ -1010,15 +1018,17 @@ mod tests {
         let target = (1280, 720);
         // Not allowed: nothing to click. Allowed: a rect inside the card.
         assert_eq!(
-            card.layout(&w, target, &g, None, None, 0)
+            card.layout(&w, target, &g, None, None, 0, UiSize::Normal)
                 .and_then(|at| card.name_rect(&at)),
             None
         );
         assert!(card.set_can_name(&w, true));
         assert!(!card.set_can_name(&w, true));
-        let at = card.layout(&w, target, &g, None, None, 0).unwrap();
+        let at = card
+            .layout(&w, target, &g, None, None, 0, UiSize::Normal)
+            .unwrap();
         let rect = card
-            .layout(&w, target, &g, None, None, 0)
+            .layout(&w, target, &g, None, None, 0, UiSize::Normal)
             .and_then(|at| card.name_rect(&at))
             .unwrap();
         let [x, y, rw, rh] = card.name_row.unwrap();
@@ -1030,7 +1040,7 @@ mod tests {
         // The page-two card has no row.
         assert!(card.set_page(&w, InspectPage::Species));
         assert_eq!(
-            card.layout(&w, target, &g, None, None, 0)
+            card.layout(&w, target, &g, None, None, 0, UiSize::Normal)
                 .and_then(|at| card.name_rect(&at)),
             None
         );
@@ -1040,7 +1050,7 @@ mod tests {
         assert_eq!(card.name_edit(), Some("Ab"));
         assert!(!card.set_name_edit(&w, Some("Ab")));
         assert!(
-            card.layout(&w, target, &g, None, None, 0)
+            card.layout(&w, target, &g, None, None, 0, UiSize::Normal)
                 .and_then(|at| card.name_rect(&at))
                 .is_some()
         );
@@ -1051,7 +1061,7 @@ mod tests {
         assert!(card.set(&w, Some(Inspected::Cell { x: 5, y: 60 })));
         assert!(!card.set_name_edit(&w, Some("x")));
         assert_eq!(
-            card.layout(&w, target, &g, None, None, 0)
+            card.layout(&w, target, &g, None, None, 0, UiSize::Normal)
                 .and_then(|at| card.name_rect(&at)),
             None
         );
@@ -1065,7 +1075,7 @@ mod tests {
         let id = w.add_creature(guppy, 80, 40).unwrap();
         let target = (1280, 720);
         let rect = |card: &InspectCard, w: &World| {
-            card.layout(w, target, &g, None, None, 0)
+            card.layout(w, target, &g, None, None, 0, UiSize::Normal)
                 .and_then(|at| card.name_rect(&at))
         };
 
@@ -1265,21 +1275,53 @@ mod tests {
         let image = (144, 80);
         // Room on the right: just right of it, centred on it, at the species
         // card's scale (the cell scale 4 where it fits).
-        let c = CardLayout::beside((1280, 720), &g, None, 0, [100.0, 80.0, 104.0, 84.0], image)
-            .unwrap();
+        let c = CardLayout::beside(
+            (1280, 720),
+            &g,
+            None,
+            0,
+            UiSize::Normal,
+            [100.0, 80.0, 104.0, 84.0],
+            image,
+        )
+        .unwrap();
         assert_eq!(c.scale, 4);
         assert_eq!(c.origin.0, 104 * 4 + GAP * 4);
         assert_eq!(c.origin.1, 82 * 4 - 160);
         // Near the right edge: on its left.
-        let c = CardLayout::beside((1280, 720), &g, None, 0, [300.0, 80.0, 304.0, 84.0], image)
-            .unwrap();
+        let c = CardLayout::beside(
+            (1280, 720),
+            &g,
+            None,
+            0,
+            UiSize::Normal,
+            [300.0, 80.0, 304.0, 84.0],
+            image,
+        )
+        .unwrap();
         assert_eq!(c.origin.0 + 576 + GAP * 4, 300 * 4);
         // Near the top and bottom: clamped inside.
-        let c =
-            CardLayout::beside((1280, 720), &g, None, 0, [10.0, 0.0, 12.0, 2.0], image).unwrap();
+        let c = CardLayout::beside(
+            (1280, 720),
+            &g,
+            None,
+            0,
+            UiSize::Normal,
+            [10.0, 0.0, 12.0, 2.0],
+            image,
+        )
+        .unwrap();
         assert_eq!(c.origin.1, 0);
-        let c = CardLayout::beside((1280, 720), &g, None, 0, [10.0, 178.0, 12.0, 180.0], image)
-            .unwrap();
+        let c = CardLayout::beside(
+            (1280, 720),
+            &g,
+            None,
+            0,
+            UiSize::Normal,
+            [10.0, 178.0, 12.0, 180.0],
+            image,
+        )
+        .unwrap();
         assert_eq!(c.origin.1 + 320, 720);
         // Off the grid entirely: still inside.
         let c = CardLayout::beside(
@@ -1287,6 +1329,7 @@ mod tests {
             &g,
             None,
             0,
+            UiSize::Normal,
             [-50.0, -50.0, -40.0, -40.0],
             image,
         )
@@ -1299,12 +1342,28 @@ mod tests {
         let g = grid(); // 320×180 at scale 4 in 1280×720
         let image = (144, 80);
         let target = (1280, 720);
-        let plain =
-            CardLayout::beside(target, &g, None, 0, [100.0, 80.0, 104.0, 84.0], image).unwrap();
+        let plain = CardLayout::beside(
+            target,
+            &g,
+            None,
+            0,
+            UiSize::Normal,
+            [100.0, 80.0, 104.0, 84.0],
+            image,
+        )
+        .unwrap();
         // The full-tank view is the plain layout, to the pixel.
         let fit = ViewRect::fit(&g, target);
-        let same =
-            CardLayout::beside_view(target, &g, &fit, None, 0, [100.0, 80.0, 104.0, 84.0], image);
+        let same = CardLayout::beside_view(
+            target,
+            &g,
+            &fit,
+            None,
+            0,
+            UiSize::Normal,
+            [100.0, 80.0, 104.0, 84.0],
+            image,
+        );
         assert_eq!(same, Some(plain));
 
         // Zoomed 2.5× on the anchor: it sits mid-screen at 20 pixels a cell.
@@ -1315,6 +1374,7 @@ mod tests {
             &view,
             None,
             0,
+            UiSize::Normal,
             [100.0, 80.0, 104.0, 84.0],
             image,
         )
@@ -1337,6 +1397,7 @@ mod tests {
             &view,
             None,
             0,
+            UiSize::Normal,
             [300.0, 170.0, 304.0, 174.0],
             image,
         )
@@ -1353,8 +1414,16 @@ mod tests {
         // A 320×180 grid at scale 2 in 1000×600: offset (180, 120).
         let g = Layout::fit((320, 180), (1000, 600));
         assert_eq!((g.scale, g.offset), (2, (180, 120)));
-        let c =
-            CardLayout::beside((1000, 600), &g, None, 0, [0.0, 0.0, 1.0, 1.0], (144, 80)).unwrap();
+        let c = CardLayout::beside(
+            (1000, 600),
+            &g,
+            None,
+            0,
+            UiSize::Normal,
+            [0.0, 0.0, 1.0, 1.0],
+            (144, 80),
+        )
+        .unwrap();
         assert_eq!(c.scale, 2);
         assert!(c.origin.0 >= 180 && c.origin.1 >= 120, "{c:?}");
         let (w, h) = c.size();
@@ -1369,6 +1438,7 @@ mod tests {
             &g,
             None,
             0,
+            UiSize::Normal,
             [10.0, 10.0, 11.0, 11.0],
             (144, 100),
         )
@@ -1376,11 +1446,27 @@ mod tests {
         assert_eq!(c.scale, 1);
         let g = Layout::fit((320, 180), (100, 60));
         assert_eq!(
-            CardLayout::beside((100, 60), &g, None, 0, [1.0, 1.0, 2.0, 2.0], (144, 100)),
+            CardLayout::beside(
+                (100, 60),
+                &g,
+                None,
+                0,
+                UiSize::Normal,
+                [1.0, 1.0, 2.0, 2.0],
+                (144, 100)
+            ),
             None
         );
         assert_eq!(
-            CardLayout::beside((1280, 720), &grid(), None, 0, [0.0; 4], (0, 0)),
+            CardLayout::beside(
+                (1280, 720),
+                &grid(),
+                None,
+                0,
+                UiSize::Normal,
+                [0.0; 4],
+                (0, 0)
+            ),
             None
         );
     }
@@ -1787,7 +1873,9 @@ mod tests {
         let mut card = InspectCard::default();
         card.set(&w, Some(Inspected::Creature(a)));
         assert!(card.set_can_name(&w, true));
-        let at = card.layout(&w, target, &g, None, None, 0).unwrap();
+        let at = card
+            .layout(&w, target, &g, None, None, 0, UiSize::Normal)
+            .unwrap();
         let rect = card.name_rect(&at).expect("the Name row can be clicked");
         // The row is above the Needs section and inside the card.
         let [_, top, _, height] = card.name_row.unwrap();
@@ -1801,7 +1889,7 @@ mod tests {
         assert_eq!(card.page.tag(), "2/2");
         assert_ne!(card.image, live_page);
         assert!(
-            card.layout(&w, target, &g, None, None, 0)
+            card.layout(&w, target, &g, None, None, 0, UiSize::Normal)
                 .and_then(|at| card.name_rect(&at))
                 .is_none()
         );
@@ -1829,7 +1917,7 @@ mod tests {
             for (target, scale_at_least) in [((360, 640), 1), ((1280, 720), 2)] {
                 let g = Layout::fit((320, 180), target);
                 let at = card
-                    .layout(&w, target, &g, None, None, 0)
+                    .layout(&w, target, &g, None, None, 0, UiSize::Normal)
                     .unwrap_or_else(|| panic!("{narrow} {target:?}"));
                 assert!(at.scale >= scale_at_least, "{target:?}: {at:?}");
                 let (cw, ch) = at.size();
@@ -1839,7 +1927,10 @@ mod tests {
         // Even a 320×180 canvas (a TV safe area, an embed) fits it once.
         let g = Layout::fit((160, 90), (320, 180));
         card.set_narrow(&w, false);
-        assert!(card.layout(&w, (320, 180), &g, None, None, 0).is_some());
+        assert!(
+            card.layout(&w, (320, 180), &g, None, None, 0, UiSize::Normal)
+                .is_some()
+        );
     }
 
     // ---- Plants: light, CO₂ and nutrient meters. ----
@@ -2230,7 +2321,10 @@ mod tests {
         for narrow in [false, true] {
             card.set_narrow(&w, narrow);
             let g = Layout::fit((320, 180), (360, 640));
-            assert!(card.layout(&w, (360, 640), &g, None, None, 0).is_some());
+            assert!(
+                card.layout(&w, (360, 640), &g, None, None, 0, UiSize::Normal)
+                    .is_some()
+            );
         }
         // A plant that is gone closes the card.
         let mut w = w;

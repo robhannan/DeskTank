@@ -5,7 +5,7 @@
 
 use std::sync::OnceLock;
 
-use desktank_render::{Gpu, GpuOptions, Tank, TankConfig, wgpu};
+use desktank_render::{Gpu, GpuOptions, Tank, TankConfig, UiSize, wgpu};
 use desktank_sim::{Brush, MaterialTable, World, WorldConfig};
 
 #[path = "../../src/testing.rs"]
@@ -968,7 +968,8 @@ fn magnifier_zooms_cells_and_sprites_in_single_and_split_grid() {
                 cell: (40, 22),
                 zoom,
             };
-            let ml = desktank_render::MagnifierLayout::fit((tw, th), &layout, mag).unwrap();
+            let ml = desktank_render::MagnifierLayout::fit((tw, th), &layout, mag, UiSize::Normal)
+                .unwrap();
             tank.set_magnifier(Some(mag));
             let zoomed = render_sized(gpu, &mut tank, format, (tw, th));
 
@@ -1838,6 +1839,7 @@ fn the_species_card_is_drawn_on_top_of_the_tank_and_the_lens() {
         (tw, th),
         &tank.layout((tw, th)),
         tank.magnifier().unwrap(),
+        UiSize::Normal,
     )
     .unwrap();
     assert!(
