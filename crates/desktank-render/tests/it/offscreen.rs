@@ -2175,9 +2175,12 @@ fn a_focused_palette_with_a_settings_slot_draws_at_the_preferred_scale() {
 }
 
 /// In portrait the palette runs down the left of a phone's safe area, faces
-/// upright, with the card beside it; `tank` is left as it was. Set
-/// `PALETTE_SHOTS` to write `target/shots/palette-phone-portrait.png`.
+/// upright, with the card beside it at a readable scale (the palette gives
+/// up scale for it); `tank` is left as it was. Set `PALETTE_SHOTS` to write
+/// `target/shots/palette-phone-portrait.png`.
 fn check_portrait_palette(tank: &mut Tank, gpu: &Gpu, target: (u32, u32)) {
+    // A 2.625-density phone's card minimum, as the Android host sets it.
+    tank.set_card_min_scale(3);
     let insets = desktank_render::HudInsets {
         left: 0,
         top: 96,
@@ -2202,6 +2205,9 @@ fn check_portrait_palette(tank: &mut Tank, gpu: &Gpu, target: (u32, u32)) {
     }
     let card = tank.card_layout(target).unwrap();
     assert!(card.origin.0 >= portrait.origin.0 + portrait.size().0);
+    assert!(card.scale >= 3, "{card:?} beside {portrait:?}");
+    assert!(portrait.scale > 1, "{portrait:?}");
+    tank.set_card_min_scale(0);
     tank.set_hud_viewport(
         desktank_render::HudInsets::default(),
         desktank_render::PaletteOrientation::Horizontal,
