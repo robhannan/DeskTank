@@ -908,29 +908,28 @@ impl Renderer {
 
     /// Uploads the palette strip image (`size` palette pixels, RGBA rows).
     pub fn upload_hud(&self, gpu: &Gpu, image: &[u8], size: (u32, u32)) {
-        self.write_hud(gpu, image, size, 0);
+        self.write_hud(gpu, image, size, (0, 0));
     }
 
     /// Uploads the species card image (`size` card pixels, RGBA rows) to the
     /// card's region of the HUD texture, below the palette's.
     pub fn upload_card(&self, gpu: &Gpu, image: &[u8], size: (u32, u32)) {
-        self.write_hud(gpu, image, size, card::TEXTURE_Y);
+        self.write_hud(gpu, image, size, card::TEXTURE_ORIGIN);
     }
 
     /// Uploads the inspect card image (`size` card pixels, RGBA rows) to
     /// its region of the HUD texture, below the species card's.
     pub fn upload_inspect(&self, gpu: &Gpu, image: &[u8], size: (u32, u32)) {
-        self.write_hud(gpu, image, size, crate::inspect::TEXTURE_Y);
+        self.write_hud(gpu, image, size, crate::inspect::TEXTURE_ORIGIN);
     }
 
-    /// Writes `image` into the HUD texture at column 0, row `y`.
-    fn write_hud(&self, gpu: &Gpu, image: &[u8], size: (u32, u32), y: u32) {
+    fn write_hud(&self, gpu: &Gpu, image: &[u8], size: (u32, u32), (x, y): (u32, u32)) {
         if size.0 == 0 || size.1 == 0 {
             return;
         }
         gpu.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
-                origin: wgpu::Origin3d { x: 0, y, z: 0 },
+                origin: wgpu::Origin3d { x, y, z: 0 },
                 ..self.hud.as_image_copy()
             },
             image,
@@ -1002,10 +1001,7 @@ impl Renderer {
                     p.origin.0 as f32,
                     p.origin.1 as f32,
                     p.scale as f32,
-                    match p.orientation {
-                        crate::PaletteOrientation::Horizontal => 1.0,
-                        crate::PaletteOrientation::Vertical => 2.0,
-                    },
+                    1.0,
                     w as f32,
                     h as f32,
                     field_mode,
@@ -1013,9 +1009,9 @@ impl Renderer {
                 ]
             },
         );
-        // Origin, scale and 1 if shown; then size and the texture row of the
+        // Origin, scale and 1 if shown; then size and the texture origin of the
         // card's region.
-        let region = |c: Option<CardLayout>, row: u32| {
+        let region = |c: Option<CardLayout>, (x, y): (u32, u32)| {
             c.map_or([0.0; 8], |c| {
                 [
                     c.origin.0 as f32,
@@ -1024,13 +1020,13 @@ impl Renderer {
                     1.0,
                     c.image.0 as f32,
                     c.image.1 as f32,
-                    row as f32,
-                    0.0,
+                    x as f32,
+                    y as f32,
                 ]
             })
         };
-        let card = region(card, card::TEXTURE_Y);
-        let inspect = region(inspect, crate::inspect::TEXTURE_Y);
+        let card = region(card, card::TEXTURE_ORIGIN);
+        let inspect = region(inspect, crate::inspect::TEXTURE_ORIGIN);
         let cursor = cursor.map_or([0.0; 4], |c| {
             [c.cell.0 as f32, c.cell.1 as f32, c.radius as f32, 1.0]
         });

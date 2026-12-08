@@ -26,8 +26,7 @@ const GAP: u32 = 1;
 const ROW: u32 = GAP + SLOT;
 /// Most rows: tabs, sub-tabs, items and morphs.
 const MAX_ROWS: u32 = 4;
-/// Largest palette image: the HUD texture's size (23 slots per row, four
-/// rows).
+/// Largest horizontal palette image (23 slots per row, four rows).
 pub const MAX_SIZE: (u32, u32) = (256, MAX_ROWS * ROW + GAP);
 
 /// Colours, sRGB.
@@ -834,9 +833,8 @@ pub fn build(
     )
 }
 
-/// Draws the palette in its usual atlas region. For vertical palettes the
-/// shader swaps the axes when sampling, so store each slot's art transposed
-/// here to keep icons upright without enlarging the HUD texture.
+/// Draws the palette in display order so the tank shader can sample it the
+/// same way in either orientation within Chrome 68's register limit.
 pub(crate) fn build_in(
     palette: &Palette,
     materials: &MaterialTable,
@@ -847,11 +845,13 @@ pub(crate) fn build_in(
 ) -> (Vec<u8>, (u32, u32)) {
     let shape = palette.shape();
     let (w, h) = image_size(shape.tab_slots(), shape.subs, shape.items, shape.morphs);
+    let (width, height) = orientation.axes((w, h));
     let mut img = vec![0u8; (w * h * 4) as usize];
     let mut put = |x: u32, y: u32, c: [u8; 3]| {
         if x < w && y < h {
-            let i = ((y * w + x) * 4) as usize;
-            img[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+            let (x, y) = orientation.axes((x, y));
+            let offset = ((y * width + x) * 4) as usize;
+            img[offset..offset + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
         }
     };
     let rows = palette_rows(palette);
@@ -935,7 +935,7 @@ pub(crate) fn build_in(
             }
         }
     }
-    (img, (w, h))
+    (img, (width, height))
 }
 
 /// The automatic-stocking slot's icon: two chasing arrows.
@@ -1113,7 +1113,7 @@ mod tests {
         let scoop = PaletteItem::Tool(Tool::Scoop);
         let palette = Palette {
             tabs: vec![scoop],
-            items: vec![scoop],
+            items: vec![scoop; 3],
             open: 0,
             subs: vec![],
             open_sub: 0,
@@ -1122,8 +1122,8 @@ mod tests {
             settings: false,
             focus: None,
         };
-        let (horizontal, (width, _)) = build(&palette, &mats, &species, &plants, &kinds);
-        let (vertical, _) = build_in(
+        let (horizontal, (width, height)) = build(&palette, &mats, &species, &plants, &kinds);
+        let (vertical, vertical_size) = build_in(
             &palette,
             &mats,
             &species,
@@ -1131,12 +1131,13 @@ mod tests {
             &kinds,
             PaletteOrientation::Vertical,
         );
-        let offset = |x, y| ((y * width + x) * 4) as usize;
+        assert_eq!(vertical_size, (height, width));
+        let offset = |stride, x, y| ((y * stride + x) * 4) as usize;
         for y in 0..SLOT - 2 {
             for x in 0..SLOT - 2 {
                 let base = GAP + 1;
-                let across = offset(base + x, base + y);
-                let down = offset(base + y, base + x);
+                let across = offset(width, base + 2 * ROW + x, base + ROW + y);
+                let down = offset(height, base + ROW + x, base + 2 * ROW + y);
                 assert_eq!(horizontal[across..across + 4], vertical[down..down + 4]);
             }
         }
@@ -1392,13 +1393,6 @@ mod tests {
         assert_eq!(p.hit(20.0, 8.0 + 4.0 * 44.5), None, "bottom gap");
         assert!(p.contains(20.0, 8.0 + 4.0 * 44.5));
         assert!(!p.contains(col(6.5), row(3.0)));
-    }
-
-    #[test]
-    fn the_biggest_palette_fits_the_hud_texture_in_webgl2() {
-        assert_eq!(MAX_SIZE.1, 4 * ROW + GAP);
-        assert!(crate::card::HUD_TEXTURE.1 < 2048);
-        assert!(crate::card::HUD_TEXTURE.0 >= MAX_SIZE.0);
     }
 
     #[test]

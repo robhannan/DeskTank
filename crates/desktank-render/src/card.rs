@@ -52,20 +52,12 @@ pub const CARD_W: u32 = 144;
 /// Largest card image: its fixed width and the tallest any species needs.
 pub const CARD_MAX: (u32, u32) = (CARD_W, 176);
 
-/// Size of the HUD texture: the palette's region (at the top), the species
-/// card's region below it and the inspect card's below that
-/// ([`crate::inspect::TEXTURE_Y`]).
-pub const HUD_TEXTURE: (u32, u32) = (
-    if hud::MAX_SIZE.0 > CARD_MAX.0 {
-        hud::MAX_SIZE.0
-    } else {
-        CARD_MAX.0
-    },
-    hud::MAX_SIZE.1 + 2 * CARD_MAX.1,
-);
-/// The row of the HUD texture where the card's region starts (its left edge
-/// is column 0).
-pub const TEXTURE_Y: u32 = hud::MAX_SIZE.1;
+/// Size of the HUD texture. The palette starts at (0, 0) and uses the top
+/// in landscape or the left in portrait. Both cards fit in the remaining
+/// space, with the species card above the inspect card.
+pub const HUD_TEXTURE: (u32, u32) = (hud::MAX_SIZE.0, hud::MAX_SIZE.1 + 2 * CARD_MAX.1);
+/// Where the species card's region starts, clear of both palette orientations.
+pub const TEXTURE_ORIGIN: (u32, u32) = (hud::MAX_SIZE.1, hud::MAX_SIZE.1);
 
 /// Pixels between the card's edge and its text.
 pub(crate) const PAD: u32 = 4;
@@ -855,10 +847,15 @@ mod tests {
 
     #[test]
     fn the_hud_texture_holds_both_regions() {
-        assert!(HUD_TEXTURE.0 >= hud::MAX_SIZE.0 && HUD_TEXTURE.0 >= CARD_MAX.0);
-        assert_eq!(TEXTURE_Y, hud::MAX_SIZE.1);
-        assert_eq!(crate::inspect::TEXTURE_Y, TEXTURE_Y + CARD_MAX.1);
-        assert_eq!(HUD_TEXTURE.1, crate::inspect::TEXTURE_Y + CARD_MAX.1);
+        let (w, h) = hud::MAX_SIZE;
+        assert!(HUD_TEXTURE.0 >= w && HUD_TEXTURE.1 >= w);
+        assert!(TEXTURE_ORIGIN.0 >= h && TEXTURE_ORIGIN.1 >= h);
+        assert!(HUD_TEXTURE.0 >= TEXTURE_ORIGIN.0 + CARD_MAX.0);
+        assert_eq!(
+            crate::inspect::TEXTURE_ORIGIN,
+            (TEXTURE_ORIGIN.0, TEXTURE_ORIGIN.1 + CARD_MAX.1)
+        );
+        assert_eq!(HUD_TEXTURE.1, crate::inspect::TEXTURE_ORIGIN.1 + CARD_MAX.1);
         // Within WebGL2's minimum 2048 texture side.
         assert!(HUD_TEXTURE.0 <= 2048 && HUD_TEXTURE.1 <= 2048);
     }
