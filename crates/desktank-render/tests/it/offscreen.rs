@@ -2167,9 +2167,45 @@ fn a_focused_palette_with_a_settings_slot_draws_at_the_preferred_scale() {
     assert!(card.origin.1 >= layout.origin.1 + layout.size().1);
     let _: PaletteLayout = layout;
 
+    check_portrait_palette(&mut tank, gpu, target);
+
     tank.set_palette(None);
     tank.set_card(None);
     assert_eq!(tank.capture(gpu, target).unwrap(), before);
+}
+
+/// In portrait the palette runs down the left of a phone's safe area, faces
+/// upright, with the card beside it; `tank` is left as it was. Set
+/// `PALETTE_SHOTS` to write `target/shots/palette-phone-portrait.png`.
+fn check_portrait_palette(tank: &mut Tank, gpu: &Gpu, target: (u32, u32)) {
+    let insets = desktank_render::HudInsets {
+        left: 0,
+        top: 96,
+        right: 0,
+        bottom: 48,
+    };
+    tank.set_hud_viewport(insets, desktank_render::PaletteOrientation::Vertical);
+    let portrait = tank.palette_layout(target).unwrap();
+    assert_eq!(
+        portrait.orientation,
+        desktank_render::PaletteOrientation::Vertical
+    );
+    assert!(portrait.size().1 > portrait.size().0, "{portrait:?}");
+    let image = tank.capture(gpu, target).unwrap();
+    if std::env::var_os("PALETTE_SHOTS").is_some() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots");
+        std::fs::write(
+            dir.join("palette-phone-portrait.png"),
+            testing::png(&image, target),
+        )
+        .unwrap();
+    }
+    let card = tank.card_layout(target).unwrap();
+    assert!(card.origin.0 >= portrait.origin.0 + portrait.size().0);
+    tank.set_hud_viewport(
+        desktank_render::HudInsets::default(),
+        desktank_render::PaletteOrientation::Horizontal,
+    );
 }
 
 // The camera (D29): the tank drawn offscreen at its integer layout, then a
