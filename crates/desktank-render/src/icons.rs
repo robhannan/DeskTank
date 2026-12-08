@@ -78,30 +78,31 @@ const SCOOP: Glyph = Glyph {
     ],
 };
 
-/// No tool: an open hand, so a touch does nothing to the tank.
-const HAND: Glyph = Glyph {
+/// No tool: a red no-entry sign (🚫), a ring with a slash from top left to
+/// bottom right, so a touch does nothing to the tank.
+const NO_TOOL: Glyph = Glyph {
     rows: [
-        "................",
-        ".......oo.......",
-        "....ooohhooo....",
-        "...ohhosSohho...",
-        "...osSosSosSooo.",
-        "..oosSosSosSohho",
-        ".ohosSosSosSosSo",
-        ".oshsSosSosSosSo",
-        ".osssshsshsshsSo",
-        ".oSsssssssssssSo",
-        "..oSssssssssssSo",
-        "...ossssssssssSo",
-        "...oSsssssssssSo",
-        "....oSSSSSSSSSo.",
-        ".....ooooooooo..",
-        "................",
+        ".....oooooo.....",
+        "...oohhhhhroo...",
+        "..ohhhhrrrrrro..",
+        ".ohhhrrrrrrrrro.",
+        ".ohhrrooooorrro.",
+        "ohhrdrro...orddo",
+        "ohhrodrro..odddo",
+        "ohrroodrro.odddo",
+        "ohrro.odrroodddo",
+        "ohrro..odrrodddo",
+        "orrro...odrrdddo",
+        ".orrroooooddddo.",
+        ".orrrrddddddddo.",
+        "..orrddddddddo..",
+        "...ooddddddoo...",
+        ".....oooooo.....",
     ],
     inks: &[
-        (b's', [0xf0, 0xc8, 0x9c]),
-        (b'S', [0xc8, 0x94, 0x68]),
-        (b'h', [0xfa, 0xe0, 0xc0]),
+        (b'h', [0xff, 0x7a, 0x6e]),
+        (b'r', [0xe0, 0x2a, 0x2a]),
+        (b'd', [0xa8, 0x16, 0x20]),
     ],
 };
 
@@ -392,7 +393,7 @@ pub(crate) fn item(
                 .map_or([BG; SIDE * SIDE], ornament)
         }
         PaletteItem::Tool(t) => glyph(match t {
-            Tool::Hand => &HAND,
+            Tool::Hand => &NO_TOOL,
             Tool::Net => &NET,
             Tool::Inspect => &INSPECT,
             Tool::Glue => &GLUE,
@@ -1197,7 +1198,7 @@ mod tests {
     #[test]
     fn glyphs_are_sixteen_square_and_use_only_their_inks() {
         for g in [
-            &SCOOP, &HAND, &NET, &INSPECT, &GLUE, &MAGNIFY, &GEAR, &CYCLE,
+            &SCOOP, &NO_TOOL, &NET, &INSPECT, &GLUE, &MAGNIFY, &GEAR, &CYCLE,
         ] {
             for row in g.rows {
                 assert_eq!(row.len(), SIDE, "{row}");
