@@ -4408,7 +4408,8 @@ fn vs_sprite(
     // (the same pose at twice the size; negative for a body drawn smaller
     // than its frame, which keeps the coarser art); its depth in bands; its
     // night glow colour and strength (0 for none); pitch cosine, sine and
-    // upright body size. Pitched sprites supply the rotated bounds in size.
+    // upright body size. For pitched sprites, the cosine and sine include
+    // the quarter turn and size is the rotated bounds.
     @location(0) cell: vec2<f32>,
     @location(1) size: vec2<f32>,
     @location(2) origin: vec2<f32>,
