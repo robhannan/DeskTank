@@ -22,7 +22,7 @@ use desktank_render::{
     SettingsEvent, SettingsKey, SettingsWindow, Tank, TankConfig, TankSurface, TourSettings,
     UiSize, wgpu,
 };
-use desktank_sim::tools::{PaletteItem, Tool};
+use desktank_sim::tools::{Button, PaletteItem, Tool};
 use desktank_sim::{TankPreset, World, scene};
 use jni::errors::ThrowRuntimeExAndDefault;
 use jni::objects::{Global, JClass, JObject, JString, Reference as _};
@@ -39,7 +39,7 @@ use crate::persist::{
 };
 use crate::reply::{IntReply, Parked};
 use crate::settings::{self, ModalAction, ModalTouch};
-use crate::touch::{EdgeFilter, StrokeStart, Touch, TouchEvent};
+use crate::touch::{Admission, EdgeFilter, StrokeStart, Touch, TouchAction, TouchEvent};
 use crate::{
     CellScale, Drawable, Event, Grid, HostId, HostKind, Hosts, ROTATION_GRACE, SEED, TankShape,
     TourPrefs, backend_order, can_draw, log_enabled, log_override, tour_seed,
@@ -368,6 +368,9 @@ struct Host {
     gesture_insets: HashMap<HostId, HudInsets>,
     /// The touches the margins keep from the tank.
     edge_filter: EdgeFilter,
+    /// Taps on the inspect card inside a side gesture margin, which act only
+    /// as they lift (see [`Admission::TapOnly`]).
+    card_touch: ModalTouch,
 }
 
 /// The render thread: applies commands and draws until every sender is
@@ -442,6 +445,7 @@ impl Host {
             saved_tool: None,
             gesture_insets: HashMap::new(),
             edge_filter: EdgeFilter::default(),
+            card_touch: ModalTouch::default(),
         }
     }
 
@@ -599,15 +603,24 @@ impl Host {
         self.prepare_active(host);
         // A swipe that starts in the system's gesture margins is the
         // system's: it never reaches the tank or the palette, not even as a
-        // long press or a tap that closes it. The settings window takes taps
-        // there (a tap outside it closes it).
+        // long press or a tap that closes it. One that starts on a palette
+        // slot or a card in a side margin may only tap it, as it lifts: the
+        // system cancels a swipe there. The settings window takes taps
+        // anywhere (a tap outside it closes it).
+        let mut admission = Admission::Taken;
         if self.settings_for(host.id).is_none() {
             let edges = self
                 .gesture_insets
                 .get(&host.id)
                 .copied()
                 .unwrap_or_default();
-            if !self.edge_filter.admits(event, edges, host.size) {
+            let on_hud = if let TouchEvent::Down { point, .. } = event {
+                self.on_hud(host, point)
+            } else {
+                false
+            };
+            admission = self.edge_filter.admit(event, edges, host.size, on_hud);
+            if admission == Admission::Ignored {
                 return;
             }
         }
@@ -630,9 +643,12 @@ impl Host {
                 None => {}
             }
         } else if let Some(session) = self.palette_for(host.id) {
+            // A palette tap acts as it lifts, so a tap-only gesture needs nothing more.
             if let Some(ModalAction::Tap(point)) = session.touch.handle(event, false) {
                 self.palette_tap(host, point);
             }
+        } else if admission == Admission::TapOnly {
+            self.card_tap(host, event);
         } else {
             if let TouchEvent::Down { density, .. } = event
                 && let Some(tank) = &mut self.tank
@@ -1106,6 +1122,45 @@ impl Host {
         }
     }
 
+    /// Whether `point` is on one of the HUD's touch targets drawn in the
+    /// surface: the open palette and its card, or else the inspect card.
+    /// (The menu button and the tool badge are the shim's own views.)
+    fn on_hud(&mut self, host: Drawable, (x, y): (f64, f64)) -> bool {
+        let palette = self.palette_for(host.id).is_some();
+        let Some(tank) = &self.tank else { return false };
+        if palette {
+            tank.palette_layout(host.size)
+                .is_some_and(|layout| layout.contains(x, y))
+                || tank
+                    .card_layout(host.size)
+                    .is_some_and(|card| card.contains(x, y))
+        } else {
+            tank.inspect_layout(host.size)
+                .is_some_and(|card| card.contains(x, y))
+        }
+    }
+
+    /// A tap-only gesture on the inspect card: a tap that lifts on the card
+    /// turns its page, as any tap there does. Nothing else acts, so a swipe
+    /// the system claims leaves the card as it was.
+    fn card_tap(&mut self, host: Drawable, event: TouchEvent) {
+        let Some(ModalAction::Tap((x, y))) = self.card_touch.handle(event, false) else {
+            return;
+        };
+        let on_card = self
+            .tank
+            .as_ref()
+            .and_then(|tank| tank.inspect_layout(host.size))
+            .is_some_and(|card| card.contains(x, y));
+        if on_card {
+            self.touch_actions(host.size, |_, emit| {
+                emit(TouchAction::Press(Button::Primary, (x, y)));
+                emit(TouchAction::Release(Button::Primary));
+                emit(TouchAction::Leave);
+            });
+        }
+    }
+
     /// A tap at `point`: a slot does what it shows, the palette's own
     /// background and the card do nothing, and the tank around them closes
     /// the palette without painting.
@@ -1409,6 +1464,7 @@ impl Host {
 
     fn cancel_touch(&mut self, size: (u32, u32)) {
         self.edge_filter = EdgeFilter::default();
+        self.card_touch = ModalTouch::default();
         self.touch_actions(size, |touch, emit| touch.cancel(emit));
     }
 

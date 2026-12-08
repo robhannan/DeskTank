@@ -335,7 +335,14 @@ over the keyguard while charging).
     report a thin home-bar inset and a swipe along the bottom switches apps)
     belongs to the system and is ignored until it lifts, and so is every other finger that lands before all have lifted: no
     stroke, no inspect, no palette tap (the settings window still takes taps there), so a swipe between apps never edits
-    the tank. `ACTION_CANCEL`, the Activity pausing and window focus loss end a
+    the tank. The exception is a first finger on the HUD (a palette slot or
+    card, or the inspect card) inside a side margin, where the portrait
+    palette's column sits: Android leaves a tap there to the app and claims
+    a swipe with `ACTION_CANCEL`, so that gesture may only tap, acting as it
+    lifts within the slop; it never strokes, presses or long-presses, and any
+    other finger that lands during it is the HUD's too. The bottom band takes
+    no HUD taps: the HUD fits above it. The menu button and the tool badge are
+    the Activity's own views and take their touches directly. `ACTION_CANCEL`, the Activity pausing and window focus loss end a
     gesture with a leave alone: no release, so a netted creature isn't
     lifted out and a magnifier tap doesn't change its zoom, and any ghost
     goes. A stroke or scoop is held back for 100 ms after the first finger

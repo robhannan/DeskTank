@@ -314,6 +314,19 @@ impl Touch {
     }
 }
 
+/// What becomes of a touch event at the system's gesture margins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admission {
+    /// The tank (or the open palette) takes it.
+    Taken,
+    /// The system may take this gesture: nothing sees it.
+    Ignored,
+    /// The gesture started on the HUD inside a side margin. Android leaves a
+    /// tap there to the app and claims a swipe (cancelling it), so only a
+    /// tap that lifts may act on it: never a stroke, a press or a long press.
+    TapOnly,
+}
+
 /// Drops the touches that start where the system takes swipes (the back,
 /// home and recents gestures), so a swipe between apps never edits the tank.
 /// A finger that starts clear of the margins is the tank's even if it
@@ -321,6 +334,9 @@ impl Touch {
 /// lifts. A gesture whose first finger starts inside them is the system's
 /// whole: every other finger that lands before they have all lifted is
 /// ignored too, so a second finger can't pour while the swipe is under way.
+/// The one exception is a first finger on the HUD inside a side margin (the
+/// portrait palette's column sits in the back-gesture edge): its gesture is
+/// [`Admission::TapOnly`], so a tap on a slot there still works.
 #[derive(Debug, Default)]
 pub struct EdgeFilter {
     /// Every finger that is down, in arrival order.
@@ -328,45 +344,81 @@ pub struct EdgeFilter {
     ignored: Vec<PointerId>,
     /// The first finger of this gesture started inside the margins.
     system_gesture: bool,
+    /// The first finger of this gesture started on the HUD inside a side
+    /// margin (and clear of the top and bottom bands).
+    hud_edge: bool,
 }
 
 impl EdgeFilter {
-    /// Whether the tank takes `event` on a `size` surface whose system
-    /// gesture margins are `edges`.
-    pub fn admits(&mut self, event: TouchEvent, edges: HudInsets, size: (u32, u32)) -> bool {
+    /// What becomes of `event` on a `size` surface whose system gesture
+    /// margins are `edges`. `on_hud`: a down lands on a HUD touch target
+    /// (ignored for other events).
+    pub fn admit(
+        &mut self,
+        event: TouchEvent,
+        edges: HudInsets,
+        size: (u32, u32),
+        on_hud: bool,
+    ) -> Admission {
+        let admitted = if self.hud_edge {
+            Admission::TapOnly
+        } else {
+            Admission::Taken
+        };
         match event {
             TouchEvent::Down { id, point, .. } => {
                 if self.down.contains(&id) {
-                    return !self.ignored.contains(&id);
+                    return if self.ignored.contains(&id) {
+                        Admission::Ignored
+                    } else {
+                        admitted
+                    };
                 }
                 let first = self.down.is_empty();
                 self.down.push(id);
-                let inside = inside_edges(point, edges, size);
+                let band = inside_bands(point, edges, size);
+                let side = inside_sides(point, edges, size);
                 if first {
-                    self.system_gesture = inside;
+                    self.hud_edge = on_hud && side && !band;
+                    self.system_gesture = (side || band) && !self.hud_edge;
+                    if self.hud_edge {
+                        return Admission::TapOnly;
+                    }
                 }
-                let ignore = inside || self.system_gesture;
+                let ignore = side || band || self.system_gesture;
                 if ignore {
                     self.ignored.push(id);
+                    Admission::Ignored
+                } else {
+                    admitted
                 }
-                !ignore
             }
-            TouchEvent::Move { id, .. } => !self.system_gesture && !self.ignored.contains(&id),
+            TouchEvent::Move { id, .. } => {
+                if self.system_gesture || self.ignored.contains(&id) {
+                    Admission::Ignored
+                } else {
+                    admitted
+                }
+            }
             TouchEvent::Up { id, .. } => {
-                let admitted = !self.system_gesture && !self.ignored.contains(&id);
+                let ignored = self.system_gesture || self.ignored.contains(&id);
                 self.down.retain(|&finger| finger != id);
                 self.ignored.retain(|&ignored| ignored != id);
                 if self.down.is_empty() {
                     *self = Self::default();
                 }
-                admitted
+                if ignored {
+                    Admission::Ignored
+                } else {
+                    admitted
+                }
             }
             TouchEvent::Cancel => {
                 *self = Self::default();
-                true
+                admitted
             }
             // Not a finger: it only ends the hold of a gesture already admitted.
-            TouchEvent::Tick => true,
+            TouchEvent::Tick => admitted,
         }
     }
 }
@@ -399,12 +451,19 @@ pub fn hud_area(safe: HudInsets, gestures: HudInsets) -> HudInsets {
     }
 }
 
-fn inside_edges(point: Point, edges: HudInsets, size: (u32, u32)) -> bool {
-    let (x, y) = point;
-    let (width, height) = (f64::from(size.0), f64::from(size.1));
+/// Inside the left or right margin, where the system takes the back gesture.
+fn inside_sides(point: Point, edges: HudInsets, size: (u32, u32)) -> bool {
+    let x = point.0;
+    let width = f64::from(size.0);
     (edges.left > 0 && x < f64::from(edges.left))
         || (edges.right > 0 && x >= width - f64::from(edges.right))
-        || (edges.top > 0 && y < f64::from(edges.top))
+}
+
+/// Inside the top or bottom band.
+fn inside_bands(point: Point, edges: HudInsets, size: (u32, u32)) -> bool {
+    let y = point.1;
+    let height = f64::from(size.1);
+    (edges.top > 0 && y < f64::from(edges.top))
         || (edges.bottom > 0 && y >= height - f64::from(edges.bottom))
 }
 
@@ -797,11 +856,17 @@ mod tests {
         // A swipe along the bottom to switch apps, 60 px up on a 20 px inset.
         let mut filter = EdgeFilter::default();
         let along_bottom = (500.0, 2340.0);
-        assert!(filter.admits(down(1, along_bottom), thin, SURFACE));
+        assert!(takes(&mut filter, down(1, along_bottom), thin, SURFACE));
         filter = EdgeFilter::default();
-        assert!(!filter.admits(down(1, along_bottom), margins, SURFACE));
-        assert!(!filter.admits(moved(1, (900.0, 2340.0)), margins, SURFACE));
-        assert!(!filter.admits(
+        assert!(!takes(&mut filter, down(1, along_bottom), margins, SURFACE));
+        assert!(!takes(
+            &mut filter,
+            moved(1, (900.0, 2340.0)),
+            margins,
+            SURFACE
+        ));
+        assert!(!takes(
+            &mut filter,
             TouchEvent::Up {
                 id: 1,
                 point: (900.0, 2340.0)
@@ -809,7 +874,12 @@ mod tests {
             margins,
             SURFACE
         ));
-        assert!(filter.admits(down(2, (500.0, 2311.0)), margins, SURFACE));
+        assert!(takes(
+            &mut filter,
+            down(2, (500.0, 2311.0)),
+            margins,
+            SURFACE
+        ));
     }
 
     #[test]
@@ -860,7 +930,12 @@ mod tests {
         assert!(bottom <= band_top, "{bottom} > {band_top}");
         // So the palette's lowest pixel row takes a tap.
         let mut filter = EdgeFilter::default();
-        assert!(filter.admits(down(1, (500.0, f64::from(bottom - 1))), gestures, surface));
+        assert!(takes(
+            &mut filter,
+            down(1, (500.0, f64::from(bottom - 1))),
+            gestures,
+            surface
+        ));
         // A safe area already clear of the band is kept.
         let tall = HudInsets {
             bottom: 120,
@@ -877,8 +952,18 @@ mod tests {
         bottom: 60,
     };
 
+    /// Whether the tank takes `event`, which doesn't land on the HUD.
+    fn takes(
+        filter: &mut EdgeFilter,
+        event: TouchEvent,
+        edges: HudInsets,
+        size: (u32, u32),
+    ) -> bool {
+        filter.admit(event, edges, size, false) == Admission::Taken
+    }
+
     fn admits(filter: &mut EdgeFilter, event: TouchEvent) -> bool {
-        filter.admits(event, EDGES, SURFACE)
+        takes(filter, event, EDGES, SURFACE)
     }
 
     #[test]
@@ -921,7 +1006,12 @@ mod tests {
         // The cancel dropped every finger, so finger 2 starts afresh.
         assert!(admits(&mut filter, down(2, (500.0, 500.0))));
         // No margins at all (a TV or a three-button bar) filters nothing.
-        assert!(filter.admits(down(3, (0.0, 0.0)), HudInsets::default(), SURFACE));
+        assert!(takes(
+            &mut filter,
+            down(3, (0.0, 0.0)),
+            HudInsets::default(),
+            SURFACE
+        ));
     }
 
     #[test]
@@ -969,5 +1059,92 @@ mod tests {
                 point: (500.0, 1100.0)
             }
         ));
+    }
+
+    /// A 24 dp back-gesture edge on each side at 2.75 px per dp.
+    const BACK_EDGES: HudInsets = HudInsets {
+        left: 66,
+        top: 0,
+        right: 66,
+        bottom: 88,
+    };
+
+    #[test]
+    fn a_tank_stroke_starting_in_a_side_edge_is_still_ignored() {
+        let mut filter = EdgeFilter::default();
+        let mut touch = Touch::default();
+        let mut actions = Vec::new();
+        let gesture = [
+            (down(1, (30.0, 1000.0)), 0),
+            (moved(1, (200.0, 1000.0)), 40),
+            (TouchEvent::Tick, 100),
+            (moved(1, (400.0, 1000.0)), 150),
+            (
+                TouchEvent::Up {
+                    id: 1,
+                    point: (400.0, 1000.0),
+                },
+                200,
+            ),
+        ];
+        for (event, ms) in gesture {
+            // Off the HUD, a side edge drops the whole gesture (a tick
+            // isn't a finger, and ends no hold the tank started).
+            let admission = filter.admit(event, BACK_EDGES, SURFACE, false);
+            if event != TouchEvent::Tick {
+                assert_eq!(admission, Admission::Ignored, "{event:?}");
+            }
+            if admission == Admission::Taken {
+                actions.extend(send(&mut touch, event, ms));
+            }
+        }
+        assert_eq!(actions, []);
+    }
+
+    #[test]
+    fn a_hud_touch_in_a_side_edge_is_tap_only_and_the_bottom_band_still_ignores_it() {
+        let mut filter = EdgeFilter::default();
+        let slot = (30.0, 1000.0);
+        let tap_only = |filter: &mut EdgeFilter, event| {
+            filter.admit(event, BACK_EDGES, SURFACE, true) == Admission::TapOnly
+        };
+        assert!(tap_only(&mut filter, down(1, slot)));
+        assert!(tap_only(&mut filter, moved(1, (32.0, 1001.0))));
+        assert!(tap_only(&mut filter, TouchEvent::Tick));
+        // A second finger on the tank can't pour: the gesture is the HUD's.
+        assert!(tap_only(&mut filter, down(2, (500.0, 1000.0))));
+        assert!(tap_only(&mut filter, TouchEvent::Up { id: 2, point: slot }));
+        assert!(tap_only(&mut filter, TouchEvent::Up { id: 1, point: slot }));
+        // Every finger lifted: the next gesture is judged afresh.
+        assert!(admits(&mut filter, down(3, (500.0, 1000.0))));
+        assert!(admits(&mut filter, TouchEvent::Cancel));
+
+        // A system swipe from the slot cancels: the cancel is the HUD's too.
+        assert!(tap_only(&mut filter, down(1, slot)));
+        assert!(tap_only(&mut filter, moved(1, (300.0, 1000.0))));
+        assert!(tap_only(&mut filter, TouchEvent::Cancel));
+        assert!(admits(&mut filter, down(2, (500.0, 1000.0))));
+        assert!(admits(&mut filter, TouchEvent::Cancel));
+
+        // The HUD fits above the bottom band, so a touch there is the system's.
+        let band = (30.0, 2350.0);
+        assert_eq!(
+            filter.admit(down(1, band), BACK_EDGES, SURFACE, true),
+            Admission::Ignored
+        );
+        assert_eq!(
+            filter.admit(
+                TouchEvent::Up { id: 1, point: band },
+                BACK_EDGES,
+                SURFACE,
+                true
+            ),
+            Admission::Ignored
+        );
+        // Clear of the margins the HUD's touches are simply taken.
+        assert_eq!(
+            filter.admit(down(1, (500.0, 1000.0)), BACK_EDGES, SURFACE, true),
+            Admission::Taken
+        );
     }
 }
