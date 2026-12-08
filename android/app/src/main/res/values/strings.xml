@@ -6,6 +6,11 @@
     <string name="tank_menu">Tank menu</string>
     <string name="settings">Settings</string>
     <string name="scale">Scale</string>
+    <string name="ui_size">UI size</string>
+    <string name="ui_size_small">Small</string>
+    <string name="ui_size_normal">Normal</string>
+    <string name="ui_size_large">Large</string>
+    <string name="ui_size_extra_large">Extra large</string>
     <string name="orientation">Orientation</string>
     <string name="portrait">Portrait</string>
     <string name="landscape">Landscape</string>

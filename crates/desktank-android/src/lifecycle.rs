@@ -4,6 +4,9 @@
 
 use std::collections::BTreeMap;
 
+#[cfg(any(target_os = "android", test))]
+use desktank_render::HudInsets;
+
 /// The token the shim gives each host instance, increasing across both kinds.
 pub type HostId = i64;
 
@@ -58,6 +61,9 @@ pub struct Lifecycle {
     surface: Option<(u32, u32)>,
     running: Option<HostKind>,
     multi_window: bool,
+    /// The latest Activity insets, which can arrive before its surface.
+    #[cfg(any(target_os = "android", test))]
+    hud_insets: HudInsets,
 }
 
 impl Lifecycle {
@@ -109,7 +115,7 @@ impl Lifecycle {
     }
 }
 
-/// The shim's hosts with a surface or running state.
+/// The shim's hosts with a surface, running state or early HUD insets.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Hosts {
     hosts: BTreeMap<HostId, Lifecycle>,
@@ -123,6 +129,22 @@ impl Hosts {
         if !state.has_surface() && !state.running() {
             self.hosts.remove(&id);
         }
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn hud_insets(&self, id: HostId) -> HudInsets {
+        self.get(id)
+            .map_or_else(HudInsets::default, |host| host.hud_insets)
+    }
+
+    /// Records a new safe area even if the surface is not yet available.
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn update_hud_insets(&mut self, id: HostId, insets: HudInsets) -> bool {
+        if self.hud_insets(id) == insets {
+            return false;
+        }
+        self.hosts.entry(id).or_default().hud_insets = insets;
+        true
     }
 
     /// The newest host that can draw.
@@ -157,6 +179,27 @@ mod tests {
 
     const DREAM_STARTED: Event = Event::Started(HostKind::Dream);
     const APP_STARTED: Event = Event::Started(HostKind::App);
+
+    #[test]
+    fn retains_insets_until_surface_creation_and_ignores_duplicates() {
+        let mut hosts = Hosts::default();
+        let insets = HudInsets {
+            top: 40,
+            ..HudInsets::default()
+        };
+        assert!(hosts.update_hud_insets(1, insets));
+        assert!(!hosts.update_hud_insets(1, insets));
+        assert_eq!(hosts.active(), None);
+        for event in [APP_STARTED, Event::SurfaceCreated, SIZE] {
+            hosts.handle(1, event);
+        }
+        assert_eq!(hosts.active().map(|host| host.id), Some(1));
+        assert_eq!(hosts.hud_insets(1), insets);
+        assert_eq!(hosts.hud_insets(2), HudInsets::default());
+        assert!(!hosts.update_hud_insets(1, insets));
+        assert!(hosts.update_hud_insets(1, HudInsets::default()));
+        assert_eq!(hosts.hud_insets(1), HudInsets::default());
+    }
 
     fn dream(id: HostId, size: (u32, u32)) -> Drawable {
         Drawable {

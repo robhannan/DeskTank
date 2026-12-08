@@ -132,7 +132,9 @@ canvas {
    width. As in desktank window's palette, the open tab (framed blue) opens
    into a lighter panel holding its sub-tabs (framed mint) and items
    (framed gold), so categories and sub-categories don't read as one. */
+/* zoom: the UI size setting (main.ts sets --ui-zoom); 1 at the usual size. */
 .palette-box {
+  zoom: var(--ui-zoom, 1);
   --tab-open: #6fb3e0;
   --sub-open: #7fd6b0;
   --tab-body: #1f3a56;
@@ -161,7 +163,9 @@ canvas {
 
 .palette { padding: 2px; }
 
-.palette .swatch { flex: 0 0 auto; white-space: nowrap; }
+/* A swatch is as wide as its label until a zoomed palette (the UI size) is
+   wider than the page: then a long label wraps instead of widening it. */
+.palette .swatch { flex: 0 1 auto; max-width: 100%; min-width: 0; text-align: left; }
 .palette .swatch[hidden], .subtabs [role="tab"][hidden] { display: none; }
 
 /* Top tabs: bold, on the page, the open one joined to the panel. */

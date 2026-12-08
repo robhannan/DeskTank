@@ -45,6 +45,7 @@ mod tank;
 mod testing;
 mod timer;
 mod tour;
+mod ui_size;
 
 /// The wgpu version this crate is built against, for hosts that create the
 /// instance and surfaces.
@@ -54,8 +55,8 @@ pub use camera::{MAX_ZOOM, ViewRect};
 pub use card::{CARD_MAX, Card, CardAnchor, CardLayout, card_scale};
 pub use gpu::{Gpu, GpuError, GpuOptions};
 pub use hud::{
-    BrushPreview, Magnifier, MagnifierLayout, Palette, PaletteDir, PaletteHit, PaletteLayout,
-    PaletteMorphs, PaletteShape,
+    BrushPreview, HudInsets, Magnifier, MagnifierLayout, PALETTE_SLOT_PIXELS, Palette, PaletteDir,
+    PaletteHit, PaletteLayout, PaletteMorphs, PaletteOrientation, PaletteShape,
 };
 pub use icons::{FACE_SIDE, morph_face, palette_face};
 pub use inspect::{InspectPage, Inspected, ScreenRect};
@@ -70,6 +71,7 @@ pub use settings_window::{
 pub use surface::{SurfaceError, TankSurface};
 pub use tank::{DrawError, SWAY_MAX_FPS, Tank, TankConfig, TourSettings};
 pub use tour::TourCard;
+pub use ui_size::UiSize;
 
 /// The field visualised over the tank.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

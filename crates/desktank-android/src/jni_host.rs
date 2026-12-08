@@ -18,8 +18,9 @@ use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use desktank_render::{
-    Card, Gpu, GpuOptions, PaletteLayout, SettingsContent, SettingsEvent, SettingsKey,
-    SettingsWindow, Tank, TankConfig, TankSurface, TourSettings, wgpu,
+    Card, Gpu, GpuOptions, HudInsets, PaletteLayout, PaletteOrientation, SettingsContent,
+    SettingsEvent, SettingsKey, SettingsWindow, Tank, TankConfig, TankSurface, TourSettings,
+    UiSize, wgpu,
 };
 use desktank_sim::tools::PaletteItem;
 use desktank_sim::{TankPreset, World, scene};
@@ -31,7 +32,7 @@ use log::{Level, LevelFilter};
 use ndk::native_window::NativeWindow;
 
 use crate::brush::Brush;
-use crate::palette_ui::{self, Action, PaletteUi};
+use crate::palette_ui::{self, Action, PaletteUi, Preview};
 use crate::persist::{
     BEFORE_PRESET_CHANGE, BEFORE_SCALE_CHANGE, BEFORE_SHAPE_CHANGE, Persistence, preset_world,
     start_world,
@@ -100,8 +101,11 @@ enum Callback {
     /// Acknowledged once the surface is dropped.
     Destroyed(SyncSender<()>),
     Touch(TouchEvent, Duration),
+    HudInsets(HudInsets),
     /// OLED mode on or off for the shared tank.
     Oled(bool),
+    /// The UI size, as the shim saved it (see [`settings::ui_size`]).
+    UiSize(i32),
     EasyMode(bool),
     NewTank(Replacement, IntReply),
     /// Resolve the Activity's orientation once the save or replacement is ready.
@@ -110,12 +114,16 @@ enum Callback {
     Tour(TourPrefs),
     SettingsListener(Option<SettingsListener>),
     OpenSettings(SettingsContent, SettingsTicket),
-    UpdateSettings(SettingsContent),
+    /// The new rows, and a UI size step to apply in the same command (the
+    /// settings row that changed it), so one frame draws both.
+    UpdateSettings(SettingsContent, Option<UiSize>),
     SettingsKey(SettingsKey),
     /// Show the tank-tools palette, at a display density.
     OpenPalette(f64, SettingsTicket),
     PaletteKey(palette_ui::Key),
     PaletteListener(Option<SettingsListener>),
+    /// Back: remove the inspect card from the tank, if one is pinned.
+    DismissInspect,
 }
 
 /// No scale or shape change means reuse the current world's exact dimensions.
@@ -197,6 +205,15 @@ struct PaletteSession {
     /// Display density, for the slot size.
     density: f64,
     dirty: bool,
+    layout_dirty: bool,
+}
+
+fn palette_orientation(host: Drawable, television: bool) -> PaletteOrientation {
+    if !television && host.size.1 > host.size.0 {
+        PaletteOrientation::Vertical
+    } else {
+        PaletteOrientation::Horizontal
+    }
 }
 
 fn focus_of(window: &SettingsWindow) -> Option<String> {
@@ -317,6 +334,8 @@ struct Host {
     /// OLED mode (true black water and air), from the shim's saved flag; kept
     /// here because it can arrive before the tank exists.
     oled: bool,
+    /// The UI size (HUD scale step), likewise kept for a tank not made yet.
+    ui_size: UiSize,
     /// Keep a loaded world's setting until Kotlin sends the saved preference.
     easy_mode: Option<bool>,
     scale: CellScale,
@@ -329,6 +348,9 @@ struct Host {
     settings_listeners: HashMap<HostId, SettingsListener>,
     palette: Option<PaletteSession>,
     palette_listeners: HashMap<HostId, SettingsListener>,
+    /// Whether the shim was last told an inspect card is pinned, so it takes
+    /// Back only while there is one to dismiss.
+    inspect_pinned: bool,
     /// The tool the brush uses, kept for the next tank.
     selected: Option<PaletteItem>,
 }
@@ -391,6 +413,7 @@ impl Host {
             touch: Touch::default(),
             brush: None,
             oled: false,
+            ui_size: UiSize::default(),
             easy_mode: None,
             scale: settings.scale,
             pending_tank: Parked::default(),
@@ -399,6 +422,7 @@ impl Host {
             settings_listeners: HashMap::new(),
             palette: None,
             palette_listeners: HashMap::new(),
+            inspect_pinned: false,
             selected: None,
         }
     }
@@ -429,11 +453,16 @@ impl Host {
                 }
                 return;
             }
+            Callback::HudInsets(insets) => {
+                self.apply_hud_insets(id, insets, previous);
+                return;
+            }
             Callback::Oled(enabled) => {
-                self.oled = enabled;
-                if let Some(tank) = &mut self.tank {
-                    tank.set_oled(enabled);
-                }
+                self.set_display(Some(enabled), None);
+                return;
+            }
+            Callback::UiSize(index) => {
+                self.set_display(None, Some(settings::ui_size(index)));
                 return;
             }
             Callback::EasyMode(enabled) => {
@@ -461,7 +490,8 @@ impl Host {
             }
             palette @ (Callback::OpenPalette(..)
             | Callback::PaletteKey(_)
-            | Callback::PaletteListener(_)) => {
+            | Callback::PaletteListener(_)
+            | Callback::DismissInspect) => {
                 self.palette_command(id, palette, previous);
                 return;
             }
@@ -479,24 +509,12 @@ impl Host {
                 self.open_settings(ticket, content, previous);
                 return;
             }
-            Callback::UpdateSettings(content) => {
-                if let Some(session) = self.settings_for(id) {
-                    let before = focus_of(&session.window);
-                    session.window.update(content);
-                    log_focus_change(&session.window, before.as_deref());
-                }
+            Callback::UpdateSettings(content, ui_size) => {
+                self.update_settings(id, content, ui_size);
                 return;
             }
             Callback::SettingsKey(key) => {
-                if let Some(session) = self.settings_for(id) {
-                    if let Some(active) = previous.filter(|h| h.id == id) {
-                        session.window.fit(active.size);
-                    }
-                    let before = focus_of(&session.window);
-                    let event = session.window.key(key);
-                    log_focus_change(&session.window, before.as_deref());
-                    self.settings_event(id, event);
-                }
+                self.settings_key(id, key, previous);
                 return;
             }
             Callback::Created(window) => {
@@ -523,11 +541,33 @@ impl Host {
         self.apply_lifecycle(id, event, previous);
     }
 
+    fn apply_hud_insets(&mut self, id: HostId, insets: HudInsets, previous: Option<Drawable>) {
+        if !self.hosts.update_hud_insets(id, insets) {
+            return;
+        }
+        if let Some(active) = previous.filter(|host| host.id == id)
+            && let Some(tank) = &mut self.tank
+        {
+            tank.set_hud_viewport(
+                insets,
+                palette_orientation(active, self.settings.television),
+            );
+        }
+        if let Some(session) = self.settings_for(id) {
+            session.touch = ModalTouch::default();
+        }
+        if let Some(session) = self.palette_for(id) {
+            session.touch = ModalTouch::default();
+            session.layout_dirty = true;
+        }
+    }
+
     fn touch_input(&mut self, host: Drawable, event: TouchEvent, at: Duration) {
         self.prepare_active(host);
+        let insets = self.hosts.hud_insets(host.id);
         if let Some(session) = self.settings_for(host.id) {
             let scroll = if let TouchEvent::Down { point: (x, y), .. } = event {
-                session.window.fit(host.size);
+                session.window.fit_in(host.size, insets);
                 session.window.can_drag(x, y)
             } else {
                 false
@@ -547,16 +587,26 @@ impl Host {
                 self.palette_tap(host, point);
             }
         } else {
+            if let TouchEvent::Down { density, .. } = event
+                && let Some(tank) = &mut self.tank
+            {
+                // The card is drawn in target pixels: a dense display needs
+                // a bigger scale to read it.
+                tank.set_card_min_scale(card_scale_for(density));
+            }
             self.touch_actions(host.size, |touch, emit| touch.handle(event, at, emit));
         }
     }
 
     fn apply_lifecycle(&mut self, id: HostId, event: Event, previous: Option<Drawable>) {
         if let Event::SurfaceChanged { width, height } = event {
-            if previous.is_some_and(|host| host.id == id && host.size != (width, height))
-                && let Some(session) = self.settings_for(id)
-            {
-                session.touch = ModalTouch::default();
+            if previous.is_some_and(|host| host.id == id && host.size != (width, height)) {
+                if let Some(session) = self.settings_for(id) {
+                    session.touch = ModalTouch::default();
+                }
+                if let Some(session) = self.palette_for(id) {
+                    session.touch = ModalTouch::default();
+                }
             }
             if let (Some(s), Some((_, gpu))) = (self.surfaces.get_mut(&id), &self.gpu) {
                 s.surface.resize(gpu, width, height);
@@ -652,6 +702,19 @@ impl Host {
         }
     }
 
+    /// Applies new Settings rows and any UI size that came with them, so
+    /// the one frame that follows draws both.
+    fn update_settings(&mut self, id: HostId, content: SettingsContent, ui_size: Option<UiSize>) {
+        if ui_size.is_some() {
+            self.set_display(None, ui_size);
+        }
+        if let Some(session) = self.settings_for(id) {
+            let before = focus_of(&session.window);
+            session.window.update(content);
+            log_focus_change(&session.window, before.as_deref());
+        }
+    }
+
     fn close_settings(&mut self, id: HostId) {
         if self.settings_for(id).is_some() {
             log::info!("settings: close");
@@ -659,6 +722,19 @@ impl Host {
             if let Some(tank) = &mut self.tank {
                 tank.set_settings_frame(None);
             }
+        }
+    }
+
+    fn settings_key(&mut self, id: HostId, key: SettingsKey, previous: Option<Drawable>) {
+        let insets = self.hosts.hud_insets(id);
+        if let Some(session) = self.settings_for(id) {
+            if let Some(active) = previous.filter(|h| h.id == id) {
+                session.window.fit_in(active.size, insets);
+            }
+            let before = focus_of(&session.window);
+            let event = session.window.key(key);
+            log_focus_change(&session.window, before.as_deref());
+            self.settings_event(id, event);
         }
     }
 
@@ -822,12 +898,26 @@ impl Host {
         match callback {
             Callback::OpenPalette(density, ticket) => self.open_palette(ticket, density, previous),
             Callback::PaletteKey(key) => {
-                if self.palette_for(id).is_some() {
-                    self.palette_input(id, |ui, world, tools| ui.key(key, world, tools));
+                if let Some(host) = previous.filter(|h| h.id == id) {
+                    let orientation = palette_orientation(host, self.settings.television);
+                    self.palette_input(id, |ui, world, tools| {
+                        ui.key(key, world, tools, orientation)
+                    });
                 }
+            }
+            Callback::DismissInspect => {
+                if self.is_app(id)
+                    && let Some(tank) = &mut self.tank
+                {
+                    tank.set_inspected(None);
+                }
+                // The shim hears of it with the next frame, as when the card
+                // goes by itself.
             }
             Callback::PaletteListener(Some(listener)) if self.is_app(id) => {
                 self.palette_listeners.insert(id, listener);
+                // A new listener hasn't been told about a card already up.
+                self.inspect_pinned = false;
             }
             _ => {
                 self.palette_listeners.remove(&id);
@@ -852,6 +942,7 @@ impl Host {
                 touch: ModalTouch::default(),
                 density,
                 dirty: true,
+                layout_dirty: true,
             });
         }
     }
@@ -904,17 +995,20 @@ impl Host {
         match action {
             Action::None => {}
             Action::Select(item) => {
-                if let (Some(brush), Some(tank)) = (&mut self.brush, &mut self.tank) {
+                let label = if let (Some(brush), Some(tank)) = (&mut self.brush, &mut self.tank) {
                     brush.select(item, tank);
                     let (kind, name) = item.kind_and_name(tank.world());
                     log::info!("palette: selected {name} ({kind})");
-                }
+                    palette_ui::item_name(item, tank.world())
+                } else {
+                    String::new()
+                };
                 self.selected = Some(item);
-                // A creature or plant keeps the palette up, to read its card
-                // and pick a morph; anything else is ready to use.
+                // A creature or plant keeps its card visible. Other selections
+                // close the palette and show their names in a brief message.
                 if Card::of(item).is_none() {
                     self.close_palette(id);
-                    self.palette_event(id, "closed");
+                    self.palette_event(id, &format!("selected\t{label}"));
                 }
             }
             Action::Morph(morph) => {
@@ -973,15 +1067,25 @@ impl Host {
             PaletteUi::new(tank.world(), brush.tools(), self.settings.television)
         });
         if session.dirty {
-            let (palette, card) = ui.view(tank.world(), brush.tools());
+            let (palette, preview) = ui.view(tank.world(), brush.tools());
             tank.set_palette_scale(palette_ui::preferred_scale(session.density));
             tank.set_palette(Some(palette));
-            tank.set_card(card);
+            match preview {
+                Some(Preview::Species(card, caption)) => {
+                    tank.set_card_content(Some(card), caption.as_deref());
+                }
+                Some(Preview::Label(label)) => tank.set_card_content(None, Some(&label)),
+                None => tank.set_card(None),
+            }
             session.dirty = false;
+            session.layout_dirty = true;
+        }
+        if session.layout_dirty {
+            session.layout_dirty = false;
             // Tests (and anyone tapping by position) read where the slots are.
             if let Some(l) = tank.palette_layout(active.size) {
                 log::info!(
-                    "palette: layout origin={},{} scale={} tabs={} subs={} items={} morphs={} settings={} slot={} pitch={} density={:.3}",
+                    "palette: layout origin={},{} scale={} tabs={} subs={} items={} morphs={} settings={} portrait={} slot={} pitch={} density={:.3}",
                     l.origin.0,
                     l.origin.1,
                     l.scale,
@@ -990,11 +1094,36 @@ impl Host {
                     l.items,
                     l.morphs,
                     u8::from(l.settings),
+                    u8::from(l.orientation == PaletteOrientation::Vertical),
                     PaletteLayout::SLOT,
                     PaletteLayout::PITCH,
                     session.density,
                 );
             }
+        }
+    }
+
+    /// Tells the shim when the inspect card goes up or away (a tap, Back,
+    /// or its creature leaving), so it takes Back only while one is pinned.
+    fn report_inspect(&mut self, id: HostId) {
+        let pinned = self
+            .tank
+            .as_ref()
+            .is_some_and(|tank| tank.inspected().is_some());
+        if pinned != self.inspect_pinned {
+            self.inspect_pinned = pinned;
+            self.palette_event(id, if pinned { "pinned" } else { "unpinned" });
+        }
+    }
+
+    /// Keeps the saved OLED flag and UI size (either may arrive before the
+    /// tank exists) and applies what changed to the tank.
+    fn set_display(&mut self, oled: Option<bool>, ui_size: Option<UiSize>) {
+        self.oled = oled.unwrap_or(self.oled);
+        self.ui_size = ui_size.unwrap_or(self.ui_size);
+        if let Some(tank) = &mut self.tank {
+            tank.set_oled(self.oled);
+            tank.set_ui_size(self.ui_size);
         }
     }
 
@@ -1134,6 +1263,7 @@ impl Host {
         };
         let mut tank = Tank::new(world, TankConfig::default());
         tank.set_oled(self.oled);
+        tank.set_ui_size(self.ui_size);
         if let Some(old) = &mut self.tank {
             // Live scale changes keep the device and surface. Reuse the
             // renderer to resize only grid-dependent textures and avoid
@@ -1190,9 +1320,10 @@ impl Host {
         };
         self.prepare_active(active);
         let now = self.settings.now();
+        let insets = self.hosts.hud_insets(active.id);
         let settings = if active.kind == HostKind::App {
             if let Some(session) = self.settings_for(active.id) {
-                session.window.frame(active.size)
+                session.window.frame_in(active.size, insets)
             } else {
                 self.touch_actions(active.size, |touch, emit| touch.advance(now, emit));
                 None
@@ -1207,6 +1338,9 @@ impl Host {
             self.sync_palette(active);
         }
         let wake_at = self.draw_active(active, now);
+        if active.kind == HostKind::App {
+            self.report_inspect(active.id);
+        }
         if wake_at.is_none() {
             // A draw failed; let another drawable host take over if present.
             self.cancel_touch(active.size);
@@ -1241,6 +1375,7 @@ impl Host {
             self.cancel_touch(old.size);
         }
         self.init_tank(active.id, active.size);
+        let insets = self.hosts.hud_insets(active.id);
         let Some(tank) = &mut self.tank else {
             return;
         };
@@ -1259,12 +1394,24 @@ impl Host {
                 self.shape
             );
         }
+        // The Dream has no touches: a card pinned in the Activity isn't its
+        // to show (its tour card is its own).
+        if dream && self.drawn.is_some_and(|old| old.kind == HostKind::App) {
+            tank.set_inspected(None);
+        }
         tank.set_saver_mode(dream);
         tank.set_target_size(active.size);
+        tank.set_hud_viewport(
+            insets,
+            palette_orientation(active, self.settings.television),
+        );
         tank.set_cover_on_shape_mismatch(fallback || (dream && !self.settings.television));
         tank.set_tour(self.dream_tour.filter(|_| dream));
         tank.invalidate();
         self.drawn = Some(active);
+        if let Some(session) = self.palette_for(active.id) {
+            session.layout_dirty = true;
+        }
     }
 
     fn draw_active(&mut self, active: Drawable, now: Duration) -> Option<Duration> {
@@ -1320,6 +1467,15 @@ impl Host {
             persist.autosave(tank.world(), self.settings.now());
         }
         Some(request.wake_at)
+    }
+}
+
+/// The minimum scale for cards at `density` device pixels per dp: one card
+/// pixel per dp, like the palette's slots.
+fn card_scale_for(density: f64) -> u32 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 1 to a few dozen
+    {
+        density.ceil().clamp(1.0, 32.0) as u32
     }
 }
 
@@ -1438,6 +1594,16 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_setPaletteListen
         Ok(())
     })
     .resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// `Native.dismissInspect(id)`: Back removes the pinned inspect card.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_dismissInspect<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+) {
+    forward(&mut env, id, Callback::DismissInspect);
 }
 
 /// `Native.tankPresets()`: `id\tname\tdescription` lines for [`TankPreset::ALL`].
@@ -1583,6 +1749,30 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_surfaceChanged<'
     );
 }
 
+/// `Native.hudInsets(id, left, top, right, bottom)`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_hudInsets<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    left: jint,
+    top: jint,
+    right: jint,
+    bottom: jint,
+) {
+    let side = |v: jint| u32::try_from(v).unwrap_or(0);
+    forward(
+        &mut env,
+        id,
+        Callback::HudInsets(HudInsets {
+            left: side(left),
+            top: side(top),
+            right: side(right),
+            bottom: side(bottom),
+        }),
+    );
+}
+
 /// `Native.surfaceDestroyed(id)`: returns once the render thread has
 /// dropped the surface (or after [`DESTROY_WAIT`]).
 #[unsafe(no_mangle)]
@@ -1656,6 +1846,30 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_setOled<'local>(
     enabled: jboolean,
 ) {
     forward(&mut env, id, Callback::Oled(enabled));
+}
+
+/// `Native.setUiSize(id, size)`: the saved UI size step, 0 (small) to 3.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_setUiSize<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    size: jint,
+) {
+    forward(&mut env, id, Callback::UiSize(size));
+}
+
+/// `Native.uiScale(size, base)`: `base` stepped to UI size `size`, so the
+/// shim's menu button grows by the same rule as the HUD.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_uiScale<'local>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    size: jint,
+    base: jint,
+) -> jint {
+    let scaled = settings::ui_size(size).apply(u32::try_from(base).unwrap_or(0));
+    jint::try_from(scaled).unwrap_or(jint::MAX)
 }
 
 /// `Native.setEasyMode(id, enabled)`.
@@ -1741,11 +1955,33 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_updateSettings<'
     id: jlong,
     spec: JString<'local>,
 ) {
+    update_settings(&mut env, id, &spec, None);
+}
+
+/// `Native.updateSettingsWithUiSize(id, rowsSpec, size)`: the new rows and
+/// the UI size they show, applied in one command so one frame draws both.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_updateSettingsWithUiSize<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    spec: JString<'local>,
+    size: jint,
+) {
+    update_settings(&mut env, id, &spec, Some(settings::ui_size(size)));
+}
+
+fn update_settings(
+    env: &mut EnvUnowned<'_>,
+    id: jlong,
+    spec: &JString<'_>,
+    ui_size: Option<UiSize>,
+) {
     env.with_env(|env| -> jni::errors::Result<()> {
-        if let Some(content) = settings_content(env, &spec)? {
+        if let Some(content) = settings_content(env, spec)? {
             post(Command {
                 id,
-                callback: Callback::UpdateSettings(content),
+                callback: Callback::UpdateSettings(content, ui_size),
             });
         }
         Ok(())

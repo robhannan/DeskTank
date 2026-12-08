@@ -113,6 +113,7 @@ pub struct SettingsWindow {
     content: SettingsContent,
     focus: Option<usize>,
     target: (u32, u32),
+    offset: (u32, u32),
     view: Option<View>,
     pixels: Option<Arc<[u8]>>,
 }
@@ -126,6 +127,7 @@ impl SettingsWindow {
             content,
             focus,
             target: (0, 0),
+            offset: (0, 0),
             view: None,
             pixels: None,
         }
@@ -160,6 +162,13 @@ impl SettingsWindow {
     /// Fits the window to the surface. A change in position or integer scale
     /// alone can keep the existing image.
     pub fn fit(&mut self, target: (u32, u32)) {
+        self.fit_in(target, crate::HudInsets::default());
+    }
+
+    /// Fits to the available area inside the surface's insets.
+    pub fn fit_in(&mut self, target: (u32, u32), insets: crate::HudInsets) {
+        self.offset = (insets.left, insets.top);
+        let target = insets.available(target);
         if self.target == target {
             return;
         }
@@ -184,13 +193,25 @@ impl SettingsWindow {
     /// Returns the window to draw, building its image if the contents,
     /// focus or viewport changed. Tiny surfaces may have no room for it.
     pub fn frame(&mut self, target: (u32, u32)) -> Option<SettingsFrame> {
-        self.fit(target);
+        self.frame_in(target, crate::HudInsets::default())
+    }
+
+    /// Returns the frame positioned inside the surface's insets.
+    pub fn frame_in(
+        &mut self,
+        target: (u32, u32),
+        insets: crate::HudInsets,
+    ) -> Option<SettingsFrame> {
+        self.fit_in(target, insets);
         let view = self.view.as_ref()?;
         let pixels = self
             .pixels
             .get_or_insert_with(|| view.paint(&self.content, self.focus).into());
+        let mut layout = view.layout();
+        layout.origin.0 += self.offset.0;
+        layout.origin.1 += self.offset.1;
         Some(SettingsFrame {
-            layout: view.layout(),
+            layout,
             pixels: Arc::clone(pixels),
         })
     }
@@ -226,9 +247,9 @@ impl SettingsWindow {
     /// Whether a drag can begin at this surface position in the list body.
     #[must_use]
     pub fn can_drag(&self, x: f64, y: f64) -> bool {
-        self.view
-            .as_ref()
-            .is_some_and(|view| view.lines > view.visible && matches!(view.hit(x, y), Hit::Row(_)))
+        self.view.as_ref().is_some_and(|view| {
+            view.lines > view.visible && matches!(self.hit(view, x, y), Hit::Row(_))
+        })
     }
 
     /// Scrolls by a signed distance in surface pixels. Positive moves toward
@@ -252,7 +273,7 @@ impl SettingsWindow {
         let Some(view) = &self.view else {
             return SettingsEvent::None;
         };
-        match view.hit(x, y) {
+        match self.hit(view, x, y) {
             Hit::Outside => SettingsEvent::Closed,
             Hit::Row(i) if self.content.rows[i].kind.focusable() => {
                 self.set_focus(i);
@@ -264,6 +285,10 @@ impl SettingsWindow {
             }
             Hit::Row(_) | Hit::Frame => SettingsEvent::None,
         }
+    }
+
+    fn hit(&self, view: &View, x: f64, y: f64) -> Hit {
+        view.hit(x - f64::from(self.offset.0), y - f64::from(self.offset.1))
     }
 
     fn activate(&self, i: usize) -> SettingsEvent {
@@ -708,6 +733,40 @@ mod tests {
         );
         assert_eq!(window.tap(f64::from(x + w), py), SettingsEvent::Closed);
         assert!(window.frame((32, 32)).is_none());
+    }
+
+    #[test]
+    fn the_inset_frame_and_hit_testing_share_the_same_origin() {
+        let mut window = SettingsWindow::new(content());
+        let target = (360, 700);
+        let insets = crate::HudInsets {
+            left: 32,
+            top: 170,
+            right: 20,
+            bottom: 4,
+        };
+        let local = window.frame(insets.available(target)).unwrap();
+        let frame = window.frame_in(target, insets).unwrap();
+        let (x, y) = frame.layout.origin;
+        assert_eq!(
+            (x, y),
+            (
+                local.layout.origin.0 + insets.left,
+                local.layout.origin.1 + insets.top
+            )
+        );
+        assert!(Arc::ptr_eq(&local.pixels, &frame.pixels));
+        let scale = frame.layout.scale;
+        let px = f64::from(x + LEFT * scale);
+        let py = f64::from(y + (TITLE_HEIGHT + LINE) * scale);
+        assert_eq!(
+            window.tap(px, py),
+            SettingsEvent::ChoiceStep("scale".into(), 1)
+        );
+        assert_eq!(
+            window.tap(px, f64::from(insets.top - 1)),
+            SettingsEvent::Closed
+        );
     }
 
     #[test]

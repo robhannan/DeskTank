@@ -1,6 +1,8 @@
 //! Applies recognized touches to the shared tank's tools.
+// Built on the desktop for its tests only, where the host doesn't call all of it.
+#![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
-use desktank_render::{BrushPreview, Magnifier, Tank};
+use desktank_render::{BrushPreview, Inspected, Magnifier, Tank};
 use desktank_sim::tools::{Button, Inspection, Outcome, PaletteItem, Tool, Tools};
 use desktank_sim::{MaterialId, World};
 
@@ -9,6 +11,12 @@ use crate::touch::TouchAction;
 pub struct Brush {
     tools: Tools,
     stroke_cells: usize,
+    /// The finger went down on the inspect card and turned its page: the
+    /// rest of the gesture is the card's, not the tool's.
+    on_card: bool,
+    /// The press dismissed the inspect card by tapping empty water, so
+    /// dragging on over water doesn't pin a card again.
+    dismissed: bool,
 }
 
 impl Brush {
@@ -16,6 +24,8 @@ impl Brush {
         Self {
             tools: Tools::new(sand),
             stroke_cells: 0,
+            on_card: false,
+            dismissed: false,
         }
     }
 
@@ -30,6 +40,11 @@ impl Brush {
     }
 
     pub fn select(&mut self, item: PaletteItem, tank: &mut Tank) {
+        // Another tool removes the inspect card, so it can't catch that
+        // tool's touches.
+        if !self.tools.is_selected(item) {
+            tank.set_inspected(None);
+        }
         self.tools.leave(tank.world_mut());
         self.tools.select(item);
         self.sync_cursor(tank);
@@ -37,9 +52,15 @@ impl Brush {
 
     /// Applies an action and reports whether it changed the saved world.
     pub fn apply(&mut self, action: TouchAction, tank: &mut Tank, size: (u32, u32)) -> bool {
+        if self.card_touch(action, tank, size) {
+            return false;
+        }
+        let tapped = matches!(action, TouchAction::Press(Button::Primary, _))
+            && self.tools.is_selected(PaletteItem::Tool(Tool::Inspect));
         let outcome = match action {
             TouchAction::Press(button, p) => {
                 self.stroke_cells = 0;
+                self.dismissed = false;
                 let cell = self.cell(tank, size, p);
                 self.tools.press(tank.world_mut(), button, cell)
             }
@@ -48,6 +69,7 @@ impl Brush {
                 self.tools.moved(tank.world_mut(), cell)
             }
             TouchAction::Release(button) => {
+                self.dismissed = false;
                 let verb = match button {
                     Button::Primary => "poured",
                     Button::Secondary => "scooped",
@@ -56,6 +78,8 @@ impl Brush {
                 self.tools.release(tank.world_mut(), button)
             }
             TouchAction::Leave => {
+                self.on_card = false;
+                self.dismissed = false;
                 self.tools.leave(tank.world_mut());
                 Outcome::None
             }
@@ -74,7 +98,7 @@ impl Brush {
                 n > 0
             }
             Outcome::Inspected(found) => {
-                log_inspection(tank.world(), found);
+                self.inspect(tank, found, tapped);
                 false
             }
             Outcome::Caught(_) | Outcome::Dropped(_) | Outcome::Removed(_) | Outcome::Added(_) => {
@@ -82,6 +106,48 @@ impl Brush {
             }
             Outcome::None | Outcome::AddRefused { .. } | Outcome::Zoomed(_) => false,
         }
+    }
+
+    /// Handles a touch on the inspect card, which takes its whole gesture:
+    /// a press turns the page (as a click does on the web), and a long
+    /// press, the moves and the release do nothing. Returns whether the
+    /// card took the action.
+    fn card_touch(&mut self, action: TouchAction, tank: &mut Tank, size: (u32, u32)) -> bool {
+        let over_card = |p: (f64, f64)| {
+            tank.inspect_layout(size)
+                .is_some_and(|card| card.contains(p.0, p.1))
+        };
+        match action {
+            TouchAction::Press(Button::Primary, p) if over_card(p) => {
+                let page = tank.inspect_page().turned();
+                tank.set_inspect_page(page);
+                self.on_card = true;
+                true
+            }
+            TouchAction::InspectAt(p) => over_card(p),
+            TouchAction::Move(_) => self.on_card,
+            TouchAction::Release(Button::Primary) if self.on_card => {
+                self.on_card = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Pins the inspect card to what the touch found. Tapping empty water
+    /// with the Inspect tool while a card is up dismisses it instead.
+    fn inspect(&mut self, tank: &mut Tank, found: Inspection, tapped: bool) {
+        let world = tank.world();
+        let empty_water = matches!(
+            found,
+            Inspection::Cell { material, .. } if world.materials().id("water") == Some(material)
+        );
+        if empty_water && (self.dismissed || (tapped && tank.inspected().is_some())) {
+            tank.set_inspected(None);
+            self.dismissed = true;
+            return;
+        }
+        tank.set_inspected(Some(Inspected::of(found)));
     }
 
     pub fn hold(&mut self, world: &mut World, ticks: u32) -> bool {
@@ -131,38 +197,185 @@ impl Brush {
     }
 }
 
-fn log_inspection(world: &World, found: Inspection) {
-    let (kind, name, x, y) = match found {
-        Inspection::Cell { x, y, material } => (
-            "cell",
-            world.materials().get(material).map(|m| m.name.as_str()),
-            x,
-            y,
-        ),
-        Inspection::Plant { id, x, y, .. } => (
-            "plant",
-            world
-                .plant(id)
-                .and_then(|p| world.plant_species().get(p.species))
-                .map(|s| s.name.as_str()),
-            x,
-            y,
-        ),
-        Inspection::Device { id, x, y } => (
-            "device",
-            world.device(id).map(|device| device.kind.name()),
-            x,
-            y,
-        ),
-        Inspection::Creature { species, x, y, .. } => (
-            "creature",
-            world.species().get(species).map(|s| s.name.as_str()),
-            x,
-            y,
-        ),
-    };
-    log::info!(
-        "touch: inspect {kind} {} at ({x}, {y})",
-        name.unwrap_or("?")
-    );
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use TouchAction::{InspectAt, Leave, Move, Press, Release};
+    use desktank_render::{InspectPage, TankConfig};
+    use desktank_sim::{MaterialTable, WorldConfig};
+
+    const SIZE: (u32, u32) = (640, 480);
+    const FISH: (usize, usize) = (16, 20);
+    const WATER: (usize, usize) = (50, 30);
+
+    fn tank() -> (Tank, Brush, desktank_sim::CreatureId) {
+        let mut world = World::new(
+            WorldConfig {
+                width: 64,
+                height: 48,
+                seed: 7,
+                water_level: 0.9,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        let guppy = world.species().id("guppy").unwrap();
+        let id = world.add_creature(guppy, 16, 20).unwrap();
+        let sand = world.materials().id("sand").unwrap();
+        (
+            Tank::new(world, TankConfig::default()),
+            Brush::new(sand),
+            id,
+        )
+    }
+
+    /// The surface pixel at the middle of `cell`.
+    fn at(tank: &Tank, cell: (usize, usize)) -> (f64, f64) {
+        let layout = tank.layout(SIZE);
+        let scale = f64::from(layout.scale);
+        let centre = |c: usize, offset: i64| {
+            #[allow(clippy::cast_precision_loss)] // small test values
+            {
+                offset as f64 + (c as f64 + 0.5) * scale
+            }
+        };
+        (
+            centre(cell.0, layout.offset.0),
+            centre(cell.1, layout.offset.1),
+        )
+    }
+
+    fn tap_cell(brush: &mut Brush, tank: &mut Tank, cell: (usize, usize)) {
+        let p = at(tank, cell);
+        tap(brush, tank, p);
+    }
+
+    fn tap(brush: &mut Brush, tank: &mut Tank, p: (f64, f64)) {
+        brush.apply(Press(Button::Primary, p), tank, SIZE);
+        brush.apply(Release(Button::Primary), tank, SIZE);
+        brush.apply(Leave, tank, SIZE);
+    }
+
+    fn card_point(tank: &Tank) -> (f64, f64) {
+        let card = tank.inspect_layout(SIZE).expect("a card is drawn");
+        (
+            f64::from(card.origin.0) + 1.0,
+            f64::from(card.origin.1) + 1.0,
+        )
+    }
+
+    fn inspect_tool(brush: &mut Brush, tank: &mut Tank) {
+        brush.select(PaletteItem::Tool(Tool::Inspect), tank);
+    }
+
+    #[test]
+    fn tapping_a_creature_with_inspect_pins_its_card() {
+        let (mut tank, mut brush, fish) = tank();
+        inspect_tool(&mut brush, &mut tank);
+        assert_eq!(tank.inspected(), None);
+        tap_cell(&mut brush, &mut tank, FISH);
+        assert_eq!(tank.inspected(), Some(Inspected::Creature(fish)));
+        assert_eq!(tank.inspect_page(), InspectPage::Live);
+        assert!(tank.inspect_layout(SIZE).is_some());
+    }
+
+    #[test]
+    fn a_long_press_pins_the_card_with_any_tool() {
+        let (mut tank, mut brush, fish) = tank();
+        // The pour tool stays selected, and nothing is poured.
+        let before = tank.world().cell(FISH.0, FISH.1).unwrap().material;
+        assert!(!brush.apply(InspectAt(at(&tank, FISH)), &mut tank, SIZE));
+        assert_eq!(tank.inspected(), Some(Inspected::Creature(fish)));
+        assert!(brush.tools().is_selected(PaletteItem::Material(
+            tank.world().materials().id("sand").unwrap()
+        )));
+        assert_eq!(tank.world().cell(FISH.0, FISH.1).unwrap().material, before);
+    }
+
+    #[test]
+    fn inspecting_a_cell_pins_its_card() {
+        let (mut tank, mut brush, _) = tank();
+        brush.apply(InspectAt(at(&tank, WATER)), &mut tank, SIZE);
+        assert_eq!(
+            tank.inspected(),
+            Some(Inspected::Cell {
+                x: WATER.0,
+                y: WATER.1
+            })
+        );
+    }
+
+    #[test]
+    fn tapping_the_card_turns_its_page_and_keeps_the_gesture() {
+        let (mut tank, mut brush, fish) = tank();
+        inspect_tool(&mut brush, &mut tank);
+        tap_cell(&mut brush, &mut tank, FISH);
+        let card = card_point(&tank);
+
+        tap(&mut brush, &mut tank, card);
+        assert_eq!(tank.inspect_page(), InspectPage::Species);
+        tap(&mut brush, &mut tank, card);
+        assert_eq!(tank.inspect_page(), InspectPage::Live);
+
+        // A drag from the card is the card's too: it neither inspects what
+        // it crosses nor turns the page again.
+        brush.apply(Press(Button::Primary, card), &mut tank, SIZE);
+        assert_eq!(tank.inspect_page(), InspectPage::Species);
+        brush.apply(Move(at(&tank, WATER)), &mut tank, SIZE);
+        brush.apply(Release(Button::Primary), &mut tank, SIZE);
+        brush.apply(Leave, &mut tank, SIZE);
+        assert_eq!(tank.inspected(), Some(Inspected::Creature(fish)));
+        assert_eq!(tank.inspect_page(), InspectPage::Species);
+
+        // A long press on the card does nothing either.
+        assert!(!brush.apply(InspectAt(card), &mut tank, SIZE));
+        assert_eq!(tank.inspected(), Some(Inspected::Creature(fish)));
+    }
+
+    #[test]
+    fn tapping_empty_water_with_inspect_dismisses_the_card() {
+        let (mut tank, mut brush, _) = tank();
+        inspect_tool(&mut brush, &mut tank);
+        tap_cell(&mut brush, &mut tank, FISH);
+        assert!(tank.inspected().is_some());
+
+        // The press dismisses it; dragging on over water doesn't pin it back.
+        brush.apply(Press(Button::Primary, at(&tank, WATER)), &mut tank, SIZE);
+        assert_eq!(tank.inspected(), None);
+        brush.apply(Move(at(&tank, (52, 30))), &mut tank, SIZE);
+        assert_eq!(tank.inspected(), None);
+        brush.apply(Release(Button::Primary), &mut tank, SIZE);
+        brush.apply(Leave, &mut tank, SIZE);
+        assert_eq!(tank.inspected(), None);
+
+        // With nothing pinned, the next tap on water inspects it.
+        tap_cell(&mut brush, &mut tank, WATER);
+        assert!(matches!(tank.inspected(), Some(Inspected::Cell { .. })));
+    }
+
+    #[test]
+    fn a_long_press_on_water_pins_it_even_with_a_card_up() {
+        let (mut tank, mut brush, _) = tank();
+        inspect_tool(&mut brush, &mut tank);
+        tap_cell(&mut brush, &mut tank, FISH);
+        brush.apply(InspectAt(at(&tank, WATER)), &mut tank, SIZE);
+        assert_eq!(
+            tank.inspected(),
+            Some(Inspected::Cell {
+                x: WATER.0,
+                y: WATER.1
+            })
+        );
+    }
+
+    #[test]
+    fn choosing_another_tool_removes_the_card_but_reselecting_keeps_it() {
+        let (mut tank, mut brush, _) = tank();
+        inspect_tool(&mut brush, &mut tank);
+        tap_cell(&mut brush, &mut tank, FISH);
+        inspect_tool(&mut brush, &mut tank);
+        assert!(tank.inspected().is_some());
+        brush.select(PaletteItem::Tool(Tool::Scoop), &mut tank);
+        assert_eq!(tank.inspected(), None);
+    }
 }

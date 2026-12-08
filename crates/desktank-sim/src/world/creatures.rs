@@ -87,6 +87,7 @@ mod quirks;
 use quirks::salt;
 mod school;
 mod steering;
+mod surface_pose;
 
 use core::mem;
 
@@ -115,6 +116,7 @@ pub use lifecycle::{
 pub use live::{LIVE_FOOD_BITES, MAX_LIVE_FOOD, PINCH};
 pub use naming::{CreatureCard, MAX_NAME_CHARS, clean_name};
 pub use panes::Pane;
+pub use surface_pose::SurfacePose;
 
 /// The default population cap per display (SPEC §2.4), which protects the
 /// budget; [`World::set_creature_cap`] changes it.
@@ -385,10 +387,7 @@ impl Creature {
     /// Body centre in cells (fractional).
     #[must_use]
     pub fn centre(&self) -> (f32, f32) {
-        // Positions are at most 8192 cells: exact in f32.
-        #[allow(clippy::cast_precision_loss)]
-        let f = |v: i32| v as f32 / ONE as f32;
-        (f(self.x), f(self.y))
+        position_in_cells(self.x, self.y)
     }
 
     /// Depth in bands from the front glass (fractional, 0 to
@@ -539,6 +538,13 @@ impl Creature {
             self.facing_left = ahead < 0;
         }
     }
+}
+
+fn position_in_cells(x: i32, y: i32) -> (f32, f32) {
+    // Tank positions in 1/256 cells are exact in f32.
+    #[allow(clippy::cast_precision_loss)]
+    let f = |v: i32| v as f32 / ONE as f32;
+    (f(x), f(y))
 }
 
 /// A species' movement numbers in fixed point.

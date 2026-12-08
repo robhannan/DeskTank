@@ -16,6 +16,7 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -28,7 +29,12 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
     private val token = Native.nextToken()
     private val television by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) }
     private var orientationRequest = 0
+    private var safeArea = SafeArea()
+    private data class SafeArea(val left: Int = 0, val top: Int = 0, val right: Int = 0, val bottom: Int = 0)
     private lateinit var menuButton: ImageButton
+    private lateinit var menuPosition: FrameLayout.LayoutParams
+    private var cutoutTop = 0
+    private var cutoutEnd = 0
     private val settings by lazy {
         TankSettings(
             this,
@@ -39,9 +45,10 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
             ::refreshTankOrientation,
         )
     }
-    private val palette by lazy { TankPalette(this, token, ::modalChanged, ::openSettings) }
+    private val palette by lazy { TankPalette(this, token, ::modalChanged, ::openSettings, ::inspectChanged) }
     private val modalBack by lazy { OnBackInvokedCallback { back() } }
     private var modalBackRegistered = false
+    private var inspectPinned = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -52,8 +59,10 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
             (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
         val freshIntent = intent.takeIf { fresh }
         Native.applyOled(this, token, freshIntent)
+        Native.applyUiSize(this, token)
         Native.applyEasyMode(this, token)
         requestedOrientation = requestTankOrientation(freshIntent?.getStringExtra("tank_shape"))
+        allowCutout()
         attachTankView()
         if (savedInstanceState?.getBoolean(OPEN_SETTINGS) == true ||
             freshIntent?.getBooleanExtra(OPEN_SETTINGS, false) == true
@@ -78,9 +87,7 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
             setOnTouchListener { _, event -> handleTouch(event) }
         }
         // Pixel art at a whole scale: no padding, background or scaling to blur it.
-        val icon = menuIcon()
         val button = ImageButton(this).apply {
-            setImageBitmap(icon)
             background = null
             setPadding(0, 0, 0, 0)
             scaleType = ImageView.ScaleType.CENTER
@@ -90,27 +97,72 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
             visibility = if (settings.isOpen || palette.isOpen) View.INVISIBLE else View.VISIBLE
         }
         menuButton = button
-        // At least a 48 dp touch target; the art stays centred at its whole-pixel scale.
-        val buttonSize = maxOf(icon.width, dp(48))
-        val position = FrameLayout.LayoutParams(buttonSize, buttonSize, Gravity.TOP or Gravity.END)
-        val margin = dp(if (television) 32 else 12)
-        position.topMargin = margin
-        position.marginEnd = margin
+        val position = FrameLayout.LayoutParams(0, 0, Gravity.TOP or Gravity.END)
+        menuPosition = position
+        refreshMenuButton()
         setContentView(FrameLayout(this).apply {
             addView(tank, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             addView(button, position)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                setOnApplyWindowInsetsListener { _, insets ->
-                    val cutout = insets.getInsets(WindowInsets.Type.displayCutout())
-                    val end = if (layoutDirection == View.LAYOUT_DIRECTION_RTL) cutout.left else cutout.right
-                    position.topMargin = margin + cutout.top
-                    position.marginEnd = margin + end
-                    button.layoutParams = position
-                    insets
+            setOnApplyWindowInsetsListener { view, insets ->
+                val safe = readSafeArea(insets)
+                val end = if (view.layoutDirection == View.LAYOUT_DIRECTION_RTL) safe.left else safe.right
+                if (cutoutTop != safe.top || cutoutEnd != end) {
+                    cutoutTop = safe.top
+                    cutoutEnd = end
+                    refreshMenuButton()
                 }
+                if (safeArea != safe) {
+                    safeArea = safe
+                    sendSafeArea()
+                }
+                insets
             }
+            requestApplyInsets()
         })
     }
+
+    /** Draws the menu button at the saved UI size, like the HUD's palette. */
+    private fun refreshMenuButton() {
+        val icon = menuIcon(Native.uiSize(this))
+        menuButton.setImageBitmap(icon)
+        // At least a 48 dp touch target; the art stays centred at its whole-pixel scale.
+        val buttonSize = maxOf(icon.width, dp(48))
+        val margin = dp(if (television) 32 else 12)
+        menuPosition.width = buttonSize
+        menuPosition.height = buttonSize
+        menuPosition.topMargin = margin + cutoutTop
+        menuPosition.marginEnd = margin + cutoutEnd
+        menuButton.layoutParams = menuPosition
+    }
+
+    private fun allowCutout() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+        }
+    }
+
+    private fun readSafeArea(insets: WindowInsets): SafeArea {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val safe = insets.getInsets(WindowInsets.Type.displayCutout() or WindowInsets.Type.systemBars())
+            return SafeArea(safe.left, safe.top, safe.right, safe.bottom)
+        }
+        // In legacy immersive mode LAYOUT_STABLE reserves bar space even while the bars are hidden.
+        val cutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) insets.displayCutout else null
+        return SafeArea(
+            cutout?.safeInsetLeft ?: 0,
+            cutout?.safeInsetTop ?: 0,
+            cutout?.safeInsetRight ?: 0,
+            cutout?.safeInsetBottom ?: 0,
+        )
+    }
+
+    private fun sendSafeArea() = with(safeArea) { Native.hudInsets(token, left, top, right, bottom) }
 
     private fun openMenu() {
         if (!palette.isOpen && !settings.isOpen) palette.open()
@@ -123,10 +175,25 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
     /** The palette or settings window opened or closed: hide the button, and take Back while one is up. */
     private fun modalChanged(@Suppress("UNUSED_PARAMETER") open: Boolean) {
         val modal = settings.isOpen || palette.isOpen
+        // The UI size may have changed in Settings while the button was hidden.
+        if (!modal) refreshMenuButton()
         menuButton.visibility = if (modal) View.INVISIBLE else View.VISIBLE
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && modal != modalBackRegistered) {
-            modalBackRegistered = modal
-            if (modal) {
+        updateBack()
+    }
+
+    /** An inspect card went up or away in the tank: Back dismisses it while it is up. */
+    private fun inspectChanged(pinned: Boolean) {
+        inspectPinned = pinned
+        updateBack()
+    }
+
+    private fun takesBack() = settings.isOpen || palette.isOpen || inspectPinned
+
+    private fun updateBack() {
+        val wanted = takesBack()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && wanted != modalBackRegistered) {
+            modalBackRegistered = wanted
+            if (wanted) {
                 onBackInvokedDispatcher.registerOnBackInvokedCallback(
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, modalBack,
                 )
@@ -137,12 +204,16 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun back() {
-        if (settings.isOpen) settings.key(KeyEvent.KEYCODE_BACK) else palette.key(KeyEvent.KEYCODE_BACK)
+        when {
+            settings.isOpen -> settings.key(KeyEvent.KEYCODE_BACK)
+            palette.isOpen -> palette.key(KeyEvent.KEYCODE_BACK)
+            else -> Native.dismissInspect(token)
+        }
     }
 
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION") // Gesture and system Back on API 26–32
     override fun onBackPressed() {
-        if (settings.isOpen || palette.isOpen) back() else super.onBackPressed()
+        if (takesBack()) back() else super.onBackPressed()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -177,6 +248,7 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         super.onNewIntent(intent)
         setIntent(intent)
         Native.applyOled(this, token, intent)
+        Native.applyUiSize(this, token)
         Native.applyEasyMode(this, token)
         requestTankOrientation(intent.getStringExtra("tank_shape"))
         if (intent.getBooleanExtra(OPEN_SETTINGS, false)) {
@@ -261,7 +333,11 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) = Native.surfaceCreated(token, holder.surface)
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        Native.surfaceCreated(token, holder.surface)
+        // A recreated surface needs the latest safe area even if Android has not redispatched it.
+        sendSafeArea()
+    }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) =
         Native.surfaceChanged(token, width, height)

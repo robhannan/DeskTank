@@ -5,7 +5,7 @@
 
 use std::sync::OnceLock;
 
-use desktank_render::{Gpu, GpuOptions, Tank, TankConfig, wgpu};
+use desktank_render::{Gpu, GpuOptions, Tank, TankConfig, UiSize, wgpu};
 use desktank_sim::{Brush, MaterialTable, World, WorldConfig};
 
 #[path = "../../src/testing.rs"]
@@ -968,7 +968,8 @@ fn magnifier_zooms_cells_and_sprites_in_single_and_split_grid() {
                 cell: (40, 22),
                 zoom,
             };
-            let ml = desktank_render::MagnifierLayout::fit((tw, th), &layout, mag).unwrap();
+            let ml = desktank_render::MagnifierLayout::fit((tw, th), &layout, mag, UiSize::Normal)
+                .unwrap();
             tank.set_magnifier(Some(mag));
             let zoomed = render_sized(gpu, &mut tank, format, (tw, th));
 
@@ -1838,6 +1839,7 @@ fn the_species_card_is_drawn_on_top_of_the_tank_and_the_lens() {
         (tw, th),
         &tank.layout((tw, th)),
         tank.magnifier().unwrap(),
+        UiSize::Normal,
     )
     .unwrap();
     assert!(
@@ -4085,5 +4087,73 @@ fn covered_rear_grains_show_through_plant_sway_and_building_fades() {
             )),
             "split={split}: ghost blends the plant over the rear grain"
         );
+    }
+}
+
+/// On a 1080p desktop at cell scale 4 with a creature picked (a four-row
+/// palette), a larger UI size draws the palette and the card larger or the
+/// same, never the card smaller than at the usual size. Set
+/// `UI_SIZE_SHOTS` to write `target/shots/ui-size-*.png`.
+#[test]
+fn a_larger_ui_size_keeps_the_species_card_as_big_as_the_usual_one() {
+    use desktank_render::{Card, Palette, PaletteMorphs, UiSize};
+    use desktank_sim::tools::Tools;
+
+    let Some(gpu) = gpu() else { return };
+    let mut world = World::new(
+        WorldConfig {
+            width: 480,
+            height: 270,
+            seed: 7,
+            water_level: 0.9,
+        },
+        MaterialTable::builtin().unwrap(),
+    )
+    .unwrap();
+    desktank_sim::scene::starter(&mut world, 7).unwrap();
+    desktank_sim::scene::stock(&mut world, 30, 7).unwrap();
+    let tree = Tools::palette_tree(&world);
+    let fish = tree.iter().position(|t| t.name == "fish").unwrap();
+    let items = tree[fish].subs[0].items.clone();
+    let guppy = world.species().id("guppy").unwrap();
+    let palette = Palette {
+        tabs: tree.iter().map(|t| t.subs[0].items[0]).collect(),
+        open: fish,
+        subs: tree[fish].subs.iter().map(|s| s.items[0]).collect(),
+        open_sub: 0,
+        items: items.clone(),
+        selected: Some((fish, 0, 0)),
+        morphs: Some(PaletteMorphs {
+            species: guppy,
+            count: 2,
+            cycle: true,
+            selected: None,
+        }),
+        settings: true,
+        focus: None,
+    };
+    let mut tank = Tank::new(world, TankConfig::default());
+    tank.set_saver_mode(true);
+    tank.set_palette(Some(palette));
+    tank.set_card(Some(Card::Creature(guppy, None)));
+    let target = (1920, 1080);
+    assert_eq!(tank.layout(target).scale, 4);
+    let usual = tank.card_layout(target).unwrap().scale;
+    for ui in UiSize::ALL {
+        tank.set_ui_size(ui);
+        let card = tank.card_layout(target).unwrap();
+        let palette = tank.palette_layout(target).unwrap();
+        assert!(card.scale >= usual.min(ui.apply(4)), "{ui:?} {card:?}");
+        assert!(
+            card.origin.1 > palette.origin.1 + palette.size().1,
+            "{ui:?}"
+        );
+        if std::env::var_os("UI_SIZE_SHOTS").is_some() {
+            let image = tank.capture(gpu, target).unwrap();
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots");
+            std::fs::create_dir_all(&dir).unwrap();
+            let name = format!("ui-size-{}.png", ui.name());
+            std::fs::write(dir.join(name), testing::png(&image, target)).unwrap();
+        }
     }
 }

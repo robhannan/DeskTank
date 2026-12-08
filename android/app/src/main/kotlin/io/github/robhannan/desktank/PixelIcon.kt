@@ -10,9 +10,11 @@ internal fun Context.dp(value: Int): Int = (value * resources.displayMetrics.den
 /**
  * The menu button's icon: a slot in the HUD palette's pixel art (the colours are
  * `hud.rs`'s). It is built at a whole number of device pixels per art pixel, so
- * every art pixel is the same crisp square, and is about 44 dp across.
+ * every art pixel is the same crisp square, and is about 44 dp across at the
+ * normal UI size; [uiSize] steps that scale as the HUD's is, held to a quarter
+ * of the screen's short side.
  */
-internal fun Context.menuIcon(): Bitmap {
+internal fun Context.menuIcon(uiSize: Int = Native.UI_SIZE_NORMAL): Bitmap {
     val art = arrayOf(
         "FFFFFFFFFFF",
         "F.........F",
@@ -32,7 +34,10 @@ internal fun Context.menuIcon(): Bitmap {
         '#' to Color.rgb(0xd8, 0xe4, 0xf0), // icon ink
         'o' to Color.rgb(0x6f, 0xb3, 0xe0), // open tab
     )
-    val scale = (dp(44).toDouble() / art.size).roundToInt().coerceAtLeast(2)
+    val usual = (dp(44).toDouble() / art.size).roundToInt().coerceAtLeast(2)
+    val screen = resources.displayMetrics
+    val fits = (minOf(screen.widthPixels, screen.heightPixels) / 4 / art.size).coerceAtLeast(1)
+    val scale = Native.uiScale(uiSize, usual).coerceIn(1, maxOf(usual, fits))
     val side = art.size * scale
     val pixels = IntArray(side * side) { i ->
         colours.getValue(art[i / side / scale][i % side / scale])

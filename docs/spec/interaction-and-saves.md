@@ -422,6 +422,18 @@ and bubblers rest on the bed.
   renderer (`Tank::set_oled`) and changing it only redraws: no pipeline
   is rebuilt and the frame rate is unchanged. `config.toml` changes apply
   live in `window`.
+- **UI size** (`display.ui_size` in `config.toml`, a select in the web's
+  settings panel, a choice row in Android's Settings (§3.6); `normal` by
+  default) steps the HUD: the palette, the species and inspect cards and
+  the magnifier's bezel (and Android's menu button; the web's DOM palette
+  by CSS zoom). It is separate from the tank's pixel scale. The steps are
+  `small`, `normal`, `large` and `extra-large`, 3/4, 1, 3/2 and 2 times the
+  usual whole-number scale, rounded to a whole number (`UiSize::apply`), so
+  pixel art stays crisp. It is applied once where each piece picks its
+  scale (`Tank::set_ui_size`) and the piece still shrinks until it fits
+  the surface, so a larger size never runs off a small screen. Changing it
+  redraws once and nothing redraws while idle. It changes only the HUD, so
+  no new tank is needed.
 - **Persistence.** Each tank (one per display, or one spanning tank) is
   saved to the platform data dir every 5 minutes and on exit.
   - **Envelope:** magic bytes, format version, payload length, CRC32,

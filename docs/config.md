@@ -53,6 +53,11 @@ exclude_from_capture = true
 # so an OLED panel switches those pixels off. Creatures, plants, ground and
 # bubbles draw as usual. The click-through overlay ignores it.
 oled = false
+# UI size: how big the palette, the species and inspect cards and the
+# magnifier's bezel are, separate from the tank's pixel scale. "small",
+# "normal", "large" or "extra-large": a whole-number step of the usual scale
+# (3/4, 1, 3/2 and 2 times, rounded), shrunk until it fits the window.
+ui_size = "normal"
 
 [building]
 # Advanced building in `desktank window` only (the wallpaper, screensaver,

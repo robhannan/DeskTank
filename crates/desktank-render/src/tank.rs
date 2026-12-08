@@ -15,7 +15,8 @@ use crate::pacing::{FrameRequest, Pacer};
 use crate::renderer::{Building, Overlay, Renderer};
 use crate::timer::GpuTimer;
 use crate::tour::{COVER_PAN_TICKS, Stage, Tour, TourCard};
-use crate::{Gpu, TankSurface};
+use crate::ui_size::UiSize;
+use crate::{Gpu, HudInsets, PaletteOrientation, TankSurface};
 
 /// Frame-rate cap for optional plant sway (SPEC §2.7, T6d).
 pub const SWAY_MAX_FPS: u32 = 10;
@@ -168,8 +169,13 @@ pub struct Tank {
     palette_dirty: bool,
     /// The scale the palette is drawn at, where it fits (0: the grid's).
     palette_scale: u32,
+    /// A surface-constrained HUD, with its fitted layouts for `target_size`.
+    hud_viewport: Option<(HudInsets, PaletteOrientation)>,
+    fitted_palette: Option<PaletteLayout>,
+    fitted_card: Option<CardLayout>,
     /// The species card, if shown.
     card: Option<Card>,
+    card_label: Option<String>,
     /// The card's image, built when it was set (`None` while no card is
     /// shown or its species is unknown).
     card_image: Option<CardImage>,
@@ -182,6 +188,8 @@ pub struct Tank {
     card_anchor: CardAnchor,
     /// The host's minimum card scale (see [`Tank::set_card_min_scale`]).
     card_min_scale: u32,
+    /// The UI size (see [`Tank::set_ui_size`]).
+    ui_size: UiSize,
     /// The in-tank inspect card.
     inspect: InspectCard,
     /// The brush outline, if shown.
@@ -249,12 +257,17 @@ impl Tank {
             palette: None,
             palette_dirty: false,
             palette_scale: 0,
+            hud_viewport: None,
+            fitted_palette: None,
+            fitted_card: None,
             card: None,
+            card_label: None,
             card_image: None,
             card_dirty: false,
             settings_frame: None,
             card_anchor: CardAnchor::default(),
             card_min_scale: 0,
+            ui_size: UiSize::default(),
             ruler: false,
             building: None,
             inspect: InspectCard::default(),
@@ -511,7 +524,12 @@ impl Tank {
     /// for a frame; setting the same palette again costs nothing.
     pub fn set_palette(&mut self, palette: Option<Palette>) {
         if self.palette != palette {
+            let changed_shape =
+                self.palette.as_ref().map(Palette::shape) != palette.as_ref().map(Palette::shape);
             self.palette = palette;
+            if changed_shape {
+                self.fit_hud();
+            }
             self.palette_dirty = true;
             self.needs_frame = true;
         }
@@ -525,7 +543,34 @@ impl Tank {
     pub fn set_palette_scale(&mut self, scale: u32) {
         if self.palette_scale != scale {
             self.palette_scale = scale;
+            self.fit_hud();
             self.needs_frame = true;
+        }
+    }
+
+    /// Constrains the palette and its cards to the safe area and selects the
+    /// palette's axes. Call when the surface rotates or its insets change.
+    pub fn set_hud_viewport(&mut self, insets: HudInsets, orientation: PaletteOrientation) {
+        let viewport = Some((insets, orientation));
+        if self.hud_viewport != viewport {
+            self.palette_dirty |= self.palette_orientation() != orientation;
+            self.hud_viewport = viewport;
+            self.fit_hud();
+            self.needs_frame = true;
+        }
+    }
+
+    fn palette_orientation(&self) -> PaletteOrientation {
+        self.hud_viewport
+            .map_or(PaletteOrientation::Horizontal, |(_, orientation)| {
+                orientation
+            })
+    }
+
+    fn fit_hud(&mut self) {
+        if self.hud_viewport.is_some() {
+            self.fitted_palette = self.fit_palette(self.target_size);
+            self.fitted_card = self.fit_card(self.target_size);
         }
     }
 
@@ -535,20 +580,38 @@ impl Tank {
     /// frame; setting the same card again costs nothing, and nothing is
     /// built or drawn while it is `None`.
     pub fn set_card(&mut self, card: Option<Card>) {
-        if self.card != card {
+        self.set_card_content(card, None);
+    }
+
+    /// Shows a card caption or, without a species, a compact slot name.
+    pub fn set_card_content(&mut self, card: Option<Card>, label: Option<&str>) {
+        if self.card != card || self.card_label.as_deref() != label {
             self.card = card;
-            self.card_image = card.and_then(|c| {
-                card::build(
-                    c,
+            self.card_label = label.map(str::to_owned);
+            let image = match card {
+                Some(card) => card::build_with_label(
+                    card,
                     self.world.materials(),
                     self.world.species(),
                     self.world.plant_species(),
-                )
-            });
-            if self.settings_frame.is_none() {
-                self.card_dirty = true;
-                self.needs_frame = true;
-            }
+                    label,
+                ),
+                None => label.map(card::build_label),
+            };
+            self.set_card_image(image);
+        }
+    }
+
+    fn set_card_image(&mut self, image: Option<CardImage>) {
+        let changed_size = self.card_image.as_ref().map(|image| image.size)
+            != image.as_ref().map(|image| image.size);
+        self.card_image = image;
+        if changed_size && self.hud_viewport.is_some() {
+            self.fitted_card = self.fit_card(self.target_size);
+        }
+        if self.settings_frame.is_none() {
+            self.card_dirty = true;
+            self.needs_frame = true;
         }
     }
 
@@ -580,6 +643,7 @@ impl Tank {
     pub fn set_card_anchor(&mut self, anchor: CardAnchor) {
         if self.card_anchor != anchor {
             self.card_anchor = anchor;
+            self.fit_hud();
             self.needs_frame = true;
         }
     }
@@ -600,6 +664,7 @@ impl Tank {
     pub fn set_card_min_scale(&mut self, scale: u32) {
         if self.card_min_scale != scale {
             self.card_min_scale = scale;
+            self.fit_hud();
             self.needs_frame = true;
         }
     }
@@ -608,6 +673,24 @@ impl Tank {
     #[must_use]
     pub fn card_min_scale(&self) -> u32 {
         self.card_min_scale
+    }
+
+    /// Sets the UI size: the HUD (the palette, the species and inspect
+    /// cards and the magnifier's bezel) is drawn at that step of its usual
+    /// whole-number scale ([`UiSize::apply`]), still shrunk until it fits
+    /// the surface. It leaves the tank's own scale alone. A change asks for
+    /// one frame; setting the same size again costs nothing.
+    pub fn set_ui_size(&mut self, size: UiSize) {
+        if self.ui_size != size {
+            self.ui_size = size;
+            self.needs_frame = true;
+        }
+    }
+
+    /// The UI size set.
+    #[must_use]
+    pub fn ui_size(&self) -> UiSize {
+        self.ui_size
     }
 
     /// The species card set, if any.
@@ -621,15 +704,34 @@ impl Tank {
     /// is unknown or it doesn't fit the target even at scale 1.
     #[must_use]
     pub fn card_layout(&self, target: (u32, u32)) -> Option<CardLayout> {
+        if self.hud_viewport.is_some() && target == self.target_size {
+            return self.fitted_card;
+        }
+        self.fit_card(target)
+    }
+
+    fn fit_card(&self, target: (u32, u32)) -> Option<CardLayout> {
         let image = self.card_image.as_ref()?;
-        CardLayout::fit(
-            target,
+        let insets = self
+            .hud_viewport
+            .map_or_else(HudInsets::default, |(insets, _)| insets);
+        let palette = self.palette_layout(target).map(|mut palette| {
+            palette.origin.0 -= insets.left;
+            palette.origin.1 -= insets.top;
+            palette
+        });
+        let mut layout = CardLayout::fit(
+            insets.available(target),
             &self.layout(target),
-            self.palette_layout(target).as_ref(),
+            palette.as_ref(),
             self.card_anchor,
             self.card_min_scale,
+            self.ui_size,
             image.size,
-        )
+        )?;
+        layout.origin.0 += insets.left;
+        layout.origin.1 += insets.top;
+        Some(layout)
     }
 
     /// Pins (or with `None`, removes) the inspect card to a creature, plant,
@@ -676,6 +778,7 @@ impl Tank {
             self.camera.as_ref(),
             self.palette_layout(target).as_ref(),
             self.card_min_scale,
+            self.ui_size,
         )
     }
 
@@ -790,14 +893,74 @@ impl Tank {
     /// tests; `None` if no palette is shown.
     #[must_use]
     pub fn palette_layout(&self, target: (u32, u32)) -> Option<PaletteLayout> {
+        if self.hud_viewport.is_some() && target == self.target_size {
+            return self.fitted_palette;
+        }
+        self.fit_palette(target)
+    }
+
+    fn fit_palette(&self, target: (u32, u32)) -> Option<PaletteLayout> {
         let p = self.palette.as_ref()?;
-        Some(PaletteLayout::fit_above(
-            target,
-            &self.layout(target),
-            p.shape(),
-            self.palette_scale,
-            self.card_image.as_ref().map_or(0, |image| image.size.1),
-        ))
+        let grid = self.layout(target);
+        let shape = p.shape();
+        // A shown species card's height: a short surface keeps room for it
+        // under a horizontal palette.
+        let card = self.card_image.as_ref().map_or(0, |image| image.size.1);
+        // The palette at `scale`, inside the host's safe area when it gave
+        // one (`None` if it doesn't fit there).
+        let fit = |scale: u32| -> Option<PaletteLayout> {
+            let Some((insets, orientation)) = self.hud_viewport else {
+                return Some(PaletteLayout::fit_above(target, &grid, shape, scale, card));
+            };
+            let palette =
+                PaletteLayout::place(target, &grid, shape, scale, card, insets, orientation);
+            let (w, h) = palette.size();
+            let available = insets.available(target);
+            (palette.origin.0 - insets.left + w <= available.0
+                && palette.origin.1 - insets.top + h <= available.1)
+                .then_some(palette)
+        };
+        let usual = fit(self.palette_scale)?;
+        if self.ui_size == UiSize::Normal {
+            return Some(usual);
+        }
+        // The UI size steps the palette's scale once, here; the fit then
+        // shrinks it to the surface.
+        let base = if self.palette_scale > 0 {
+            self.palette_scale
+        } else {
+            grid.scale.max(2)
+        };
+        let Some(mut layout) = fit(self.ui_size.apply(base)) else {
+            return Some(usual);
+        };
+        // A bigger palette leaves the card beside it less room, so a card
+        // shown is kept at least at the scale it has at the usual size: the
+        // palette gives way a step at a time, down to its usual scale.
+        if self.card_image.is_some() || self.inspect.what.is_some() {
+            let floor = card::card_scale(
+                target,
+                &grid,
+                Some(&usual),
+                self.card_min_scale,
+                UiSize::Normal,
+            );
+            while layout.scale > usual.scale
+                && card::card_scale(
+                    target,
+                    &grid,
+                    Some(&layout),
+                    self.card_min_scale,
+                    self.ui_size,
+                ) < floor
+            {
+                match fit(layout.scale - 1) {
+                    Some(smaller) => layout = smaller,
+                    None => break,
+                }
+            }
+        }
+        Some(layout)
     }
 
     /// Sets overlay water opacity and bottom-aligns the grid when given a value.
@@ -1055,6 +1218,7 @@ impl Tank {
         }
         let was_animated = self.camera_animates();
         self.target_size = size;
+        self.fit_hud();
         if was_animated || self.camera_animates() {
             self.apply_camera(self.camera_stage());
             self.needs_frame = true;
@@ -1446,6 +1610,7 @@ impl Tank {
                 field: self.field_overlay,
                 ruler: self.ruler.then_some(self.card_min_scale),
                 building: self.building,
+                ui_size: self.ui_size,
             },
             oled,
             self.timer.as_ref(),
@@ -1467,12 +1632,13 @@ impl Tank {
         };
         if self.palette_dirty {
             if let Some(p) = &self.palette {
-                let (image, image_size) = hud::build(
+                let (image, image_size) = hud::build_in(
                     p,
                     self.world.materials(),
                     self.world.species(),
                     self.world.plant_species(),
                     self.world.device_kinds(),
+                    self.palette_orientation(),
                 );
                 renderer.upload_hud(gpu, &image, image_size);
             }
@@ -1514,6 +1680,62 @@ mod tests {
     use super::*;
     use desktank_sim::tools::{PaletteItem, Tool};
     use desktank_sim::{Brush, MaterialTable, Propagule, Rect, WorldConfig};
+
+    #[test]
+    fn the_hud_card_and_palette_stay_inside_the_insets_after_rotation() {
+        let mut tank = settled_planted_tank();
+        let sand = tank.world().materials().id("sand").unwrap();
+        let sand = desktank_sim::tools::PaletteItem::Material(sand);
+        tank.set_palette(Some(Palette {
+            tabs: vec![sand; 9],
+            items: vec![sand; 5],
+            settings: true,
+            open: 0,
+            subs: vec![],
+            open_sub: 0,
+            selected: None,
+            morphs: None,
+            focus: None,
+        }));
+        tank.set_palette_scale(10);
+        tank.set_card_content(None, Some("Sand"));
+
+        for (target, orientation) in [
+            ((360, 720), PaletteOrientation::Vertical),
+            ((720, 360), PaletteOrientation::Horizontal),
+        ] {
+            let insets = HudInsets {
+                left: 36,
+                top: 70,
+                right: 20,
+                bottom: 10,
+            };
+            tank.set_target_size(target);
+            tank.set_hud_viewport(insets, orientation);
+            let palette = tank.palette_layout(target).unwrap();
+            let card = tank.card_layout(target).unwrap();
+            assert!(palette.origin.0 >= insets.left && palette.origin.1 >= insets.top);
+            assert!(palette.origin.0 + palette.size().0 <= target.0 - insets.right);
+            assert!(palette.origin.1 + palette.size().1 <= target.1 - insets.bottom);
+            assert!(card.origin.0 + card.size().0 <= target.0 - insets.right);
+            assert!(card.origin.1 + card.size().1 <= target.1 - insets.bottom);
+            match orientation {
+                PaletteOrientation::Vertical => {
+                    assert!(card.origin.0 > palette.origin.0 + palette.size().0);
+                    assert_eq!(card.origin.1, palette.origin.1);
+                }
+                PaletteOrientation::Horizontal => {
+                    assert!(card.origin.1 > palette.origin.1 + palette.size().1);
+                    assert_eq!(card.origin.0, palette.origin.0);
+                }
+            }
+            tank.needs_frame = false;
+            tank.set_target_size(target);
+            tank.set_hud_viewport(insets, orientation);
+            tank.set_card_content(None, Some("Sand"));
+            assert!(!tank.needs_frame);
+        }
+    }
 
     #[test]
     fn building_is_off_by_default_and_a_change_asks_for_a_frame() {
@@ -2119,6 +2341,182 @@ mod tests {
         // The same value again is free.
         tank.set_card_min_scale(3);
         assert_eq!(count_frames(&mut tank, Duration::from_secs(6), 2), 0);
+    }
+
+    fn ui_tank(width: usize, height: usize) -> Tank {
+        let world = World::new(
+            WorldConfig {
+                width,
+                height,
+                seed: 7,
+                water_level: 0.9,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        let mut tank = Tank::new(world, TankConfig::default());
+        let guppy = tank.world().species().id("guppy").unwrap();
+        let slot = PaletteItem::Tool(Tool::AddCreature(guppy));
+        tank.set_palette(Some(Palette {
+            tabs: vec![slot; 9],
+            open: 0,
+            subs: Vec::new(),
+            open_sub: 0,
+            items: vec![slot; 4],
+            selected: None,
+            morphs: None,
+            settings: true,
+            focus: None,
+        }));
+        tank
+    }
+
+    #[test]
+    fn each_ui_size_steps_the_palette_and_the_cards_under_it() {
+        // A big canvas, so every step fits: the palette's scale is the
+        // host's preferred 4 stepped, and the cards follow it.
+        let target = (3840, 2160);
+        let mut tank = ui_tank(640, 360);
+        tank.set_palette_scale(4);
+        let guppy = Card::Creature(tank.world().species().id("guppy").unwrap(), None);
+        tank.set_card(Some(guppy));
+        assert_eq!(tank.ui_size(), UiSize::Normal);
+        let palette_scales: Vec<u32> = UiSize::ALL
+            .into_iter()
+            .map(|ui| {
+                tank.set_ui_size(ui);
+                let palette = tank.palette_layout(target).unwrap();
+                let card = tank.card_layout(target).unwrap();
+                assert_eq!(card.scale, palette.scale, "{ui:?}");
+                palette.scale
+            })
+            .collect();
+        assert_eq!(palette_scales, [3, 4, 6, 8]);
+        // The tank's own scale did not move.
+        assert_eq!(tank.layout(target).scale, 6);
+    }
+
+    #[test]
+    fn a_larger_ui_size_never_shrinks_the_card_below_its_usual_size() {
+        // A 1080p desktop at cell scale 4 with a guppy picked: its palette
+        // has four rows. Left alone, Extra large grows the palette 4 to 8
+        // and the card under it drops to 3; the palette gives way instead.
+        let target = (1920, 1080);
+        let mut tank = ui_tank(480, 270);
+        let guppy = tank.world().species().id("guppy").unwrap();
+        let slot = PaletteItem::Tool(Tool::AddCreature(guppy));
+        tank.set_palette(Some(Palette {
+            tabs: vec![slot; 9],
+            open: 0,
+            subs: vec![slot; 3],
+            open_sub: 0,
+            items: vec![slot; 4],
+            selected: Some((0, 0, 0)),
+            morphs: Some(hud::PaletteMorphs {
+                species: guppy,
+                count: 2,
+                cycle: true,
+                selected: None,
+            }),
+            settings: true,
+            focus: None,
+        }));
+        tank.set_card(Some(Card::Creature(guppy, None)));
+        assert_eq!(tank.layout(target).scale, 4);
+        let usual_card = tank.card_layout(target).unwrap().scale;
+        assert_eq!(usual_card, 4);
+        let mut last = 0;
+        for ui in UiSize::ALL {
+            tank.set_ui_size(ui);
+            let palette = tank.palette_layout(target).unwrap();
+            let card = tank.card_layout(target).unwrap();
+            assert!(card.scale >= usual_card.min(ui.apply(4)), "{ui:?} {card:?}");
+            assert!(palette.scale >= last, "{ui:?}");
+            last = palette.scale;
+            let (w, h) = card.size();
+            assert!(card.origin.0 + w <= target.0 && card.origin.1 + h <= target.1);
+        }
+        // The palette still grew past its usual 4 where the card allowed.
+        tank.set_ui_size(UiSize::Small);
+        assert_eq!(tank.palette_layout(target).unwrap().scale, 3);
+        tank.set_ui_size(UiSize::ExtraLarge);
+        assert!(tank.palette_layout(target).unwrap().scale >= 4);
+    }
+
+    #[test]
+    fn the_usual_ui_size_leaves_a_hosts_palette_exactly_as_before() {
+        let mut tank = ui_tank(320, 180);
+        let target = (1280, 720);
+        let before = tank.palette_layout(target).unwrap();
+        tank.set_ui_size(UiSize::Large);
+        tank.set_ui_size(UiSize::Normal);
+        assert_eq!(tank.palette_layout(target), Some(before));
+        tank.set_palette_scale(12);
+        let preferred = tank.palette_layout(target).unwrap();
+        tank.set_ui_size(UiSize::Normal);
+        assert_eq!(tank.palette_layout(target), Some(preferred));
+    }
+
+    #[test]
+    fn a_large_ui_size_shrinks_the_palette_to_fit_a_small_surface() {
+        // A phone in portrait at the preferred scale 12 (a 2.6-density
+        // screen): Extra large asks for 24 and gets what fits.
+        let target = (1080, 2400);
+        let mut tank = ui_tank(270, 600);
+        tank.set_palette_scale(12);
+        let mut last = 0;
+        for ui in UiSize::ALL {
+            tank.set_ui_size(ui);
+            let p = tank.palette_layout(target).unwrap();
+            let (w, h) = p.size();
+            assert!(p.scale >= last, "{ui:?}");
+            last = p.scale;
+            assert!(
+                p.origin.0 + w <= target.0 && p.origin.1 + h <= target.1,
+                "{ui:?}"
+            );
+            assert!(p.scale <= ui.apply(12), "{ui:?}");
+        }
+        // The widest step is held down by the 1080-pixel width.
+        assert!(last < UiSize::ExtraLarge.apply(12));
+    }
+
+    #[test]
+    fn the_ui_size_steps_the_inspect_card() {
+        let mut tank = ui_tank(640, 360);
+        tank.set_palette(None);
+        let nerite = tank.world().species().id("nerite").unwrap();
+        let id = tank.world_mut().add_creature(nerite, 320, 180).unwrap();
+        tank.set_inspected(Some(Inspected::Creature(id)));
+        let target = (2560, 1440);
+        assert_eq!(tank.layout(target).scale, 4);
+        let scales = UiSize::ALL.map(|ui| {
+            tank.set_ui_size(ui);
+            tank.inspect_layout(target).unwrap().scale
+        });
+        assert_eq!(scales, [3, 4, 6, 8]);
+        // The species card shares it.
+        tank.set_card(Some(Card::Creature(nerite, None)));
+        assert_eq!(tank.card_layout(target).unwrap().scale, scales[3]);
+    }
+
+    #[test]
+    fn changing_the_ui_size_asks_for_one_frame_and_the_same_size_none() {
+        let mut tank = ui_tank(320, 180);
+        let guppy = Card::Creature(tank.world().species().id("guppy").unwrap(), None);
+        tank.set_card(Some(guppy));
+        tank.set_palette(None);
+        let req = tank.tick(Duration::ZERO);
+        assert!(req.redraw);
+        tank.mark_drawn();
+        assert_eq!(count_frames(&mut tank, Duration::from_secs(1), 2), 0);
+
+        tank.set_ui_size(UiSize::Large);
+        assert_eq!(tank.ui_size(), UiSize::Large);
+        assert_eq!(count_frames(&mut tank, Duration::from_secs(4), 2), 1);
+        // The same size again, and a long idle after, draw nothing.
+        tank.set_ui_size(UiSize::Large);
+        assert_eq!(count_frames(&mut tank, Duration::from_secs(8), 5), 0);
     }
 
     #[test]
