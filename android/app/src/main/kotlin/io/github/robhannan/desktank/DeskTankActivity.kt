@@ -213,19 +213,34 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         )
     }
 
-    /** The margins where the system takes swipes: a touch that starts there isn't the tank's. */
-    @Suppress("DEPRECATION") // systemGestureInsets on API 29
+    /**
+     * The margins where the system takes swipes (its back gesture and the home bar's swipes,
+     * mandatory ones included): a touch that starts there isn't the tank's. Rust widens a thin
+     * bottom band.
+     */
+    @Suppress("DEPRECATION") // systemGestureInsets and mandatorySystemGestureInsets on API 29
     private fun readGestureInsets(insets: WindowInsets): SafeArea = when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ->
-            insets.getInsets(WindowInsets.Type.systemGestures()).let { SafeArea(it.left, it.top, it.right, it.bottom) }
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
-            insets.systemGestureInsets.let { SafeArea(it.left, it.top, it.right, it.bottom) }
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> insets.getInsets(
+            WindowInsets.Type.systemGestures() or WindowInsets.Type.mandatorySystemGestures(),
+        ).let { SafeArea(it.left, it.top, it.right, it.bottom) }
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
+            val system = insets.systemGestureInsets
+            val mandatory = insets.mandatorySystemGestureInsets
+            SafeArea(
+                maxOf(system.left, mandatory.left),
+                maxOf(system.top, mandatory.top),
+                maxOf(system.right, mandatory.right),
+                maxOf(system.bottom, mandatory.bottom),
+            )
+        }
         else -> SafeArea()
     }
 
     private fun sendSafeArea() {
         with(safeArea) { Native.hudInsets(token, left, top, right, bottom) }
-        with(gestureArea) { Native.gestureInsets(token, left, top, right, bottom) }
+        with(gestureArea) {
+            Native.gestureInsets(token, left, top, right, bottom, resources.displayMetrics.density)
+        }
     }
 
     private fun openMenu() {

@@ -329,17 +329,22 @@ over the keyguard while charging).
   - The full-screen Activity forwards touch actions with pointer IDs,
     surface pixel coordinates and monotonic event times. Rust applies §3.5's
     gestures using an 8 dp slop and a 500 ms long-press deadline.
-    A touch that starts inside the system gesture insets (`systemGestures()`,
-    sent with the safe area) belongs to the system and is ignored until it
-    lifts, and so is every other finger that lands before all have lifted: no
+    A touch that starts inside the system gesture insets (`systemGestures()`
+    and `mandatorySystemGestures()`, sent with the safe area; while the system
+    takes bottom swipes the bottom band is at least 32 dp, since some devices
+    report a thin home-bar inset and a swipe along the bottom switches apps)
+    belongs to the system and is ignored until it lifts, and so is every other finger that lands before all have lifted: no
     stroke, no inspect, no palette tap (the settings window still takes taps there), so a swipe between apps never edits
     the tank. `ACTION_CANCEL`, the Activity pausing and window focus loss end a
     gesture with a leave alone: no release, so a netted creature isn't
     lifted out and a magnifier tap doesn't change its zoom, and any ghost
-    goes.
+    goes. A stroke or scoop is held back for 100 ms after the first finger
+    lands, so a swipe the system claims with `ACTION_CANCEL` soon after it
+    starts leaves no change; then it presses where it started and catches up
+    with the finger. A tap that lifts sooner still applies on lift.
   - The tool in hand shows as its 16×16 palette face (`palette_face`, at the
     UI size) in a badge beside the menu button, inside the safe area; with
-    no tool only the menu icon shows. "No tool" (a hand) is the first slot of
+    no tool only the menu icon shows. "No tool" (🚫, a red ring with a slash) is the first slot of
     the Tools tab and the default on a phone (TV keeps pouring sand): a tap
     or a drag does nothing, a long press still inspects, and two fingers
     still scoop. Tapping the badge puts the tool down. The shim saves the
