@@ -331,8 +331,9 @@ over the keyguard while charging).
     gestures using an 8 dp slop and a 500 ms long-press deadline.
     A touch that starts inside the system gesture insets (`systemGestures()`,
     sent with the safe area) belongs to the system and is ignored until it
-    lifts: no stroke, no inspect, so a swipe between apps never edits the
-    tank. `ACTION_CANCEL`, the Activity pausing and window focus loss end a
+    lifts, and so is every other finger that lands before all have lifted: no
+    stroke, no inspect, no palette tap (the settings window still takes taps there), so a swipe between apps never edits
+    the tank. `ACTION_CANCEL`, the Activity pausing and window focus loss end a
     gesture with a leave alone: no release, so a netted creature isn't
     lifted out and a magnifier tap doesn't change its zoom, and any ghost
     goes.
@@ -342,8 +343,9 @@ over the keyguard while charging).
     the Tools tab and the default on a phone (TV keeps pouring sand): a tap
     or a drag does nothing, a long press still inspects, and two fingers
     still scoop. Tapping the badge puts the tool down. The shim saves the
-    choice in its preferences (`tool`, as `kind:name`) and hands it back at
-    start.
+    choice in its preferences (`tool`, as `kind:name`) as Rust reports it,
+    even if the Activity pauses first, and hands it back at start. A creature
+    shows the colour morph picked for it.
   - Tap the menu button (a pixel-art slot icon in the HUD's colours, at a
     whole device-pixel scale) on a phone or press OK or Menu on TV to open
     the tank tools: the HUD palette the desktop draws (`hud.rs`: tabs,

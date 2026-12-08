@@ -230,6 +230,9 @@ internal object Native {
      */
     @JvmStatic external fun gestureInsets(id: Long, left: Int, top: Int, right: Int, bottom: Int)
 
+    /** The Activity is destroyed: Rust drops that token's gesture margins. */
+    @JvmStatic external fun forgetGestureInsets(id: Long)
+
     /** Returns once Rust has let go of the surface. */
     @JvmStatic external fun surfaceDestroyed(id: Long)
 

@@ -18,7 +18,7 @@ internal class TankPalette(
     private val visibilityChanged: (Boolean) -> Unit,
     private val openSettings: () -> Unit,
     private val inspectChanged: (Boolean) -> Unit,
-    private val toolChanged: (spec: String, face: IntArray?, chosen: Boolean) -> Unit,
+    private val toolChanged: (face: IntArray?) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
     private var session: Any? = null
@@ -30,6 +30,9 @@ internal class TankPalette(
         val current = Any()
         session = current
         Native.setPaletteListener(token, Consumer { event ->
+            // A chosen tool is saved here, as Rust reports it, not on the main thread: a pause
+            // that lands first would drop the session and lose the choice.
+            if (event.startsWith("tool\t")) saveChosenTool(event)
             main.post {
                 if (session !== current) return@post
                 when (event) {
@@ -43,13 +46,18 @@ internal class TankPalette(
     }
 
     /** `tool`, the spec, the face (empty for no tool) and whether it was just picked. */
+    private fun saveChosenTool(event: String) {
+        val parts = event.split('\t')
+        if (parts.size >= 4 && parts[3] == "1") Native.saveTool(activity.applicationContext, parts[1])
+    }
+
     private fun tool(event: String) {
         val parts = event.split('\t')
         if (parts.size < 4) return
         val face = parts[2].takeIf { it.length == FACE_PIXELS * 6 }?.let { hex ->
             IntArray(FACE_PIXELS) { 0xFF000000.toInt() or hex.substring(it * 6, it * 6 + 6).toInt(16) }
         }
-        toolChanged(parts[1], face, parts[3] == "1")
+        toolChanged(face)
     }
 
     fun pause() {

@@ -137,19 +137,27 @@ pub(crate) fn find_item(world: &World, spec: &str) -> Option<PaletteItem> {
 
 /// The palette-listener event for the active tool: its saved spec, its face
 /// as hex RGB (empty for the hand, which the shim shows as the plain menu
-/// icon) and whether the player just chose it (so the shim saves it).
-pub(crate) fn tool_event(world: &World, item: PaletteItem, chosen: bool) -> String {
+/// icon) and whether the player just chose it (so the shim saves it). A
+/// creature wears the colour morph picked for it.
+pub(crate) fn tool_event(world: &World, tools: &Tools, item: PaletteItem, chosen: bool) -> String {
+    let morph = match item {
+        PaletteItem::Tool(Tool::AddCreature(id)) => tools.morph_for(world, id).map(|m| (id, m)),
+        _ => None,
+    };
     let face = if item == PaletteItem::Tool(Tool::Hand) {
         String::new()
     } else {
-        desktank_render::palette_face(world, item)
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .fold(String::new(), |mut hex, px| {
-                let _ = write!(hex, "{:02x}{:02x}{:02x}", px[0], px[1], px[2]);
-                hex
-            })
+        match morph {
+            Some((id, m)) => desktank_render::morph_face(world, id, Some(m)),
+            None => desktank_render::palette_face(world, item),
+        }
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .fold(String::new(), |mut hex, px| {
+            let _ = write!(hex, "{:02x}{:02x}{:02x}", px[0], px[1], px[2]);
+            hex
+        })
     };
     format!(
         "tool\t{}\t{face}\t{}",
@@ -681,16 +689,47 @@ mod tests {
 
     #[test]
     fn the_tool_event_carries_the_spec_a_face_and_whether_it_was_chosen() {
-        let (world, _) = setup();
+        let (world, tools) = setup();
         let sand = world.materials().id("sand").unwrap();
-        let hand = tool_event(&world, PaletteItem::Tool(Tool::Hand), true);
+        let hand = tool_event(&world, &tools, PaletteItem::Tool(Tool::Hand), true);
         assert_eq!(hand, "tool\ttool:hand\t\t1");
-        let event = tool_event(&world, PaletteItem::Material(sand), false);
+        let event = tool_event(&world, &tools, PaletteItem::Material(sand), false);
         let parts: Vec<_> = event.split('\t').collect();
         assert_eq!(&parts[..2], ["tool", "material:sand"]);
         // 16 × 16 pixels of six hex digits, and not chosen.
         assert_eq!(parts[2].len(), 16 * 16 * 6);
         assert!(parts[2].bytes().all(|b| b.is_ascii_hexdigit()));
         assert_eq!(parts[3], "0");
+    }
+
+    #[test]
+    fn a_creature_tool_event_wears_the_picked_morph() {
+        let (world, mut tools) = setup();
+        let cherry = world.species().id("cherry_shrimp").unwrap();
+        let item = PaletteItem::Tool(Tool::AddCreature(cherry));
+        tools.select(item);
+        let automatic = tool_event(&world, &tools, item, false);
+        let default = world.species().get(cherry).unwrap().palette_morph;
+        let other = u8::from(default == 0);
+        assert!(tools.set_creature_morph(&world, Some(other)));
+        let picked = tool_event(&world, &tools, item, false);
+        assert_ne!(picked, automatic);
+        let face = |event: &str| event.split('\t').nth(2).unwrap().to_owned();
+        let hex = |rgba: Vec<u8>| {
+            rgba.as_chunks::<4>()
+                .0
+                .iter()
+                .fold(String::new(), |mut hex, px| {
+                    let _ = write!(hex, "{:02x}{:02x}{:02x}", px[0], px[1], px[2]);
+                    hex
+                })
+        };
+        assert_eq!(
+            face(&picked),
+            hex(desktank_render::morph_face(&world, cherry, Some(other)))
+        );
+        // Back to automatic stocking: the species' default face again.
+        assert!(tools.set_creature_morph(&world, None));
+        assert_eq!(tool_event(&world, &tools, item, false), automatic);
     }
 }

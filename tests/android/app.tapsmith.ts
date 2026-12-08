@@ -272,23 +272,23 @@ test("the active tool shows beside the menu button, tapping it puts the tool dow
   expect((await logcat(started)).main).not.toMatch(/ I DeskTank\s*: touch: (?:poured|scooped)/);
   expect(await readPrefs()).not.toContain('name="tool"');
 
-  // Pick the scoop: its face shows beside the menu button and is saved.
+  // Pick the scoop and leave the app at once, before the main thread can draw the
+  // badge: the choice must be saved without the Activity still being resumed.
   const layout = await openPalette(device, false);
   const picked = await logcatTime();
   await tapAt(paletteSlot(layout, "tabs", 0));
   await tapAt(paletteSlot(await nextLayout(picked), "items", 1));
-  await expect.poll(async () => (await logcat(picked)).main, { timeout: SLOW })
-    .toMatch(selectedLog("scoop"));
-  await expect(badge).toBeVisible({ timeout: SLOW });
+  await key("HOME");
   await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<string name="tool">tool:scoop</string>');
-  await screenshot("badge-scoop");
+  expect((await logcat(picked)).main).toMatch(selectedLog("scoop"));
 
-  // It is still in hand after the app restarts.
+  // It is in hand after the app restarts, and its face shows beside the menu button.
   await shell("am", "force-stop", PACKAGE);
   started = await logcatTime();
   expect(await shell("am", "start", "-W", "-n", ACTIVITY)).toContain("Status: ok");
   await waitForFirstFrame("App", started, 120_000);
   await expect(badge).toBeVisible({ timeout: SLOW });
+  await screenshot("badge-scoop");
 
   // A tap on the badge puts it down: the plain menu icon returns, a tap on the tank
   // does nothing and the hand is saved.

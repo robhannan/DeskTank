@@ -189,10 +189,16 @@ impl Touch {
 /// home and recents gestures), so a swipe between apps never edits the tank.
 /// A finger that starts clear of the margins is the tank's even if it
 /// wanders into them, and one that starts inside them is ignored until it
-/// lifts.
+/// lifts. A gesture whose first finger starts inside them is the system's
+/// whole: every other finger that lands before they have all lifted is
+/// ignored too, so a second finger can't pour while the swipe is under way.
 #[derive(Debug, Default)]
 pub struct EdgeFilter {
+    /// Every finger that is down, in arrival order.
+    down: Vec<PointerId>,
     ignored: Vec<PointerId>,
+    /// The first finger of this gesture started inside the margins.
+    system_gesture: bool,
 }
 
 impl EdgeFilter {
@@ -201,23 +207,33 @@ impl EdgeFilter {
     pub fn admits(&mut self, event: TouchEvent, edges: HudInsets, size: (u32, u32)) -> bool {
         match event {
             TouchEvent::Down { id, point, .. } => {
-                if self.ignored.contains(&id) {
-                    return false;
+                if self.down.contains(&id) {
+                    return !self.ignored.contains(&id);
                 }
+                let first = self.down.is_empty();
+                self.down.push(id);
                 let inside = inside_edges(point, edges, size);
-                if inside {
+                if first {
+                    self.system_gesture = inside;
+                }
+                let ignore = inside || self.system_gesture;
+                if ignore {
                     self.ignored.push(id);
                 }
-                !inside
+                !ignore
             }
-            TouchEvent::Move { id, .. } => !self.ignored.contains(&id),
+            TouchEvent::Move { id, .. } => !self.system_gesture && !self.ignored.contains(&id),
             TouchEvent::Up { id, .. } => {
-                let before = self.ignored.len();
+                let admitted = !self.system_gesture && !self.ignored.contains(&id);
+                self.down.retain(|&finger| finger != id);
                 self.ignored.retain(|&ignored| ignored != id);
-                self.ignored.len() == before
+                if self.down.is_empty() {
+                    *self = Self::default();
+                }
+                admitted
             }
             TouchEvent::Cancel => {
-                self.ignored.clear();
+                *self = Self::default();
                 true
             }
         }
@@ -429,5 +445,52 @@ mod tests {
         assert!(admits(&mut filter, down(2, (500.0, 500.0))));
         // No margins at all (a TV or a three-button bar) filters nothing.
         assert!(filter.admits(down(3, (0.0, 0.0)), HudInsets::default(), SURFACE));
+    }
+
+    #[test]
+    fn a_gesture_that_starts_in_an_edge_stays_the_systems_until_every_finger_lifts() {
+        let mut filter = EdgeFilter::default();
+        let home_bar = (500.0, 2350.0);
+        let tank = (500.0, 1000.0);
+        assert!(!admits(&mut filter, down(1, home_bar)));
+        // A second finger taps the tank while the first is still down.
+        assert!(!admits(&mut filter, down(2, tank)));
+        assert!(!admits(&mut filter, moved(2, (520.0, 1010.0))));
+        assert!(!admits(&mut filter, TouchEvent::Up { id: 2, point: tank }));
+        // And a third, after the second lifted: the first is still down.
+        assert!(!admits(&mut filter, down(3, tank)));
+        assert!(!admits(&mut filter, moved(1, (500.0, 1500.0))));
+        assert!(!admits(&mut filter, TouchEvent::Up { id: 1, point: tank }));
+        // The third is still down, so the gesture isn't over.
+        assert!(!admits(&mut filter, down(4, tank)));
+        assert!(!admits(&mut filter, TouchEvent::Up { id: 3, point: tank }));
+        assert!(!admits(&mut filter, TouchEvent::Up { id: 4, point: tank }));
+        // Every finger is up: the next touch is the tank's.
+        assert!(admits(&mut filter, down(5, tank)));
+        assert!(admits(&mut filter, moved(5, (510.0, 1000.0))));
+        assert!(admits(&mut filter, TouchEvent::Up { id: 5, point: tank }));
+    }
+
+    #[test]
+    fn a_second_finger_in_an_edge_leaves_the_first_fingers_gesture_the_tanks() {
+        let mut filter = EdgeFilter::default();
+        assert!(admits(&mut filter, down(1, (500.0, 1000.0))));
+        assert!(!admits(&mut filter, down(2, (500.0, 2350.0))));
+        assert!(admits(&mut filter, moved(1, (500.0, 1100.0))));
+        assert!(!admits(&mut filter, moved(2, (500.0, 2000.0))));
+        assert!(!admits(
+            &mut filter,
+            TouchEvent::Up {
+                id: 2,
+                point: (500.0, 2000.0)
+            }
+        ));
+        assert!(admits(
+            &mut filter,
+            TouchEvent::Up {
+                id: 1,
+                point: (500.0, 1100.0)
+            }
+        ));
     }
 }

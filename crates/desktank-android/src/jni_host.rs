@@ -105,6 +105,8 @@ enum Callback {
     /// The margins where the system takes swipes: touches that start there
     /// are the system's, not the tank's.
     GestureInsets(HudInsets),
+    /// The Activity was destroyed: drop its gesture margins.
+    ForgetGestureInsets,
     /// The saved tool (see [`palette_ui::item_spec`]), from the shim's preferences.
     Tool(Option<String>),
     /// The active-tool badge was tapped: put the tool down.
@@ -509,6 +511,7 @@ impl Host {
             | Callback::PaletteListener(_)
             | Callback::DismissInspect
             | Callback::GestureInsets(_)
+            | Callback::ForgetGestureInsets
             | Callback::Tool(_)
             | Callback::PutToolDown) => {
                 self.palette_command(id, palette, previous);
@@ -583,6 +586,20 @@ impl Host {
 
     fn touch_input(&mut self, host: Drawable, event: TouchEvent, at: Duration) {
         self.prepare_active(host);
+        // A swipe that starts in the system's gesture margins is the
+        // system's: it never reaches the tank or the palette, not even as a
+        // long press or a tap that closes it. The settings window takes taps
+        // there (a tap outside it closes it).
+        if self.settings_for(host.id).is_none() {
+            let edges = self
+                .gesture_insets
+                .get(&host.id)
+                .copied()
+                .unwrap_or_default();
+            if !self.edge_filter.admits(event, edges, host.size) {
+                return;
+            }
+        }
         let insets = self.hosts.hud_insets(host.id);
         if let Some(session) = self.settings_for(host.id) {
             let scroll = if let TouchEvent::Down { point: (x, y), .. } = event {
@@ -606,16 +623,6 @@ impl Host {
                 self.palette_tap(host, point);
             }
         } else {
-            // A swipe that starts in the system's gesture margins is the
-            // system's: it never reaches the tank, not even as a long press.
-            let edges = self
-                .gesture_insets
-                .get(&host.id)
-                .copied()
-                .unwrap_or_default();
-            if !self.edge_filter.admits(event, edges, host.size) {
-                return;
-            }
             if let TouchEvent::Down { density, .. } = event
                 && let Some(tank) = &mut self.tank
             {
@@ -937,6 +944,9 @@ impl Host {
             Callback::GestureInsets(insets) => {
                 self.gesture_insets.insert(id, insets);
             }
+            Callback::ForgetGestureInsets => {
+                self.gesture_insets.remove(&id);
+            }
             Callback::Tool(spec) => {
                 self.saved_tool = spec;
                 self.restore_tool();
@@ -1060,6 +1070,8 @@ impl Host {
                     && brush.pick_morph(tank.world(), morph)
                 {
                     log::info!("palette: morph {morph:?}");
+                    // The badge wears the picked morph.
+                    self.sync_tool(false);
                 }
             }
             Action::Settings => {
@@ -1366,7 +1378,8 @@ impl Host {
     /// the player picked it just now, so the shim saves it.
     fn sync_tool(&self, chosen: bool) {
         if let (Some(brush), Some(tank)) = (&self.brush, &self.tank) {
-            let event = palette_ui::tool_event(tank.world(), brush.selected(), chosen);
+            let event =
+                palette_ui::tool_event(tank.world(), brush.tools(), brush.selected(), chosen);
             for listener in self.palette_listeners.values() {
                 listener.send(&event);
             }
@@ -1885,6 +1898,17 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_gestureInsets<'l
             bottom: side(bottom),
         }),
     );
+}
+
+/// `Native.forgetGestureInsets(id)`: the Activity is destroyed, so its
+/// token's margins are dropped rather than kept for the life of the process.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_forgetGestureInsets<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+) {
+    forward(&mut env, id, Callback::ForgetGestureInsets);
 }
 
 /// `Native.setTool(id, spec)`: the tool the shim saved (null: none saved).

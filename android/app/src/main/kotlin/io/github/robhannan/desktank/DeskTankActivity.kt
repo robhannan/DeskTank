@@ -180,9 +180,8 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         toolBadge.visibility = if (face == null || settings.isOpen || palette.isOpen) View.INVISIBLE else View.VISIBLE
     }
 
-    /** Rust says which tool is in hand (and that it was just picked, to be saved). */
-    private fun toolChanged(spec: String, face: IntArray?, chosen: Boolean) {
-        if (chosen) Native.saveTool(this, spec)
+    /** Rust says which tool is in hand (the palette saves a chosen one itself). */
+    private fun toolChanged(face: IntArray?) {
         toolFace = face
         if (::toolBadge.isInitialized) refreshToolBadge()
     }
@@ -379,6 +378,11 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         settings.pause()
         Native.stopped(token)
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        Native.forgetGestureInsets(token)
+        super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
