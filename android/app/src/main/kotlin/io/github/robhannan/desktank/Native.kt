@@ -239,6 +239,9 @@ internal object Native {
     /** Replace the rows and keep focus by key. Pass updated values after handling an event. */
     @JvmStatic external fun updateSettings(id: Long, rowsSpec: String)
 
+    /** [updateSettings] and the saved UI size ([applyUiSize]) in one command, so one frame draws both. */
+    @JvmStatic external fun updateSettingsWithUiSize(id: Long, rowsSpec: String, size: Int)
+
 
     /** True if the open window owns this Android key-down event. */
     @JvmStatic external fun settingsKey(id: Long, keyCode: Int): Boolean

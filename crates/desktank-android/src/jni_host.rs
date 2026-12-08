@@ -112,7 +112,9 @@ enum Callback {
     Tour(TourPrefs),
     SettingsListener(Option<SettingsListener>),
     OpenSettings(SettingsContent, SettingsTicket),
-    UpdateSettings(SettingsContent),
+    /// The new rows, and a UI size step to apply in the same command (the
+    /// settings row that changed it), so one frame draws both.
+    UpdateSettings(SettingsContent, Option<UiSize>),
     SettingsKey(SettingsKey),
     /// Show the tank-tools palette, at a display density.
     OpenPalette(f64, SettingsTicket),
@@ -492,12 +494,8 @@ impl Host {
                 self.open_settings(ticket, content, previous);
                 return;
             }
-            Callback::UpdateSettings(content) => {
-                if let Some(session) = self.settings_for(id) {
-                    let before = focus_of(&session.window);
-                    session.window.update(content);
-                    log_focus_change(&session.window, before.as_deref());
-                }
+            Callback::UpdateSettings(content, ui_size) => {
+                self.update_settings(id, content, ui_size);
                 return;
             }
             Callback::SettingsKey(key) => {
@@ -669,6 +667,19 @@ impl Host {
             });
         } else {
             log::warn!("settings: not opened, host {id} is not running as the app");
+        }
+    }
+
+    /// Applies new Settings rows and any UI size that came with them, so
+    /// the one frame that follows draws both.
+    fn update_settings(&mut self, id: HostId, content: SettingsContent, ui_size: Option<UiSize>) {
+        if ui_size.is_some() {
+            self.set_display(None, ui_size);
+        }
+        if let Some(session) = self.settings_for(id) {
+            let before = focus_of(&session.window);
+            session.window.update(content);
+            log_focus_change(&session.window, before.as_deref());
         }
     }
 
@@ -1845,11 +1856,33 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_updateSettings<'
     id: jlong,
     spec: JString<'local>,
 ) {
+    update_settings(&mut env, id, &spec, None);
+}
+
+/// `Native.updateSettingsWithUiSize(id, rowsSpec, size)`: the new rows and
+/// the UI size they show, applied in one command so one frame draws both.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_updateSettingsWithUiSize<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    spec: JString<'local>,
+    size: jint,
+) {
+    update_settings(&mut env, id, &spec, Some(settings::ui_size(size)));
+}
+
+fn update_settings(
+    env: &mut EnvUnowned<'_>,
+    id: jlong,
+    spec: &JString<'_>,
+    ui_size: Option<UiSize>,
+) {
     env.with_env(|env| -> jni::errors::Result<()> {
-        if let Some(content) = settings_content(env, &spec)? {
+        if let Some(content) = settings_content(env, spec)? {
             post(Command {
                 id,
-                callback: Callback::UpdateSettings(content),
+                callback: Callback::UpdateSettings(content, ui_size),
             });
         }
         Ok(())

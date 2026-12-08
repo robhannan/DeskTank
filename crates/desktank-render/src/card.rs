@@ -510,9 +510,9 @@ fn fits_at(target: (u32, u32), origin: (u32, u32), scale: u32, size: (u32, u32))
 /// `want` is the palette's scale, or the grid's cell scale without one
 /// (never under 2), or `min_scale` if that is more: the host's floor for a
 /// readable card, a high-density display (the web passes its device-pixel
-/// ratio) where 2 target pixels are too few to read. `ui` steps `want` up or
-/// down ([`UiSize::apply`]) when there is no palette; a palette's scale has
-/// it applied already. It is 1 where nothing larger fits; the species card
+/// ratio) where 2 target pixels are too few to read. `ui` steps the usual
+/// size (the cell scale and `min_scale`) up or down ([`UiSize::apply`]) once;
+/// a palette's scale has it applied already, so it is not stepped again. It is 1 where nothing larger fits; the species card
 /// and the inspect card both take it, so every card and page matches.
 #[must_use]
 pub fn card_scale(
@@ -523,7 +523,9 @@ pub fn card_scale(
     ui: UiSize,
 ) -> u32 {
     let want = match palette {
-        Some(p) => p.scale.max(2).max(min_scale),
+        // The palette's scale carries the UI size already; the host's
+        // minimum is the usual size, so it takes the step here, once.
+        Some(p) => p.scale.max(2).max(ui.apply(min_scale)),
         None => ui.apply(grid.scale.max(2).max(min_scale)),
     };
     (2..=want)
@@ -890,6 +892,30 @@ mod tests {
         for ui in UiSize::ALL {
             assert_eq!(card_scale((2560, 1440), &g, Some(&p), 0, ui), normal);
         }
+    }
+
+    #[test]
+    fn a_hosts_minimum_is_stepped_once_beside_a_palette_that_carries_the_size() {
+        // A palette laid out at 4 stepped by the UI size (3, 4, 6, 8) with a
+        // host floor of 6 at the usual size: the card takes the larger of the
+        // palette's scale and the floor stepped once (5, 6, 9, 12), never
+        // the size applied to either again.
+        let target = (7680, 4320);
+        let g = Layout::fit((1920, 1080), target);
+        let shape = hud::PaletteShape {
+            tabs: 9,
+            subs: 0,
+            items: 4,
+            morphs: 0,
+            settings: true,
+        };
+        let palette = |ui: UiSize| PaletteLayout::fit_with(target, &g, shape, ui.apply(4));
+        assert_eq!(UiSize::ALL.map(|ui| palette(ui).scale), [3, 4, 6, 8]);
+        let scales =
+            |floor| UiSize::ALL.map(|ui| card_scale(target, &g, Some(&palette(ui)), floor, ui));
+        assert_eq!(scales(6), [5, 6, 9, 12]);
+        // A floor below the palette's scale leaves the palette's.
+        assert_eq!(scales(2), [3, 4, 6, 8]);
     }
 
     #[test]

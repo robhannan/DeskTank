@@ -816,17 +816,43 @@ impl Tank {
     pub fn palette_layout(&self, target: (u32, u32)) -> Option<PaletteLayout> {
         let p = self.palette.as_ref()?;
         let grid = self.layout(target);
+        let shape = p.shape();
+        let usual = PaletteLayout::fit_with(target, &grid, shape, self.palette_scale);
+        if self.ui_size == UiSize::Normal {
+            return Some(usual);
+        }
         // The UI size steps the palette's scale once, here; `fit_with` then
-        // shrinks it to fit. The usual size takes the unchanged path.
-        let preferred = match self.ui_size {
-            UiSize::Normal => self.palette_scale,
-            ui => ui.apply(if self.palette_scale > 0 {
-                self.palette_scale
-            } else {
-                grid.scale.max(2)
-            }),
+        // shrinks it to fit.
+        let base = if self.palette_scale > 0 {
+            self.palette_scale
+        } else {
+            grid.scale.max(2)
         };
-        Some(PaletteLayout::fit_with(target, &grid, p.shape(), preferred))
+        let mut layout = PaletteLayout::fit_with(target, &grid, shape, self.ui_size.apply(base));
+        // A bigger palette leaves the card under it less room, so a card
+        // shown is kept at least at the scale it has at the usual size: the
+        // palette gives way a step at a time, down to its usual scale.
+        if self.card_image.is_some() || self.inspect.what.is_some() {
+            let floor = card::card_scale(
+                target,
+                &grid,
+                Some(&usual),
+                self.card_min_scale,
+                UiSize::Normal,
+            );
+            while layout.scale > usual.scale
+                && card::card_scale(
+                    target,
+                    &grid,
+                    Some(&layout),
+                    self.card_min_scale,
+                    self.ui_size,
+                ) < floor
+            {
+                layout = PaletteLayout::fit_with(target, &grid, shape, layout.scale - 1);
+            }
+        }
+        Some(layout)
     }
 
     /// Sets overlay water opacity and bottom-aligns the grid when given a value.
@@ -2202,6 +2228,53 @@ mod tests {
         assert_eq!(palette_scales, [3, 4, 6, 8]);
         // The tank's own scale did not move.
         assert_eq!(tank.layout(target).scale, 6);
+    }
+
+    #[test]
+    fn a_larger_ui_size_never_shrinks_the_card_below_its_usual_size() {
+        // A 1080p desktop at cell scale 4 with a guppy picked: its palette
+        // has four rows. Left alone, Extra large grows the palette 4 to 8
+        // and the card under it drops to 3; the palette gives way instead.
+        let target = (1920, 1080);
+        let mut tank = ui_tank(480, 270);
+        let guppy = tank.world().species().id("guppy").unwrap();
+        let slot = PaletteItem::Tool(Tool::AddCreature(guppy));
+        tank.set_palette(Some(Palette {
+            tabs: vec![slot; 9],
+            open: 0,
+            subs: vec![slot; 3],
+            open_sub: 0,
+            items: vec![slot; 4],
+            selected: Some((0, 0, 0)),
+            morphs: Some(hud::PaletteMorphs {
+                species: guppy,
+                count: 2,
+                cycle: true,
+                selected: None,
+            }),
+            settings: true,
+            focus: None,
+        }));
+        tank.set_card(Some(Card::Creature(guppy, None)));
+        assert_eq!(tank.layout(target).scale, 4);
+        let usual_card = tank.card_layout(target).unwrap().scale;
+        assert_eq!(usual_card, 4);
+        let mut last = 0;
+        for ui in UiSize::ALL {
+            tank.set_ui_size(ui);
+            let palette = tank.palette_layout(target).unwrap();
+            let card = tank.card_layout(target).unwrap();
+            assert!(card.scale >= usual_card.min(ui.apply(4)), "{ui:?} {card:?}");
+            assert!(palette.scale >= last, "{ui:?}");
+            last = palette.scale;
+            let (w, h) = card.size();
+            assert!(card.origin.0 + w <= target.0 && card.origin.1 + h <= target.1);
+        }
+        // The palette still grew past its usual 4 where the card allowed.
+        tank.set_ui_size(UiSize::Small);
+        assert_eq!(tank.palette_layout(target).unwrap().scale, 3);
+        tank.set_ui_size(UiSize::ExtraLarge);
+        assert!(tank.palette_layout(target).unwrap().scale >= 4);
     }
 
     #[test]

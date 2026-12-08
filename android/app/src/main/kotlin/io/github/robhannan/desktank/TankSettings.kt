@@ -39,6 +39,9 @@ internal class TankSettings(
     private val presets by lazy { Native.presets }
     private var session: Any? = null
     private var confirmation: NewTank? = null
+
+    /** The UI size row stepped: [update] sends the size with the rows, as one command. */
+    private var uiSizeStepped = false
     private var tankIsTall: Boolean? = null
     private var requestedTall: Boolean? = null
     var deferScale = false
@@ -149,7 +152,7 @@ internal class TankSettings(
                     Native.UI_SIZE -> if (confirmation == null) {
                         val next = stepIndex(Native.uiSize(activity), step, Native.UI_SIZE_STEPS)
                         prefs.edit().putInt(Native.UI_SIZE, next).apply()
-                        Native.applyLivePreference(activity, Native.UI_SIZE)
+                        uiSizeStepped = true
                     }
                     Native.BACKEND -> if (confirmation == null) {
                         val next = stepIndex(backendIndex(), step, backendValues.size)
@@ -212,7 +215,14 @@ internal class TankSettings(
         }
     }
 
-    private fun update() = Native.updateSettings(token, rows())
+    private fun update() {
+        if (uiSizeStepped) {
+            uiSizeStepped = false
+            Native.updateSettingsWithUiSize(token, rows(), Native.uiSize(activity))
+        } else {
+            Native.updateSettings(token, rows())
+        }
+    }
 
     private fun appliedScale() = prefs.getInt(Native.SCALE, 0)
 
