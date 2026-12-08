@@ -233,9 +233,16 @@ internal object Native {
     /**
      * Register after [started]. Events come from the render thread: `closed` (Back, a tap
      * outside it, or a picked tool) or `settings` (its Settings slot). Rust has already
-     * closed the palette. Null or [stopped] clears the listener.
+     * closed the palette. It also reports `pinned` and `unpinned` for the inspect card. Null or
+     * [stopped] clears the listener.
      */
     @JvmStatic external fun setPaletteListener(id: Long, listener: Consumer<String>?)
+
+    /**
+     * Back with an inspect card pinned: removes it. The palette listener reports `pinned` and
+     * `unpinned` as the card goes up or away, so Back is taken only while one is up.
+     */
+    @JvmStatic external fun dismissInspect(id: Long)
 
     /** One pointer sample in surface pixels and milliseconds since boot (uptime). */
     @JvmStatic external fun touch(

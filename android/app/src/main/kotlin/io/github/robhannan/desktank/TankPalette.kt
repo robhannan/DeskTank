@@ -8,13 +8,15 @@ import java.util.function.Consumer
 /**
  * The tank tools: the HUD palette Rust draws over the tank (SPEC §3.6). Touches and
  * D-pad keys go to Rust while it is open, and Rust says when it closes or when its
- * Settings slot is used. This holds no tank state, only whether the palette is up.
+ * Settings slot is used. This holds no tank state, only whether the palette is up (and
+ * relays whether an inspect card is pinned, for Back).
  */
 internal class TankPalette(
     private val activity: Activity,
     private val token: Long,
     private val visibilityChanged: (Boolean) -> Unit,
     private val openSettings: () -> Unit,
+    private val inspectChanged: (Boolean) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
     private var session: Any? = null
@@ -25,12 +27,21 @@ internal class TankPalette(
         val current = Any()
         session = current
         Native.setPaletteListener(token, Consumer { event ->
-            main.post { if (isOpen && session === current) handle(event) }
+            main.post {
+                if (session !== current) return@post
+                when (event) {
+                    // The inspect card went up or away: Back dismisses it while it is up.
+                    "pinned" -> inspectChanged(true)
+                    "unpinned" -> inspectChanged(false)
+                    else -> if (isOpen) handle(event)
+                }
+            }
         })
     }
 
     fun pause() {
         session = null
+        inspectChanged(false)
         // The host's stopped callback closes the palette and clears its listener in Rust.
         if (isOpen) close()
     }

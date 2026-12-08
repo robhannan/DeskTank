@@ -39,9 +39,10 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
             ::refreshTankOrientation,
         )
     }
-    private val palette by lazy { TankPalette(this, token, ::modalChanged, ::openSettings) }
+    private val palette by lazy { TankPalette(this, token, ::modalChanged, ::openSettings, ::inspectChanged) }
     private val modalBack by lazy { OnBackInvokedCallback { back() } }
     private var modalBackRegistered = false
+    private var inspectPinned = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -124,9 +125,22 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
     private fun modalChanged(@Suppress("UNUSED_PARAMETER") open: Boolean) {
         val modal = settings.isOpen || palette.isOpen
         menuButton.visibility = if (modal) View.INVISIBLE else View.VISIBLE
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && modal != modalBackRegistered) {
-            modalBackRegistered = modal
-            if (modal) {
+        updateBack()
+    }
+
+    /** An inspect card went up or away in the tank: Back dismisses it while it is up. */
+    private fun inspectChanged(pinned: Boolean) {
+        inspectPinned = pinned
+        updateBack()
+    }
+
+    private fun takesBack() = settings.isOpen || palette.isOpen || inspectPinned
+
+    private fun updateBack() {
+        val wanted = takesBack()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && wanted != modalBackRegistered) {
+            modalBackRegistered = wanted
+            if (wanted) {
                 onBackInvokedDispatcher.registerOnBackInvokedCallback(
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, modalBack,
                 )
@@ -137,12 +151,16 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun back() {
-        if (settings.isOpen) settings.key(KeyEvent.KEYCODE_BACK) else palette.key(KeyEvent.KEYCODE_BACK)
+        when {
+            settings.isOpen -> settings.key(KeyEvent.KEYCODE_BACK)
+            palette.isOpen -> palette.key(KeyEvent.KEYCODE_BACK)
+            else -> Native.dismissInspect(token)
+        }
     }
 
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION") // Gesture and system Back on API 26–32
     override fun onBackPressed() {
-        if (settings.isOpen || palette.isOpen) back() else super.onBackPressed()
+        if (takesBack()) back() else super.onBackPressed()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {

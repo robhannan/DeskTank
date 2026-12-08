@@ -116,6 +116,8 @@ enum Callback {
     OpenPalette(f64, SettingsTicket),
     PaletteKey(palette_ui::Key),
     PaletteListener(Option<SettingsListener>),
+    /// Back: remove the inspect card from the tank, if one is pinned.
+    DismissInspect,
 }
 
 /// No scale or shape change means reuse the current world's exact dimensions.
@@ -329,6 +331,9 @@ struct Host {
     settings_listeners: HashMap<HostId, SettingsListener>,
     palette: Option<PaletteSession>,
     palette_listeners: HashMap<HostId, SettingsListener>,
+    /// Whether the shim was last told an inspect card is pinned, so it takes
+    /// Back only while there is one to dismiss.
+    inspect_pinned: bool,
     /// The tool the brush uses, kept for the next tank.
     selected: Option<PaletteItem>,
 }
@@ -399,6 +404,7 @@ impl Host {
             settings_listeners: HashMap::new(),
             palette: None,
             palette_listeners: HashMap::new(),
+            inspect_pinned: false,
             selected: None,
         }
     }
@@ -461,7 +467,8 @@ impl Host {
             }
             palette @ (Callback::OpenPalette(..)
             | Callback::PaletteKey(_)
-            | Callback::PaletteListener(_)) => {
+            | Callback::PaletteListener(_)
+            | Callback::DismissInspect) => {
                 self.palette_command(id, palette, previous);
                 return;
             }
@@ -547,6 +554,13 @@ impl Host {
                 self.palette_tap(host, point);
             }
         } else {
+            if let TouchEvent::Down { density, .. } = event
+                && let Some(tank) = &mut self.tank
+            {
+                // The card is drawn in target pixels: a dense display needs
+                // a bigger scale to read it.
+                tank.set_card_min_scale(card_scale_for(density));
+            }
             self.touch_actions(host.size, |touch, emit| touch.handle(event, at, emit));
         }
     }
@@ -826,8 +840,19 @@ impl Host {
                     self.palette_input(id, |ui, world, tools| ui.key(key, world, tools));
                 }
             }
+            Callback::DismissInspect => {
+                if self.is_app(id)
+                    && let Some(tank) = &mut self.tank
+                {
+                    tank.set_inspected(None);
+                }
+                // The shim hears of it with the next frame, as when the card
+                // goes by itself.
+            }
             Callback::PaletteListener(Some(listener)) if self.is_app(id) => {
                 self.palette_listeners.insert(id, listener);
+                // A new listener hasn't been told about a card already up.
+                self.inspect_pinned = false;
             }
             _ => {
                 self.palette_listeners.remove(&id);
@@ -992,6 +1017,19 @@ impl Host {
                     u8::from(l.settings),
                 );
             }
+        }
+    }
+
+    /// Tells the shim when the inspect card goes up or away (a tap, Back,
+    /// or its creature leaving), so it takes Back only while one is pinned.
+    fn report_inspect(&mut self, id: HostId) {
+        let pinned = self
+            .tank
+            .as_ref()
+            .is_some_and(|tank| tank.inspected().is_some());
+        if pinned != self.inspect_pinned {
+            self.inspect_pinned = pinned;
+            self.palette_event(id, if pinned { "pinned" } else { "unpinned" });
         }
     }
 
@@ -1204,6 +1242,9 @@ impl Host {
             self.sync_palette(active);
         }
         let wake_at = self.draw_active(active, now);
+        if active.kind == HostKind::App {
+            self.report_inspect(active.id);
+        }
         if wake_at.is_none() {
             // A draw failed; let another drawable host take over if present.
             self.cancel_touch(active.size);
@@ -1255,6 +1296,11 @@ impl Host {
                 "Activity orientation fallback: {:?} tank covers {w}x{h} ({reason})",
                 self.shape
             );
+        }
+        // The Dream has no touches: a card pinned in the Activity isn't its
+        // to show (its tour card is its own).
+        if dream && self.drawn.is_some_and(|old| old.kind == HostKind::App) {
+            tank.set_inspected(None);
         }
         tank.set_saver_mode(dream);
         tank.set_target_size(active.size);
@@ -1317,6 +1363,15 @@ impl Host {
             persist.autosave(tank.world(), self.settings.now());
         }
         Some(request.wake_at)
+    }
+}
+
+/// The minimum scale for cards at `density` device pixels per dp: one card
+/// pixel per dp, like the palette's slots.
+fn card_scale_for(density: f64) -> u32 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 1 to a few dozen
+    {
+        density.ceil().clamp(1.0, 32.0) as u32
     }
 }
 
@@ -1435,6 +1490,16 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_setPaletteListen
         Ok(())
     })
     .resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// `Native.dismissInspect(id)`: Back removes the pinned inspect card.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_dismissInspect<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+) {
+    forward(&mut env, id, Callback::DismissInspect);
 }
 
 /// `Native.tankPresets()`: `id\tname\tdescription` lines for [`TankPreset::ALL`].
