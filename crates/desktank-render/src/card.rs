@@ -22,6 +22,7 @@ use desktank_sim::{
 use crate::font;
 use crate::hud::{self, BACKGROUND, FRAME, ICON_FG, OPEN, PaletteLayout, SELECTED};
 use crate::plant_sprite;
+use crate::ui_size::UiSize;
 use crate::{Layout, PaletteOrientation};
 
 /// A species to show on the card.
@@ -454,27 +455,30 @@ pub struct CardLayout {
 
 impl CardLayout {
     /// Places a card image of `image` pixels in `target`, at the scale
-    /// [`card_scale`] gives for it (`min_scale` is the host's minimum, see
-    /// there). It sits two card pixels below a horizontal palette or to
-    /// the right of a vertical palette. With none, it sits in the top-left or,
+    /// [`card_scale`] gives for it (`min_scale` is the host's minimum and
+    /// `ui` the UI size, see there). It sits two card pixels below a
+    /// horizontal palette or to the right of a vertical palette. With none,
+    /// it sits in the top-left or,
     /// for [`CardAnchor::Bottom`], the bottom-left, two card pixels in from
     /// the edges.
     ///
     /// `image` only has to fit at that scale; `None` if it doesn't fit even
     /// at 1.
     #[must_use]
+    #[allow(clippy::too_many_arguments)] // the surface, the HUD's scale inputs and the card
     pub fn fit(
         target: (u32, u32),
         grid: &Layout,
         palette: Option<&PaletteLayout>,
         anchor: CardAnchor,
         min_scale: u32,
+        ui: UiSize,
         image: (u32, u32),
     ) -> Option<Self> {
         if image.0 == 0 || image.1 == 0 {
             return None;
         }
-        let scale = card_scale(target, grid, palette, min_scale);
+        let scale = card_scale(target, grid, palette, min_scale, ui);
         let origin = card_origin(target, palette, anchor, scale, image.1)?;
         fits_at(target, origin, scale, image).then_some(Self {
             origin,
@@ -541,20 +545,24 @@ fn fits_at(target: (u32, u32), origin: (u32, u32), scale: u32, size: (u32, u32))
 /// `want` is the palette's scale, or the grid's cell scale without one
 /// (never under 2), or `min_scale` if that is more: the host's floor for a
 /// readable card, a high-density display (the web passes its device-pixel
-/// ratio) where 2 target pixels are too few to read. It is 1 where nothing
-/// larger fits; the species card and the inspect card both take it, so every
-/// card and page matches.
+/// ratio) where 2 target pixels are too few to read. `ui` steps the usual
+/// size (the cell scale and `min_scale`) up or down ([`UiSize::apply`]) once;
+/// a palette's scale has it applied already, so it is not stepped again. It is 1 where nothing larger fits; the species card
+/// and the inspect card both take it, so every card and page matches.
 #[must_use]
 pub fn card_scale(
     target: (u32, u32),
     grid: &Layout,
     palette: Option<&PaletteLayout>,
     min_scale: u32,
+    ui: UiSize,
 ) -> u32 {
-    let want = palette
-        .map_or(grid.scale, |p| p.scale)
-        .max(2)
-        .max(min_scale);
+    let want = match palette {
+        // The palette's scale carries the UI size already; the host's
+        // minimum is the usual size, so it takes the step here, once.
+        Some(p) => p.scale.max(2).max(ui.apply(min_scale)),
+        None => ui.apply(grid.scale.max(2).max(min_scale)),
+    };
     (2..=want)
         .rev()
         .find(|&scale| {
@@ -867,6 +875,90 @@ mod tests {
     use CardAnchor::{Bottom, Top};
 
     #[test]
+    fn each_ui_size_steps_the_card_scale_without_a_palette() {
+        // 640×360 cells at scale 4 in 2560×1440: room for every step.
+        let target = (2560, 1440);
+        let grid = Layout::fit((640, 360), target);
+        assert_eq!(grid.scale, 4);
+        let scales = UiSize::ALL.map(|ui| card_scale(target, &grid, None, 0, ui));
+        assert_eq!(scales, [3, 4, 6, 8]);
+        // The card is placed at that scale, inside the target.
+        for (ui, scale) in UiSize::ALL.into_iter().zip(scales) {
+            let c = CardLayout::fit(target, &grid, None, Top, 0, ui, (144, 176)).unwrap();
+            assert_eq!(c.scale, scale);
+            assert!(c.origin.0 + c.size().0 <= target.0 && c.origin.1 + c.size().1 <= target.1);
+        }
+    }
+
+    #[test]
+    fn a_ui_size_steps_the_hosts_minimum_card_scale_too() {
+        // The web's DPR-3 floor is the usual size; a step moves it.
+        let target = (1728, 1200);
+        let grid = Layout::fit((864, 600), target);
+        assert_eq!(grid.scale, 2);
+        let scales = UiSize::ALL.map(|ui| card_scale(target, &grid, None, 3, ui));
+        assert_eq!(scales, [2, 3, 5, 6]);
+    }
+
+    #[test]
+    fn a_larger_ui_size_shrinks_until_the_card_fits_a_small_surface() {
+        // A phone in portrait: the card may cover only half the width.
+        let target = (360, 640);
+        let grid = Layout::fit((180, 320), target);
+        let mut last = 0;
+        for ui in UiSize::ALL {
+            let c = CardLayout::fit(target, &grid, None, Top, 0, ui, (144, 176)).unwrap();
+            assert!(c.scale >= last, "{ui:?}");
+            last = c.scale;
+            assert!(c.origin.0 + c.size().0 <= target.0, "{ui:?} {c:?}");
+            assert!(c.origin.1 + c.size().1 <= target.1, "{ui:?} {c:?}");
+        }
+        // Extra large asks for 4 but only 1 fits across half the width.
+        assert_eq!(card_scale(target, &grid, None, 0, UiSize::ExtraLarge), 1);
+        // A target too small for any card still has none.
+        let tiny = (100, 60);
+        let g = Layout::fit((50, 30), tiny);
+        assert_eq!(card_scale(tiny, &g, None, 0, UiSize::ExtraLarge), 1);
+    }
+
+    #[test]
+    fn a_palettes_scale_already_carries_the_ui_size() {
+        // The palette took the size when it was laid out, so the cards under
+        // it follow its scale and the size is not applied twice.
+        let g = Layout::fit((640, 360), (2560, 1440));
+        let p = PaletteLayout::fit((2560, 1440), &g, 9, 0, 4, 0);
+        let normal = card_scale((2560, 1440), &g, Some(&p), 0, UiSize::Normal);
+        assert_eq!(normal, p.scale.min(normal));
+        for ui in UiSize::ALL {
+            assert_eq!(card_scale((2560, 1440), &g, Some(&p), 0, ui), normal);
+        }
+    }
+
+    #[test]
+    fn a_hosts_minimum_is_stepped_once_beside_a_palette_that_carries_the_size() {
+        // A palette laid out at 4 stepped by the UI size (3, 4, 6, 8) with a
+        // host floor of 6 at the usual size: the card takes the larger of the
+        // palette's scale and the floor stepped once (5, 6, 9, 12), never
+        // the size applied to either again.
+        let target = (7680, 4320);
+        let g = Layout::fit((1920, 1080), target);
+        let shape = hud::PaletteShape {
+            tabs: 9,
+            subs: 0,
+            items: 4,
+            morphs: 0,
+            settings: true,
+        };
+        let palette = |ui: UiSize| PaletteLayout::fit_with(target, &g, shape, ui.apply(4));
+        assert_eq!(UiSize::ALL.map(|ui| palette(ui).scale), [3, 4, 6, 8]);
+        let scales =
+            |floor| UiSize::ALL.map(|ui| card_scale(target, &g, Some(&palette(ui)), floor, ui));
+        assert_eq!(scales(6), [5, 6, 9, 12]);
+        // A floor below the palette's scale leaves the palette's.
+        assert_eq!(scales(2), [3, 4, 6, 8]);
+    }
+
+    #[test]
     fn the_card_sits_below_the_palette_at_the_palettes_scale_when_it_fits() {
         // A tall canvas, so the biggest card fits at the palette's scale 4.
         let target = (1280, 1600);
@@ -874,7 +966,8 @@ mod tests {
         let p = PaletteLayout::fit(target, &g, 9, 0, 4, 0);
         assert_eq!(p.scale, 4);
         for anchor in [Top, Bottom] {
-            let c = CardLayout::fit(target, &g, Some(&p), anchor, 0, (144, 80)).unwrap();
+            let c = CardLayout::fit(target, &g, Some(&p), anchor, 0, UiSize::Normal, (144, 80))
+                .unwrap();
             assert_eq!(c.scale, p.scale);
             assert_eq!(c.origin.0, p.origin.0);
             // The palette's bottom and a 2-pixel gap at scale 4.
@@ -894,7 +987,7 @@ mod tests {
         let scales: Vec<u32> = [(144, 40), (144, 80), (144, 176)]
             .into_iter()
             .map(|image| {
-                CardLayout::fit((1280, 720), &g, Some(&p), Top, 0, image)
+                CardLayout::fit((1280, 720), &g, Some(&p), Top, 0, UiSize::Normal, image)
                     .unwrap()
                     .scale
             })
@@ -907,12 +1000,21 @@ mod tests {
     fn without_a_palette_the_card_takes_the_top_left_below_cell_scale() {
         // The biggest card (144×176) at the grid's 4 is 576 of 1280 columns
         // and, with the 8-pixel margin, 712 of 720 rows: it fits.
-        let c = CardLayout::fit((1280, 720), &grid(), None, Top, 0, (144, 80)).unwrap();
+        let c = CardLayout::fit(
+            (1280, 720),
+            &grid(),
+            None,
+            Top,
+            0,
+            UiSize::Normal,
+            (144, 80),
+        )
+        .unwrap();
         assert_eq!((c.scale, c.origin), (4, (8, 8)));
         // A coarse grid still gets at least scale 2 where it fits.
         let g = Layout::fit((320, 180), (320, 180));
         assert_eq!(g.scale, 1);
-        let c = CardLayout::fit((320, 180), &g, None, Top, 0, (144, 100)).unwrap();
+        let c = CardLayout::fit((320, 180), &g, None, Top, 0, UiSize::Normal, (144, 100)).unwrap();
         assert_eq!(c.scale, 1, "2 doesn't fit 176 rows plus margins in 180");
         let c = CardLayout::fit(
             (1280, 1440),
@@ -920,6 +1022,7 @@ mod tests {
             None,
             Top,
             0,
+            UiSize::Normal,
             (144, 80),
         )
         .unwrap();
@@ -930,14 +1033,32 @@ mod tests {
     fn above_scale_1_the_biggest_card_covers_at_most_half_the_width() {
         // 144 columns at 4 is 576 of 1280: under half. It may be taller than
         // half the target (712 of 720 rows) as long as it fits.
-        let c = CardLayout::fit((1280, 720), &grid(), None, Top, 0, (144, 100)).unwrap();
+        let c = CardLayout::fit(
+            (1280, 720),
+            &grid(),
+            None,
+            Top,
+            0,
+            UiSize::Normal,
+            (144, 100),
+        )
+        .unwrap();
         assert_eq!(c.scale, 4);
         // Too tall at 4 (720 rows don't fit in 700), so 3.
-        let c = CardLayout::fit((1280, 700), &grid(), None, Top, 0, (144, 100)).unwrap();
+        let c = CardLayout::fit(
+            (1280, 700),
+            &grid(),
+            None,
+            Top,
+            0,
+            UiSize::Normal,
+            (144, 100),
+        )
+        .unwrap();
         assert_eq!(c.scale, 3);
         // A phone-sized canvas: scale 2 (288 of 512 columns) is too wide.
         let g = Layout::fit((128, 72), (512, 288));
-        let c = CardLayout::fit((512, 288), &g, None, Top, 0, (144, 100)).unwrap();
+        let c = CardLayout::fit((512, 288), &g, None, Top, 0, UiSize::Normal, (144, 100)).unwrap();
         assert_eq!(c.scale, 1, "only scale 1 may cover more than half");
     }
 
@@ -969,7 +1090,15 @@ mod tests {
                 let scales: Vec<(String, Option<u32>)> = cards
                     .iter()
                     .map(|(name, _, image)| {
-                        let c = CardLayout::fit(target, &grid, None, anchor, 0, image.size);
+                        let c = CardLayout::fit(
+                            target,
+                            &grid,
+                            None,
+                            anchor,
+                            0,
+                            UiSize::Normal,
+                            image.size,
+                        );
                         (name.clone(), c.map(|c| c.scale))
                     })
                     .collect();
@@ -985,7 +1114,9 @@ mod tests {
         // match at 2: readable, 288 of 850 columns, 352 + 4 of 450 rows.
         let target = (850, 450);
         let grid = Layout::fit((425, 225), target);
-        let at = |card: Card| CardLayout::fit(target, &grid, None, Top, 0, size(card)).unwrap();
+        let at = |card: Card| {
+            CardLayout::fit(target, &grid, None, Top, 0, UiSize::Normal, size(card)).unwrap()
+        };
         assert_eq!(at(Card::Creature(guppy, None)).scale, 2);
         assert_eq!(at(Card::Creature(goldfish, None)).scale, 2);
     }
@@ -997,31 +1128,50 @@ mod tests {
         let target = (1092, 614);
         let grid = Layout::fit((target.0 / 2, target.1 / 2), target);
         assert_eq!(grid.scale, 2);
-        assert_eq!(card_scale(target, &grid, None, 0), 2);
+        assert_eq!(card_scale(target, &grid, None, 0, UiSize::Normal), 2);
         // Min scale 3 gets scale 3: 432 of 1092 columns, 530 + 12 of 614 rows.
-        assert_eq!(card_scale(target, &grid, None, 3), 3);
+        assert_eq!(card_scale(target, &grid, None, 3, UiSize::Normal), 3);
         for anchor in [Top, Bottom] {
-            let c = CardLayout::fit(target, &grid, None, anchor, 3, (144, 80)).unwrap();
+            let c =
+                CardLayout::fit(target, &grid, None, anchor, 3, UiSize::Normal, (144, 80)).unwrap();
             assert_eq!(c.scale, 3);
             let (w, h) = c.size();
             assert!(c.origin.0 + w <= target.0 && c.origin.1 + h <= target.1);
         }
         // A minimum that doesn't fit is not forced: 4 is 576 of 1092
         // columns, over half.
-        assert_eq!(card_scale(target, &grid, None, 4), 3);
+        assert_eq!(card_scale(target, &grid, None, 4, UiSize::Normal), 3);
         // A portrait phone (390×844 at 3×): the minimum 3 is taken.
         let portrait = (1170, 2532);
         let g = Layout::fit((portrait.0 / 2, portrait.1 / 2), portrait);
-        assert_eq!(card_scale(portrait, &g, None, 3), 3);
+        assert_eq!(card_scale(portrait, &g, None, 3, UiSize::Normal), 3);
         // Where nothing but 1 fits, the minimum changes nothing.
         let tiny = (200, 120);
         let g = Layout::fit((100, 60), tiny);
-        assert_eq!(card_scale(tiny, &g, None, 3), 1);
+        assert_eq!(card_scale(tiny, &g, None, 3, UiSize::Normal), 1);
         // A host that sets none, or a desktop with a big grid scale, is as
         // before.
         let desk = (1280, 720);
-        assert_eq!(card_scale(desk, &Layout::fit((320, 180), desk), None, 0), 4);
-        assert_eq!(card_scale(desk, &Layout::fit((320, 180), desk), None, 2), 4);
+        assert_eq!(
+            card_scale(
+                desk,
+                &Layout::fit((320, 180), desk),
+                None,
+                0,
+                UiSize::Normal
+            ),
+            4
+        );
+        assert_eq!(
+            card_scale(
+                desk,
+                &Layout::fit((320, 180), desk),
+                None,
+                2,
+                UiSize::Normal
+            ),
+            4
+        );
     }
 
     #[test]
@@ -1030,11 +1180,19 @@ mod tests {
         let cards = every_card(&t);
         for (target, min) in [((1092, 614), 3), ((1170, 2532), 3), ((1280, 720), 2)] {
             let grid = Layout::fit((target.0 / 2, target.1 / 2), target);
-            let want = card_scale(target, &grid, None, min);
+            let want = card_scale(target, &grid, None, min, UiSize::Normal);
             for anchor in [Top, Bottom] {
                 for (name, _, image) in &cards {
-                    let c = CardLayout::fit(target, &grid, None, anchor, min, image.size)
-                        .unwrap_or_else(|| panic!("{name} fits {target:?}"));
+                    let c = CardLayout::fit(
+                        target,
+                        &grid,
+                        None,
+                        anchor,
+                        min,
+                        UiSize::Normal,
+                        image.size,
+                    )
+                    .unwrap_or_else(|| panic!("{name} fits {target:?}"));
                     assert_eq!(c.scale, want, "{name} {target:?} {anchor:?}");
                 }
             }
@@ -1045,8 +1203,8 @@ mod tests {
     fn a_bottom_anchored_card_sits_in_the_bottom_left() {
         let target = (1280, 720);
         let g = grid();
-        let top = CardLayout::fit(target, &g, None, Top, 0, (144, 80)).unwrap();
-        let c = CardLayout::fit(target, &g, None, Bottom, 0, (144, 80)).unwrap();
+        let top = CardLayout::fit(target, &g, None, Top, 0, UiSize::Normal, (144, 80)).unwrap();
+        let c = CardLayout::fit(target, &g, None, Bottom, 0, UiSize::Normal, (144, 80)).unwrap();
         assert_eq!(c.scale, top.scale);
         let (width, height) = (f64::from(c.size().0), f64::from(c.size().1));
         // Two card pixels in from the left and bottom edges, at its scale.
@@ -1065,7 +1223,8 @@ mod tests {
         assert!(top.contains(top_left.0, top_left.1));
         // A shorter card is lower, not at the same top, so it stays on the
         // edge.
-        let short = CardLayout::fit(target, &g, None, Bottom, 0, (144, 40)).unwrap();
+        let short =
+            CardLayout::fit(target, &g, None, Bottom, 0, UiSize::Normal, (144, 40)).unwrap();
         assert_eq!(short.scale, c.scale);
         assert_eq!(short.origin.1 + short.size().1 + 2 * short.scale, target.1);
     }
@@ -1074,8 +1233,16 @@ mod tests {
     fn a_palette_in_the_canvas_overrides_the_anchor() {
         let g = grid();
         let p = PaletteLayout::fit((1280, 720), &g, 9, 0, 4, 0);
-        let top = CardLayout::fit((1280, 720), &g, Some(&p), Top, 0, (144, 80));
-        let bottom = CardLayout::fit((1280, 720), &g, Some(&p), Bottom, 0, (144, 80));
+        let top = CardLayout::fit((1280, 720), &g, Some(&p), Top, 0, UiSize::Normal, (144, 80));
+        let bottom = CardLayout::fit(
+            (1280, 720),
+            &g,
+            Some(&p),
+            Bottom,
+            0,
+            UiSize::Normal,
+            (144, 80),
+        );
         assert!(top.is_some());
         assert_eq!(top, bottom);
     }
@@ -1085,31 +1252,65 @@ mod tests {
         let grid = Layout::fit((320, 180), (1280, 720));
         let palette = PaletteLayout::fit((1280, 720), &grid, 9, 0, 4, 0);
         // Too tall at scale 4 below the palette: shrinks, stays inside.
-        let card = CardLayout::fit((1280, 400), &grid, Some(&palette), Top, 0, (144, 100)).unwrap();
+        let card = CardLayout::fit(
+            (1280, 400),
+            &grid,
+            Some(&palette),
+            Top,
+            0,
+            UiSize::Normal,
+            (144, 100),
+        )
+        .unwrap();
         assert!(card.scale < 4);
         let (width, height) = card.size();
         assert!(card.origin.0 + width <= 1280 && card.origin.1 + height <= 400);
         // Bottom-anchored, it stays inside too.
-        let card = CardLayout::fit((1280, 400), &grid, None, Bottom, 0, (144, 100)).unwrap();
+        let card = CardLayout::fit(
+            (1280, 400),
+            &grid,
+            None,
+            Bottom,
+            0,
+            UiSize::Normal,
+            (144, 100),
+        )
+        .unwrap();
         let (width, height) = card.size();
         assert!(card.origin.0 + width <= 1280 && card.origin.1 + height <= 400);
         // Too small at scale 1: nothing.
         let grid = Layout::fit((320, 180), (160, 90));
         let palette = PaletteLayout::fit((160, 90), &grid, 9, 0, 4, 0);
         assert_eq!(
-            CardLayout::fit((160, 90), &grid, Some(&palette), Top, 0, (144, 100)),
+            CardLayout::fit(
+                (160, 90),
+                &grid,
+                Some(&palette),
+                Top,
+                0,
+                UiSize::Normal,
+                (144, 100)
+            ),
             None
         );
         assert_eq!(
-            CardLayout::fit((160, 90), &grid, None, Bottom, 0, (144, 100)),
+            CardLayout::fit(
+                (160, 90),
+                &grid,
+                None,
+                Bottom,
+                0,
+                UiSize::Normal,
+                (144, 100)
+            ),
             None
         );
         assert_eq!(
-            CardLayout::fit((0, 0), &grid, None, Top, 0, (144, 100)),
+            CardLayout::fit((0, 0), &grid, None, Top, 0, UiSize::Normal, (144, 100)),
             None
         );
         assert_eq!(
-            CardLayout::fit((1280, 720), &grid, None, Top, 0, (0, 0)),
+            CardLayout::fit((1280, 720), &grid, None, Top, 0, UiSize::Normal, (0, 0)),
             None
         );
     }

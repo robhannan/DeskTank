@@ -15,6 +15,7 @@ use desktank_sim::tools::{PaletteItem, Tool};
 use desktank_sim::{DeviceKinds, MaterialTable, PlantSpeciesTable, SpeciesTable};
 
 use crate::Layout;
+use crate::ui_size::UiSize;
 
 /// Palette pixels per slot side, including its 1-pixel frame.
 const SLOT: u32 = 10;
@@ -211,12 +212,16 @@ const BEZEL_ART_PX: u32 = 6;
 /// Handle length bounds in art pixels (matches `fs_lens_frame` in `tank.wgsl`).
 const MIN_HANDLE_ART_PX: u32 = 14;
 const MAX_HANDLE_ART_PX: u32 = 44;
+/// A UI size raises the bezel's art-pixel size only to this fraction of the
+/// target's shorter side (`min_dim / 48`).
+const MAX_BEZEL_DIVISOR: u32 = 48;
 
 impl MagnifierLayout {
     /// Places a circular magnifying glass for `m` over `grid` inside `target`
-    /// pixels. Returns `None` if `target` is empty or `m.zoom <= 1`.
+    /// pixels, its bezel and handle drawn at `ui`'s step of their usual
+    /// art-pixel size. Returns `None` if `target` is empty or `m.zoom <= 1`.
     #[must_use]
-    pub fn fit(target: (u32, u32), grid: &Layout, m: Magnifier) -> Option<Self> {
+    pub fn fit(target: (u32, u32), grid: &Layout, m: Magnifier, ui: UiSize) -> Option<Self> {
         if target.0 == 0 || target.1 == 0 || m.zoom <= 1 {
             return None;
         }
@@ -228,6 +233,9 @@ impl MagnifierLayout {
         } else {
             1
         };
+        // The step grows with the UI size only while the bezel stays a small
+        // part of the surface (the lens below is clamped to the rest).
+        let step = ui.apply(step).min(step.max(min_dim / MAX_BEZEL_DIVISOR));
         let pad = BEZEL_ART_PX * step;
         let max_diameter = min_dim.saturating_sub(2 * pad);
         if max_diameter < 4 {
@@ -1718,7 +1726,8 @@ mod tests {
                 Magnifier {
                     cell: (160, 90),
                     zoom: 1
-                }
+                },
+                UiSize::Normal
             ),
             None
         );
@@ -1729,7 +1738,8 @@ mod tests {
                 Magnifier {
                     cell: (160, 90),
                     zoom: 2
-                }
+                },
+                UiSize::Normal
             ),
             None
         );
@@ -1742,6 +1752,7 @@ mod tests {
                 cell: (160, 90),
                 zoom: 2,
             },
+            UiSize::Normal,
         )
         .unwrap();
         assert_eq!(m.lens_size, (288, 288));
@@ -1771,6 +1782,7 @@ mod tests {
                 cell: (1, 1),
                 zoom: 4,
             },
+            UiSize::Normal,
         )
         .unwrap();
         assert_eq!(corner.frame_origin, (0, 0));
@@ -1788,6 +1800,7 @@ mod tests {
                 cell: (319, 179),
                 zoom: 8,
             },
+            UiSize::Normal,
         )
         .unwrap();
         assert!(br.lens_origin.0 + br.lens_size.0 <= 1280);
@@ -1795,5 +1808,67 @@ mod tests {
         assert!(br.frame_origin.0 + br.frame_size.0 <= 1280);
         assert!(br.frame_origin.1 + br.frame_size.1 <= 720);
         assert_eq!(br.scale, 32);
+    }
+
+    #[test]
+    fn each_ui_size_steps_the_magnifier_bezel() {
+        let lens = |target: (u32, u32), ui| {
+            let grid = Layout::fit((320, 180), target);
+            MagnifierLayout::fit(
+                target,
+                &grid,
+                Magnifier {
+                    cell: (160, 90),
+                    zoom: 2,
+                },
+                ui,
+            )
+            .unwrap()
+        };
+        // 1280×720 draws the bezel at 2 target pixels per art pixel, 1920×1080
+        // at 3.
+        assert_eq!(
+            UiSize::ALL.map(|ui| lens((1280, 720), ui).step),
+            [2, 2, 3, 4]
+        );
+        assert_eq!(
+            UiSize::ALL.map(|ui| lens((1920, 1080), ui).step),
+            [2, 3, 5, 6]
+        );
+        // The glass itself and the zoom do not change.
+        for target in [(1280, 720), (1920, 1080)] {
+            let normal = lens(target, UiSize::Normal);
+            for ui in UiSize::ALL {
+                let l = lens(target, ui);
+                assert_eq!((l.radius, l.scale), (normal.radius, normal.scale), "{ui:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_larger_ui_size_keeps_the_magnifier_on_a_small_surface() {
+        // A 60-pixel target has no room to grow its bezel; a phone's can
+        // grow a little, and the frame stays inside the target.
+        for (target, most) in [((60, 60), 1), ((200, 150), 3), ((360, 640), 7)] {
+            let grid = Layout::fit((30, 30), target);
+            for ui in UiSize::ALL {
+                let Some(l) = MagnifierLayout::fit(
+                    target,
+                    &grid,
+                    Magnifier {
+                        cell: (15, 15),
+                        zoom: 2,
+                    },
+                    ui,
+                ) else {
+                    continue;
+                };
+                assert!(l.step <= most, "{target:?} {ui:?} step {}", l.step);
+                assert!(l.lens_origin.0 + l.lens_size.0 <= target.0);
+                assert!(l.lens_origin.1 + l.lens_size.1 <= target.1);
+                assert!(l.frame_origin.0 + l.frame_size.0 <= target.0);
+                assert!(l.frame_origin.1 + l.frame_size.1 <= target.1);
+            }
+        }
     }
 }

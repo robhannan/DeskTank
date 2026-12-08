@@ -19,6 +19,7 @@ use crate::plants::{self, PlantTints};
 use crate::post::{Offscreen, Post};
 use crate::ruler;
 use crate::sprites::{self, Atlas};
+use crate::ui_size::UiSize;
 use crate::{Gpu, timer::GpuTimer};
 use crate::{ornaments, palette};
 
@@ -120,6 +121,8 @@ pub struct Overlay {
     /// Advanced building: the bands in front of the active one are ghosted
     /// or hidden.
     pub building: Option<Building>,
+    /// The UI size, for the magnifier's bezel.
+    pub ui_size: UiSize,
 }
 
 /// Darkening of water at the floor relative to the surface.
@@ -1181,7 +1184,7 @@ impl Renderer {
 
         let lens_layout = overlay.magnifier.and_then(|m| {
             let grid = camera.map_or(layout, |v| v.magnifier_grid(size, &layout, m.cell));
-            MagnifierLayout::fit(size, &grid, m)
+            MagnifierLayout::fit(size, &grid, m, overlay.ui_size)
         });
         if let Some(ml) = lens_layout {
             #[allow(clippy::cast_precision_loss)] // target pixels

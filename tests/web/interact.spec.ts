@@ -1073,6 +1073,7 @@ test("settings persist across reloads", async ({ page }) => {
     sway: true,
     swayOnBattery: true,
     oled: false,
+    uiSize: "normal",
     ruler: false,
     building: false,
     buildingBand: 3,
@@ -1137,6 +1138,43 @@ test("OLED mode draws a true black background and persists", async ({ page }) =>
   await page.getByLabel("OLED mode (true black)").uncheck();
   expect(await page.evaluate(() => window.desktank.tank.oled())).toBe(false);
   await expect.poll(blackShare, { timeout: 30_000 }).toBeLessThan(0.05);
+  expect(errors).toEqual([]);
+});
+
+test("UI size steps the tank's cards and the palette and persists", async ({ page }) => {
+  const errors = watchErrors(page);
+  await open(page, "?backend=webgl2");
+  const zoom = () => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--ui-zoom"));
+  expect(await page.evaluate(() => window.desktank.tank.uiSize()), "normal by default").toBe(1);
+  expect(await zoom()).toBe("1");
+
+  await page.getByRole("button", { name: "Settings" }).click();
+  const size = page.locator("#set-ui-size");
+  await expect(size).toHaveValue("normal");
+  for (const [name, index, palette] of [["small", 0, "0.75"], ["large", 2, "1.5"], ["extra-large", 3, "2"]] as const) {
+    await size.selectOption(name);
+    expect(await page.evaluate(() => window.desktank.tank.uiSize()), name).toBe(index);
+    expect(await zoom(), name).toBe(palette);
+    expect(await page.evaluate(() => window.desktank.settings.uiSize), name).toBe(name);
+  }
+
+  await page.reload();
+  await expect(page.locator("body[data-ready]")).toBeAttached({ timeout: 30_000 });
+  expect(await page.evaluate(() => window.desktank.tank.uiSize()), "applies to the new tank").toBe(3);
+  expect(await zoom()).toBe("2");
+  await page.getByRole("button", { name: "Settings" }).click();
+  await expect(page.locator("#set-ui-size")).toHaveValue("extra-large");
+
+  // A size the page doesn't know falls back to normal; Defaults restores it.
+  await page.evaluate(() => localStorage.setItem("desktank.settings.v1", JSON.stringify({ uiSize: "huge" })));
+  await page.reload();
+  await expect(page.locator("body[data-ready]")).toBeAttached({ timeout: 30_000 });
+  expect(await page.evaluate(() => window.desktank.settings.uiSize)).toBe("normal");
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.locator("#set-ui-size").selectOption("large");
+  await page.getByRole("button", { name: "Defaults" }).click();
+  await expect(page.locator("#set-ui-size")).toHaveValue("normal");
+  expect(await page.evaluate(() => window.desktank.tank.uiSize())).toBe(1);
   expect(errors).toEqual([]);
 });
 

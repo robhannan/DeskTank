@@ -1064,6 +1064,23 @@ fn oled_mode_is_off_by_default_and_toggles() {
 }
 
 #[test]
+fn ui_size_defaults_to_normal_round_trips_and_wants_one_frame() {
+    let mut t = tank();
+    assert_eq!(t.ui_size(), 1);
+    let _ = t.frame(0.0);
+    for index in 0..4 {
+        t.set_ui_size(index);
+        assert_eq!(t.ui_size(), index);
+    }
+    // A step the page doesn't know reads as normal.
+    t.set_ui_size(9);
+    assert_eq!(t.ui_size(), 1);
+    t.set_ui_size(2);
+    assert_ne!(t.frame(0.0) & FRAME_WANTED, 0, "the change redraws once");
+    assert!(!t.save_needed(), "a render setting isn't a tank edit");
+}
+
+#[test]
 fn ruler_is_off_by_default_and_toggles() {
     let mut t = tank();
     assert!(!t.ruler());

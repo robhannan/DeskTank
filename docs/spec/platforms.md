@@ -505,6 +505,11 @@ over the keyguard while charging).
   over JNI. The Activity and Dream read them when they start. The
   launcher still accepts `--ez oled true` or `--ez oled false` from adb
   to set and save OLED mode for testing.
+- **UI size** (§2.6, Normal by default): a Settings choice row under Scale
+  steps the HUD (palette, species and inspect cards, magnifier bezel) and
+  the Activity's menu button, saved in `SharedPreferences` (`ui_size`, the
+  step 0 to 3). It changes only the HUD, so it applies at once with no
+  new-tank confirmation, through the same JNI path as OLED mode.
 - **Persistence**: one shared tank across the modes (D10): the same
   envelope and payload as §2.6, through `SaveStore` with the tank name
   `main` in the `tanks` subdirectory of `Context.getFilesDir()` (passed in

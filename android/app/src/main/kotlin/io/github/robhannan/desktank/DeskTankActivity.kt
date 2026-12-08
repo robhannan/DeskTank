@@ -32,6 +32,9 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
     private var safeArea = SafeArea()
     private data class SafeArea(val left: Int = 0, val top: Int = 0, val right: Int = 0, val bottom: Int = 0)
     private lateinit var menuButton: ImageButton
+    private lateinit var menuPosition: FrameLayout.LayoutParams
+    private var cutoutTop = 0
+    private var cutoutEnd = 0
     private val settings by lazy {
         TankSettings(
             this,
@@ -56,6 +59,7 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
             (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
         val freshIntent = intent.takeIf { fresh }
         Native.applyOled(this, token, freshIntent)
+        Native.applyUiSize(this, token)
         Native.applyEasyMode(this, token)
         requestedOrientation = requestTankOrientation(freshIntent?.getStringExtra("tank_shape"))
         allowCutout()
@@ -83,9 +87,7 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
             setOnTouchListener { _, event -> handleTouch(event) }
         }
         // Pixel art at a whole scale: no padding, background or scaling to blur it.
-        val icon = menuIcon()
         val button = ImageButton(this).apply {
-            setImageBitmap(icon)
             background = null
             setPadding(0, 0, 0, 0)
             scaleType = ImageView.ScaleType.CENTER
@@ -95,22 +97,19 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
             visibility = if (settings.isOpen || palette.isOpen) View.INVISIBLE else View.VISIBLE
         }
         menuButton = button
-        // At least a 48 dp touch target; the art stays centred at its whole-pixel scale.
-        val buttonSize = maxOf(icon.width, dp(48))
-        val position = FrameLayout.LayoutParams(buttonSize, buttonSize, Gravity.TOP or Gravity.END)
-        val margin = dp(if (television) 32 else 12)
-        position.topMargin = margin
-        position.marginEnd = margin
+        val position = FrameLayout.LayoutParams(0, 0, Gravity.TOP or Gravity.END)
+        menuPosition = position
+        refreshMenuButton()
         setContentView(FrameLayout(this).apply {
             addView(tank, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             addView(button, position)
             setOnApplyWindowInsetsListener { view, insets ->
                 val safe = readSafeArea(insets)
                 val end = if (view.layoutDirection == View.LAYOUT_DIRECTION_RTL) safe.left else safe.right
-                if (position.topMargin != margin + safe.top || position.marginEnd != margin + end) {
-                    position.topMargin = margin + safe.top
-                    position.marginEnd = margin + end
-                    button.layoutParams = position
+                if (cutoutTop != safe.top || cutoutEnd != end) {
+                    cutoutTop = safe.top
+                    cutoutEnd = end
+                    refreshMenuButton()
                 }
                 if (safeArea != safe) {
                     safeArea = safe
@@ -120,6 +119,20 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
             }
             requestApplyInsets()
         })
+    }
+
+    /** Draws the menu button at the saved UI size, like the HUD's palette. */
+    private fun refreshMenuButton() {
+        val icon = menuIcon(Native.uiSize(this))
+        menuButton.setImageBitmap(icon)
+        // At least a 48 dp touch target; the art stays centred at its whole-pixel scale.
+        val buttonSize = maxOf(icon.width, dp(48))
+        val margin = dp(if (television) 32 else 12)
+        menuPosition.width = buttonSize
+        menuPosition.height = buttonSize
+        menuPosition.topMargin = margin + cutoutTop
+        menuPosition.marginEnd = margin + cutoutEnd
+        menuButton.layoutParams = menuPosition
     }
 
     private fun allowCutout() {
@@ -162,6 +175,8 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
     /** The palette or settings window opened or closed: hide the button, and take Back while one is up. */
     private fun modalChanged(@Suppress("UNUSED_PARAMETER") open: Boolean) {
         val modal = settings.isOpen || palette.isOpen
+        // The UI size may have changed in Settings while the button was hidden.
+        if (!modal) refreshMenuButton()
         menuButton.visibility = if (modal) View.INVISIBLE else View.VISIBLE
         updateBack()
     }
@@ -233,6 +248,7 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         super.onNewIntent(intent)
         setIntent(intent)
         Native.applyOled(this, token, intent)
+        Native.applyUiSize(this, token)
         Native.applyEasyMode(this, token)
         requestTankOrientation(intent.getStringExtra("tank_shape"))
         if (intent.getBooleanExtra(OPEN_SETTINGS, false)) {

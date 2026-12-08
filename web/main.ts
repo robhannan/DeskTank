@@ -104,8 +104,13 @@ const NOTICE_MS = 6000;
 // Depth bands (D21): 0 is the front glass; advanced building starts mid-tank.
 const BUILDING_BANDS = 8;
 const BUILDING_BAND_DEFAULT = 3;
+// The UI size steps, smallest first: the names stored in settings, in the
+// order of the tank's `setUiSize` index, and the palette's zoom at each (the
+// tank's cards take the same step in Rust).
+const UI_SIZES = ["small", "normal", "large", "extra-large"] as const;
+const UI_ZOOM = [0.75, 1, 1.5, 2] as const;
 const DEFAULTS: Readonly<Settings> = Object.freeze({
-  scale: 0, fps: "auto", field: "", avoidCursor: false, easyMode: false, catchUp: false, sway: false, swayOnBattery: false, oled: false, ruler: false, building: false, buildingBand: BUILDING_BAND_DEFAULT, buildingFront: "ghost", stats: true, seed: 1, radius: 3, timeRatio: 1,
+  scale: 0, fps: "auto", field: "", avoidCursor: false, easyMode: false, catchUp: false, sway: false, swayOnBattery: false, oled: false, uiSize: "normal", ruler: false, building: false, buildingBand: BUILDING_BAND_DEFAULT, buildingFront: "ghost", stats: true, seed: 1, radius: 3, timeRatio: 1,
 });
 
 const params = new URLSearchParams(location.search);
@@ -310,6 +315,7 @@ function loadSettings(): Settings {
     sway: saved.sway === true,
     swayOnBattery: saved.swayOnBattery === true,
     oled: saved.oled === true,
+    uiSize: typeof saved.uiSize === "string" && (UI_SIZES as readonly string[]).includes(saved.uiSize) ? saved.uiSize : DEFAULTS.uiSize,
     ruler: saved.ruler === true,
     building: saved.building === true,
     buildingBand: int(saved.buildingBand, 0, BUILDING_BANDS - 1, DEFAULTS.buildingBand),
@@ -346,6 +352,8 @@ function showSettings() {
   $<HTMLInputElement>("set-sway").checked = settings.sway;
   $<HTMLInputElement>("set-sway-on-battery").checked = settings.swayOnBattery;
   $<HTMLInputElement>("set-oled").checked = settings.oled;
+  $<HTMLSelectElement>("set-ui-size").value = settings.uiSize;
+  showUiSize();
   $<HTMLInputElement>("set-ruler").checked = settings.ruler;
   $<HTMLInputElement>("set-building").checked = settings.building;
   $<HTMLInputElement>("set-stats").checked = settings.stats;
@@ -362,6 +370,7 @@ function showSettings() {
     tank.setSway(settings.sway);
     tank.setAllowSwayOnBattery(settings.swayOnBattery);
     tank.setOled(settings.oled);
+    tank.setUiSize(uiSizeIndex());
     tank.setRuler(settings.ruler);
     tank.setBuilding(settings.building, settings.buildingBand, settings.buildingFront === "hide");
     // The New tank preview shows its own draft, not the saved settings.
@@ -1951,6 +1960,16 @@ function showFlip() {
   }
 }
 
+function uiSizeIndex(): number {
+  return Math.max(0, (UI_SIZES as readonly string[]).indexOf(settings.uiSize));
+}
+
+// The DOM palette follows the UI size by zoom; the tank's cards and
+// magnifier bezel take the step in Rust (`setUiSize`).
+function showUiSize() {
+  document.documentElement.style.setProperty("--ui-zoom", String(UI_ZOOM[uiSizeIndex()]));
+}
+
 // Advanced building: the band indicator (1 is the front glass) and its
 // controls, shown while the setting is on.
 function showBuilding() {
@@ -2450,6 +2469,7 @@ function wireSettings(resetTank: () => void) {
   $("set-sway").addEventListener("change", (e) => update({ sway: checkedOf(e) }));
   $("set-sway-on-battery").addEventListener("change", (e) => update({ swayOnBattery: checkedOf(e) }));
   $("set-oled").addEventListener("change", (e) => update({ oled: checkedOf(e) }));
+  $("set-ui-size").addEventListener("change", (e) => update({ uiSize: valueOf(e) }));
   $("set-ruler").addEventListener("change", (e) => update({ ruler: checkedOf(e) }));
   $("set-building").addEventListener("change", (e) => update({ building: checkedOf(e) }));
   $("set-stats").addEventListener("change", (e) => {

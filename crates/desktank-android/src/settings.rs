@@ -2,7 +2,9 @@
 
 use std::collections::HashSet;
 
-use desktank_render::{SettingsContent, SettingsEvent, SettingsKey, SettingsRow, SettingsRowKind};
+use desktank_render::{
+    SettingsContent, SettingsEvent, SettingsKey, SettingsRow, SettingsRowKind, UiSize,
+};
 
 use crate::touch::{Point, TOUCH_SLOP, TouchEvent};
 
@@ -48,6 +50,16 @@ pub(super) fn parse(spec: &str) -> Result<SettingsContent, usize> {
         title: title.into(),
         rows,
     })
+}
+
+/// The UI size the shim saved as `index` (its position among the steps,
+/// small first); the usual size for anything it doesn't know, so a
+/// preference from another version never breaks the HUD.
+pub(super) fn ui_size(index: i32) -> UiSize {
+    usize::try_from(index)
+        .ok()
+        .and_then(UiSize::from_index)
+        .unwrap_or_default()
 }
 
 /// Android `KeyEvent` codes accepted by the window.
@@ -207,6 +219,18 @@ mod tests {
             ),
         ] {
             assert_eq!(parse(spec), Err(line), "{spec:?}");
+        }
+    }
+
+    #[test]
+    fn the_saved_ui_size_index_round_trips_and_unknown_ones_read_as_normal() {
+        for size in UiSize::ALL {
+            let saved = i32::try_from(size.index()).unwrap();
+            assert_eq!(ui_size(saved), size);
+        }
+        assert_eq!(ui_size(1), UiSize::Normal, "the default the shim saves");
+        for unknown in [-1, 4, 99, i32::MAX, i32::MIN] {
+            assert_eq!(ui_size(unknown), UiSize::Normal, "{unknown}");
         }
     }
 
