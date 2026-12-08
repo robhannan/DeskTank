@@ -236,7 +236,7 @@ test("Settings opens from the palette's gear slot and its toggles persist", asyn
   const initial = await captureSettings(device, "settings", ({ focusY }) => focusY !== undefined);
   const moved = await logcatTime();
   if (!television) await key("DPAD_DOWN"); // Orientation is available on phones.
-  await key("DPAD_DOWN", "DPAD_DOWN");
+  await key("DPAD_DOWN", "DPAD_DOWN", "DPAD_DOWN"); // New tank, Rendering backend, Easy mode
   await waitForLog(moved, settingsLine("focus easy_mode"), SLOW, "the focus on Easy mode");
   const focused = await captureSettings(device, "settings-easy-focus", ({ focusY }) =>
     focusY !== undefined && initial.focusY !== undefined && focusY > initial.focusY,
@@ -263,7 +263,7 @@ test("Settings opens from the palette's gear slot and its toggles persist", asyn
   await captureSettings(device, "settings-reopened");
   expect(await readPrefs()).toContain('<boolean name="easy_mode" value="true"');
   if (!television) await key("DPAD_DOWN");
-  await key("DPAD_DOWN", "DPAD_DOWN", "ENTER");
+  await key("DPAD_DOWN", "DPAD_DOWN", "DPAD_DOWN", "ENTER");
   await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<boolean name="easy_mode" value="false"');
 
   await key("DPAD_DOWN", "DPAD_CENTER");
@@ -299,7 +299,7 @@ test("Dream settings opens over the tank and saves scale and backend for the nex
   const chooseSix = async () => {
     await key("DPAD_LEFT");
     await captureSettings(device, "scale-confirm", isConfirm);
-    await key("DPAD_LEFT", "DPAD_DOWN", "DPAD_CENTER");
+    await key("DPAD_LEFT", "DPAD_DOWN", "DPAD_DOWN", "DPAD_CENTER");
     await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<int name="pending_scale" value="6"');
   };
   await chooseSix();
@@ -312,7 +312,7 @@ test("Dream settings opens over the tank and saves scale and backend for the nex
 
   await chooseSix();
   if (!television) await key("DPAD_DOWN");
-  await key("DPAD_DOWN", "DPAD_RIGHT");
+  await key("DPAD_DOWN", "DPAD_DOWN", "DPAD_RIGHT");
   await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<string name="backend">vulkan</string>');
 
   await shell("am", "force-stop", PACKAGE);
@@ -362,14 +362,14 @@ test("confirming an in-app scale change replaces the tank while the Activity sta
 
   await key("DPAD_LEFT");
   await captureSettings(device, "scale-live-confirm", isConfirm);
-  await key("DPAD_DOWN", "DPAD_DOWN", "DPAD_CENTER");
+  await key("DPAD_DOWN", "DPAD_DOWN", "DPAD_DOWN", "DPAD_CENTER");
   await captureSettings(device, "scale-live-canceled", isList);
-  expect(await readPrefs()).not.toMatch(/name="(?:pending_)?scale"/);
+  expect(await readPrefs()).not.toMatch(/name="(?:pending_(?:scale|preset)|scale)"/);
 
   await key("DPAD_LEFT");
   await captureSettings(device, "scale-live-confirm", isConfirm);
   const confirmed = await logcatTime();
-  await key("DPAD_DOWN", "DPAD_CENTER");
+  await key("DPAD_DOWN", "DPAD_DOWN", "DPAD_CENTER");
   await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<int name="scale" value="8"');
   expect(await readPrefs()).not.toContain("pending_scale");
   await waitForLog(confirmed, / I DeskTank\s*: new tank: .*\/main-\d+\.dtank/,
@@ -419,7 +419,7 @@ test("phone Settings confirms tank rotation and restores the saved orientation",
   await key("DPAD_DOWN", "DPAD_RIGHT");
   await captureSettings(device, "orientation-confirm", isConfirm);
   const portrait = await logcatTime();
-  await key("DPAD_DOWN", "DPAD_CENTER");
+  await key("DPAD_DOWN", "DPAD_DOWN", "DPAD_CENTER");
   const tallFrame = await waitForFirstFrame("App", portrait, 30_000);
   expect(tallFrame.height).toBeGreaterThan(tallFrame.width);
   expect(await shell("run-as", PACKAGE, "find", "files/tanks", "-name", "*.dtank"))
@@ -434,8 +434,246 @@ test("phone Settings confirms tank rotation and restores the saved orientation",
   await captureSettings(device, "orientation-confirm-wide",
     (window) => windowHeight(window) < windowHeight(portraitList));
   const landscape = await logcatTime();
-  await key("DPAD_DOWN", "DPAD_CENTER");
+  await key("DPAD_DOWN", "DPAD_DOWN", "DPAD_CENTER");
   const wideFrame = await waitForFirstFrame("App", landscape, 30_000);
   expect(wideFrame.width).toBeGreaterThan(wideFrame.height);
+  expect(await recordedFatals(opened)).toEqual([]);
+});
+
+// The New tank picker tests below wait on the host's log, not on screenshots:
+// a CI TV emulator draws a frame every 3 to 4 s and shows it later still, so
+// each screenshot poll costs tens of seconds. Phones need one capture per row
+// they tap, since a touch has to find the row; a D-pad needs none.
+interface Picker {
+  television: boolean;
+  opened: string;
+  tapRow: (window: SettingsWindow) => Promise<void>;
+  confirmRow: () => Promise<SettingsWindow>;
+  cycle: () => Promise<void>;
+}
+
+async function openNewTankPicker(device: Device): Promise<Picker> {
+  const television = await isTelevision();
+  expect(await shell("pm", "clear", PACKAGE)).toContain("Success");
+  const opened = await logcatTime();
+  expect(await shell("am", "start", "-W", "-n", ACTIVITY, "--ez", "open_settings", "true"))
+    .toContain("Status: ok");
+  const surface = await waitForFirstFrame("App", opened, 30_000);
+  await waitForLog(opened, settingsLine("focus scale"), SLOW, "the settings window opened on Scale");
+  const list = television
+    ? undefined
+    : await captureSettings(device, "preset-settings-list", ({ focusY }) => focusY !== undefined);
+  const tapRow = async (window: SettingsWindow) => {
+    if (window.focusY === undefined) throw new Error("no focused row to tap");
+    await shell(
+      "input",
+      "tap",
+      String(Math.floor(surface.width / 2)),
+      String(Math.floor(window.focusY * surface.height / window.imageHeight)),
+    );
+  };
+  const confirmRow = () => captureSettings(device, "preset-picker", (window) =>
+    list !== undefined && windowHeight(window) < windowHeight(list) && window.focusY !== undefined);
+
+  const moved = await logcatTime();
+  if (!television) await key("DPAD_DOWN");
+  await key("DPAD_DOWN");
+  await waitForLog(moved, settingsLine("focus new_tank"), SLOW, "the focus on New tank");
+  if (television) {
+    await key("DPAD_CENTER");
+  } else {
+    const entry = await captureSettings(device, "new-tank-entry", ({ focusY }) =>
+      focusY !== undefined && list?.focusY !== undefined && focusY > list.focusY);
+    await tapRow(entry);
+  }
+  await waitForLog(moved, settingsLine("focus preset"), SLOW, "the New tank picker opened on Preset");
+  let presetRow: SettingsWindow | undefined;
+  if (!television) presetRow = await confirmRow();
+  // A touch or the D-pad moves the Preset row on by one.
+  const cycle = async () => {
+    if (television) await key("DPAD_RIGHT");
+    else if (presetRow) await tapRow(presetRow);
+  };
+  return { television, opened, tapRow, confirmRow, cycle };
+}
+
+// Picks Nature in the open picker (it opens on Empty) and confirms, resolving
+// with the generated tank's size once the host has saved it.
+async function startNatureTank(device: Device, picker: Picker): Promise<string> {
+  await picker.cycle();
+  // Step through Iwagumi, Dutch, Artificial, Empty and back to Nature.
+  await key("DPAD_RIGHT", "DPAD_RIGHT", "DPAD_RIGHT", "DPAD_RIGHT", "DPAD_RIGHT");
+  const startFocus = await logcatTime();
+  await key("DPAD_DOWN");
+  await waitForLog(startFocus, settingsLine("focus start"), SLOW, "the focus on Start new tank");
+  const confirmed = await logcatTime();
+  if (picker.television) {
+    await key("DPAD_CENTER");
+  } else {
+    const startRow = await captureSettings(device, "preset-nature-start", ({ focusY }) => focusY !== undefined);
+    await picker.tapRow(startRow);
+  }
+  await waitForLog(confirmed, / I DeskTank\s*: tank preset: nature \(\d+x\d+ cells\)/,
+    SLOW, "the Nature preset generated");
+  await waitForLog(confirmed, / I DeskTank\s*: new tank: .*\/main-\d+\.dtank/,
+    SLOW, "the Nature preset saved");
+  const match = / I DeskTank\s*: tank preset: nature \((\d+x\d+) cells\)/.exec((await logcat(confirmed)).main);
+  expect(match).not.toBeNull();
+  return match![1];
+}
+
+const hasPlants = (image: ReturnType<typeof decodePng>) => {
+  let green = 0;
+  let total = 0;
+  for (let y = 0; y < image.height; y += 4) {
+    for (let x = 0; x < image.width; x += 4) {
+      const o = (y * image.width + x) * 4;
+      const [r, g, b] = [image.rgba[o], image.rgba[o + 1], image.rgba[o + 2]];
+      total++;
+      if (g >= r + 15 && g >= b + 15) green++;
+    }
+  }
+  return total > 0 && green / total > 0.002;
+};
+
+const showsNature = async (device: Device, file: string | undefined) => {
+  const shot = await device.takeScreenshot();
+  if (!shot.success) throw new Error(`screenshot failed: ${shot.errorMessage}`);
+  if (file) await writeFile(`${OUT}/${file}.png`, shot.data);
+  const image = decodePng(shot.data);
+  const { water, sand } = tankShares(image);
+  return water >= 0.3 && sand < 0.05 && hasPlants(image)
+    ? "nature"
+    : `water ${water.toFixed(3)}, sand ${sand.toFixed(3)}, plants ${hasPlants(image)}`;
+};
+
+// Tapsmith runs a test body for the longest of 3x the action timeout and a
+// describe's `test.use({ timeout })`, so the scope's value must exceed 180 s
+// to matter. Each test stays well inside the default; this is headroom for the
+// slowest CI runs.
+test.describe("New tank with a preset", () => {
+  test.use({ timeout: 300_000 });
+
+  test("Settings New tank Back keeps the tank and takes no backup", async ({ device }) => {
+    const picker = await openNewTankPicker(device);
+    await picker.cycle();
+    const canceled = await logcatTime();
+    await key("BACK");
+    // Back closes the picker, and Settings opens again on Scale.
+    await waitForLog(canceled, settingsLine("open"), SLOW, "Settings reopened after Back");
+    const { main } = await logcat(picker.opened);
+    expect(main).not.toMatch(/tank backup: .*before-preset-change/);
+    expect(main).not.toMatch(/tank preset:/);
+    expect(await recordedFatals(picker.opened)).toEqual([]);
+  });
+
+  test("Settings New tank picks Nature at the current scale and shape", async ({ device }) => {
+    const picker = await openNewTankPicker(device);
+    await startNatureTank(device, picker);
+    expect(await shell("run-as", PACKAGE, "find", "files/tanks", "-name", "*.dtank"))
+      .toMatch(/before-preset-change-\d+\.dtank/);
+    expect(await readPrefs()).not.toMatch(/name="(?:pending_(?:scale|preset)|scale)"/);
+
+    await key("BACK");
+    await expect(device.getByDescription("Tank menu")).toBeVisible({ timeout: SLOW });
+    await expect.poll(() => showsNature(device, "preset-nature-tank"), { timeout: SLOW }).toBe("nature");
+    expect(await recordedFatals(picker.opened)).toEqual([]);
+  });
+
+  test("a Nature tank from New tank persists on reopen", async ({ device }) => {
+    const picker = await openNewTankPicker(device);
+    const cells = await startNatureTank(device, picker);
+    await key("BACK");
+    await waitForLog(picker.opened, settingsLine("close"), SLOW, "Settings closed");
+
+    // Reopening keeps the exact Nature grid and layout instead of a stocked sand tank.
+    await shell("am", "force-stop", PACKAGE);
+    const relaunched = await logcatTime();
+    expect(await shell("am", "start", "-W", "-n", ACTIVITY)).toContain("Status: ok");
+    await waitForFirstFrame("App", relaunched, 30_000);
+    await waitForLog(relaunched, new RegExp(` I DeskTank\\s*: loaded tank ${cells} cells`),
+      SLOW, "the Nature tank reloaded at its original dimensions");
+    await expect.poll(() => showsNature(device, undefined), { timeout: SLOW }).toBe("nature");
+    expect(await recordedFatals(picker.opened)).toEqual([]);
+  });
+
+  // An empty tank draws no more frames once it shows, and a slow CI display
+  // can lag the last frames behind it for good, so a screenshot is no proof
+  // here: the host's log and the saved tank are.
+  test("Settings New tank with Empty clears the tank at the current scale and shape", async ({ device }) => {
+    const picker = await openNewTankPicker(device);
+    const replaced = await logcatTime();
+    await key("DPAD_DOWN");
+    await waitForLog(replaced, settingsLine("focus start"), SLOW, "the focus on Start new tank");
+    if (picker.television) {
+      await key("DPAD_CENTER");
+    } else {
+      const startRow = await captureSettings(device, "preset-empty-start", ({ focusY }) => focusY !== undefined);
+      await picker.tapRow(startRow);
+    }
+    await waitForLog(replaced, / I DeskTank\s*: tank preset: empty \(\d+x\d+ cells\)/,
+      SLOW, "the Empty preset generated");
+    await waitForLog(replaced, / I DeskTank\s*: new tank: .*\/main-\d+\.dtank/,
+      SLOW, "the Empty tank saved");
+    const { main } = await logcat(replaced);
+    // A stocked tank saves at tens of KiB; nothing but water, a few.
+    const size = / I DeskTank\s*: new tank: .*\/main-\d+\.dtank \((\d+) KiB/.exec(main);
+    expect(size).not.toBeNull();
+    expect(Number(size![1])).toBeLessThan(8);
+    expect(await shell("run-as", PACKAGE, "find", "files/tanks", "-name", "*.dtank"))
+      .toMatch(/before-preset-change-\d+\.dtank/);
+
+    await key("BACK");
+    await waitForLog(replaced, settingsLine("close"), SLOW, "Settings closed");
+    await expect(device.getByDescription("Tank menu")).toBeVisible({ timeout: SLOW });
+    expect(await recordedFatals(picker.opened)).toEqual([]);
+  });
+});
+
+test("Scale and Orientation confirmations can apply a preset in one replacement", async ({ device }) => {
+  const television = await isTelevision();
+  expect(await shell("pm", "clear", PACKAGE)).toContain("Success");
+  const opened = await logcatTime();
+  expect(await shell("am", "start", "-W", "-n", ACTIVITY, "--ez", "open_settings", "true"))
+    .toContain("Status: ok");
+  await waitForFirstFrame("App", opened, 30_000);
+  await waitForLog(opened, settingsLine("focus scale"), SLOW, "the settings window opened on Scale");
+  const list = await captureSettings(device, "confirm-preset-list");
+  const isConfirm = (window: SettingsWindow) => windowHeight(window) < windowHeight(list);
+
+  // Change Scale to 8x and step Preset from Starter -> Empty -> Nature -> Iwagumi.
+  await key("DPAD_LEFT");
+  await captureSettings(device, "confirm-scale-iwagumi", isConfirm);
+  const scalePreset = await logcatTime();
+  await key("DPAD_DOWN");
+  await waitForLog(scalePreset, settingsLine("focus preset"), SLOW, "Preset focus in Scale confirmation");
+  await key("DPAD_RIGHT", "DPAD_RIGHT", "DPAD_RIGHT");
+  const scaleConfirm = await logcatTime();
+  await key("DPAD_DOWN", "DPAD_CENTER");
+  await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<int name="scale" value="8"');
+  await waitForLog(scaleConfirm, / I DeskTank\s*: tank preset: iwagumi \(\d+x\d+ cells\)/,
+    SLOW, "Iwagumi applied with Scale");
+  const scaleLog = (await logcat(scaleConfirm)).main;
+  expect(scaleLog.match(/tank backup: .*before-scale-change/g)?.length).toBe(1);
+  expect(scaleLog).not.toMatch(/tank backup: .*before-preset-change/);
+  expect(scaleLog.match(/new tank: .*\/main-\d+\.dtank/g)?.length).toBe(1);
+
+  if (!television) {
+    // Change Orientation to Portrait and step Preset from Starter -> Empty -> Nature -> Iwagumi -> Dutch.
+    const orientConfirm = await logcatTime();
+    await key("DPAD_DOWN", "DPAD_RIGHT");
+    await captureSettings(device, "confirm-orient-dutch", isConfirm);
+    const orientPreset = await logcatTime();
+    await key("DPAD_DOWN");
+    await waitForLog(orientPreset, settingsLine("focus preset"), SLOW, "Preset focus in Orientation confirmation");
+    await key("DPAD_RIGHT", "DPAD_RIGHT", "DPAD_RIGHT", "DPAD_RIGHT");
+    await key("DPAD_DOWN", "DPAD_CENTER");
+    const tallFrame = await waitForFirstFrame("App", orientConfirm, 30_000);
+    expect(tallFrame.height).toBeGreaterThan(tallFrame.width);
+    const orientLog = (await logcat(orientConfirm)).main;
+    expect(orientLog.match(/tank preset: dutch \(\d+x\d+ cells\)/g)?.length).toBe(1);
+    expect(orientLog.match(/tank backup: .*before-shape-change/g)?.length).toBe(1);
+    expect(orientLog.match(/new tank: .*\/main-\d+\.dtank/g)?.length).toBe(1);
+  }
   expect(await recordedFatals(opened)).toEqual([]);
 });

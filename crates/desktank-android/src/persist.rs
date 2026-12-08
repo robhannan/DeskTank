@@ -10,7 +10,9 @@ use desktank_platform::SaveStore;
 use desktank_sim::{MaterialTable, World, save};
 
 #[cfg(any(target_os = "android", test))]
-use crate::{Grid, NewWorldError, new_world};
+use crate::{Grid, NewWorldError, SEED, new_world};
+#[cfg(any(target_os = "android", test))]
+use desktank_sim::{NewTankConfig, TankPreset, WorldConfig, WorldError};
 
 /// Time between autosaves while a tank is drawing.
 pub const AUTOSAVE: Duration = Duration::from_mins(5);
@@ -19,6 +21,9 @@ const TANK: &str = "main";
 pub(crate) const BEFORE_SHAPE_CHANGE: &str = "before-shape-change";
 #[cfg(any(target_os = "android", test))]
 pub(crate) const BEFORE_SCALE_CHANGE: &str = "before-scale-change";
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) const BEFORE_PRESET_CHANGE: &str = "before-preset-change";
 
 /// Saved tank, ownership lock and autosave deadline.
 pub struct Persistence {
@@ -165,6 +170,33 @@ pub(crate) fn start_world(saved: Option<World>, grid: Grid) -> Result<World, New
         world.tick_count()
     );
     Ok(world)
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn preset_world(
+    preset: TankPreset,
+    (width, height): (usize, usize),
+    current: Option<&World>,
+    easy_mode: Option<bool>,
+) -> Result<World, WorldError> {
+    let mut config = NewTankConfig {
+        world: WorldConfig {
+            width,
+            height,
+            seed: SEED,
+            ..WorldConfig::default()
+        },
+        preset,
+        easy_mode: easy_mode
+            .or_else(|| current.map(World::easy_mode))
+            .unwrap_or_default(),
+        ..NewTankConfig::default()
+    };
+    if let Some(world) = current {
+        config.population_cap = u16::try_from(world.creature_cap()).unwrap_or(u16::MAX);
+        config.time_ratio = world.time_ratio();
+    }
+    config.build()
 }
 
 #[cfg(test)]
@@ -357,5 +389,80 @@ mod tests {
         drop(persist);
         let mut reopened = Persistence::open(&dir.0, Duration::ZERO).unwrap();
         assert_eq!(reopened.load().unwrap().state_hash(), world.state_hash());
+    }
+
+    #[test]
+    fn preset_world_builds_every_layout_preserving_dimensions_and_settings() {
+        let mut current = new_world(tv_grid(640, 360)).unwrap();
+        current.set_easy_mode(true);
+        current.set_creature_cap(42);
+        current.set_time_ratio(3.5);
+
+        for &preset in TankPreset::ALL {
+            let built = preset_world(preset, (200, 120), Some(&current), None).unwrap();
+            assert_eq!((built.width(), built.height()), (200, 120));
+            assert!(built.easy_mode());
+            assert_eq!(built.creature_cap(), 42);
+            assert!((built.time_ratio() - 3.5).abs() < f32::EPSILON);
+
+            let override_easy =
+                preset_world(preset, (120, 200), Some(&current), Some(false)).unwrap();
+            assert_eq!((override_easy.width(), override_easy.height()), (120, 200));
+            assert!(!override_easy.easy_mode());
+
+            match preset {
+                TankPreset::Empty => {
+                    assert_eq!(built.bodies().count(), 0);
+                    assert_eq!(built.devices().count(), 0);
+                    assert_eq!(built.plants().count(), 0);
+                }
+                TankPreset::Nature | TankPreset::Iwagumi | TankPreset::Dutch => {
+                    assert!(built.plants().count() > 0, "{preset:?} should have plants");
+                }
+                TankPreset::Artificial => {
+                    assert!(built.bodies().count() > 0);
+                    assert!(built.devices().count() > 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn preset_change_backs_up_prior_tank_and_keeps_it_if_backup_fails() {
+        let dir = TempDir::new("preset-change");
+        let mut persist = Persistence::open(&dir.0, Duration::ZERO).unwrap();
+        let initial = new_world(tv_grid(640, 360)).unwrap();
+        persist.save(&initial, "initial tank", Duration::ZERO);
+
+        let nature = preset_world(
+            TankPreset::Nature,
+            (initial.width(), initial.height()),
+            Some(&initial),
+            Some(true),
+        )
+        .unwrap();
+        let backup = persist
+            .backup_for_change(&initial, BEFORE_PRESET_CHANGE)
+            .unwrap();
+        assert!(backup.ends_with("before-preset-change-0000000001.dtank"));
+        persist.save_replacement(&nature, Duration::ZERO).unwrap();
+
+        let mut reopened = Persistence::open(&dir.0, Duration::ZERO).unwrap();
+        assert_eq!(reopened.load().unwrap().state_hash(), nature.state_hash());
+        assert_eq!(
+            decode(&fs::read(backup).unwrap()).unwrap().state_hash(),
+            initial.state_hash()
+        );
+
+        // If another process holds the lock, backup fails and the saved Nature tank stays intact.
+        let non_owner = Persistence::open(&dir.0, Duration::ZERO).unwrap();
+        assert!(
+            non_owner
+                .backup_for_change(&nature, BEFORE_PRESET_CHANGE)
+                .is_err()
+        );
+        drop(reopened);
+        let mut check = Persistence::open(&dir.0, Duration::ZERO).unwrap();
+        assert_eq!(check.load().unwrap().state_hash(), nature.state_hash());
     }
 }

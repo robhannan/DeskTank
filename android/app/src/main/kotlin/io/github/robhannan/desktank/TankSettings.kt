@@ -21,10 +21,14 @@ internal class TankSettings(
     private val television: Boolean,
     private val visibilityChanged: (Boolean) -> Unit,
     private val changeOrientation: (Boolean) -> Unit,
+    private val refreshOrientation: () -> Unit,
 ) {
     private sealed interface NewTank {
-        data class Scale(val value: Int) : NewTank
-        data class Orientation(val tall: Boolean) : NewTank
+        val preset: Int
+
+        data class Scale(val value: Int, override val preset: Int = -1) : NewTank
+        data class Orientation(val tall: Boolean, override val preset: Int = -1) : NewTank
+        data class Preset(override val preset: Int = 0) : NewTank
     }
 
     private val prefs = Native.preferences(activity)
@@ -32,6 +36,7 @@ internal class TankSettings(
     private val dream = ComponentName(activity, DeskTankDream::class.java)
     private val picker = Intent(Settings.ACTION_DREAM_SETTINGS)
     private val main = Handler(Looper.getMainLooper())
+    private val presets by lazy { Native.presets }
     private var session: Any? = null
     private var confirmation: NewTank? = null
     private var tankIsTall: Boolean? = null
@@ -45,7 +50,9 @@ internal class TankSettings(
     private val backendValues = listOf("auto", "vulkan", "gl")
     private val backendLabels = listOf(R.string.auto, R.string.vulkan, R.string.opengl_es)
     private val scaleListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (isOpen && confirmation == null && (key == Native.SCALE || key == Native.PENDING_SCALE)) {
+        if (isOpen && confirmation == null &&
+            (key == Native.SCALE || key == Native.PENDING_SCALE || key == Native.PENDING_PRESET)
+        ) {
             update()
         }
     }
@@ -127,11 +134,14 @@ internal class TankSettings(
                 val step = value?.toIntOrNull()
                 if (step != -1 && step != 1) return
                 when (key) {
-                    Native.SCALE -> if (confirmation !is NewTank.Orientation) stepScale(step)
-                    ORIENTATION -> if (!television && requestedTall == null && confirmation !is NewTank.Scale) {
+                    Native.SCALE -> if (confirmation == null || confirmation is NewTank.Scale) stepScale(step)
+                    ORIENTATION -> if (!television && requestedTall == null &&
+                        (confirmation == null || confirmation is NewTank.Orientation)
+                    ) {
                         val current = tankIsTall ?: return
                         confirmation = if (confirmation == null) NewTank.Orientation(!current) else null
                     }
+                    PRESET -> stepPreset(step)
                     Native.BACKEND -> if (confirmation == null) {
                         val next = stepIndex(backendIndex(), step, backendValues.size)
                         prefs.edit().putString(Native.BACKEND, backendValues[next]).apply()
@@ -139,6 +149,7 @@ internal class TankSettings(
                 }
             }
             "press" -> when (key) {
+                NEW_TANK -> if (confirmation == null && presets.isNotEmpty()) confirmation = NewTank.Preset(0)
                 "start" -> startNewTank()
                 "cancel" -> confirmation = null
                 "picker" -> openSystemPicker()
@@ -151,14 +162,42 @@ internal class TankSettings(
     private fun startNewTank() {
         val change = confirmation
         confirmation = null
+        val presetId = change?.preset?.let { presets.getOrNull(it)?.id }
         when (change) {
             is NewTank.Scale -> {
-                prefs.edit().putInt(Native.PENDING_SCALE, change.value).apply()
+                val edit = prefs.edit().putInt(Native.PENDING_SCALE, change.value)
+                if (presetId != null) edit.putString(Native.PENDING_PRESET, presetId)
+                else edit.remove(Native.PENDING_PRESET)
+                edit.apply()
                 if (!deferScale) Native.applyPendingScale(activity, token)
             }
             is NewTank.Orientation -> {
-                requestedTall = change.tall
-                changeOrientation(change.tall)
+                if (presetId == null) {
+                    requestedTall = change.tall
+                    changeOrientation(change.tall)
+                } else {
+                    Native.replaceTank(
+                        activity,
+                        token,
+                        shape = if (change.tall) 1 else 0,
+                        preset = presetId,
+                        failureMessage = R.string.orientation_failed,
+                    ) {
+                        requestedTall = change.tall
+                        refreshOrientation()
+                    }
+                }
+            }
+            is NewTank.Preset -> if (presetId != null) {
+                if (deferScale) {
+                    // No drawable surface here: queue it for the next Activity resume.
+                    prefs.edit()
+                        .putInt(Native.PENDING_SCALE, appliedScale())
+                        .putString(Native.PENDING_PRESET, presetId)
+                        .apply()
+                } else {
+                    Native.replaceTank(activity, token, preset = presetId)
+                }
             }
             null -> Unit
         }
@@ -178,16 +217,34 @@ internal class TankSettings(
     private fun stepIndex(index: Int, step: Int, size: Int) = (index + step + size) % size
 
     private fun stepScale(step: Int) {
-        val candidate = (confirmation as? NewTank.Scale)?.value
-        val current = scaleValues.indexOf(candidate ?: requestedScale()).coerceAtLeast(0)
+        val currentScale = confirmation as? NewTank.Scale
+        val current = scaleValues.indexOf(currentScale?.value ?: requestedScale()).coerceAtLeast(0)
         val next = scaleValues[stepIndex(current, step, scaleValues.size)]
         if (next == appliedScale()) {
             // Selecting the current tank's scale cancels any queued replacement.
             confirmation = null
-            prefs.edit().remove(Native.PENDING_SCALE).apply()
+            prefs.edit().remove(Native.PENDING_SCALE).remove(Native.PENDING_PRESET).apply()
         } else {
-            confirmation = NewTank.Scale(next)
+            confirmation = NewTank.Scale(next, currentScale?.preset ?: -1)
         }
+    }
+
+    private fun stepPreset(step: Int) {
+        if (presets.isEmpty()) return
+        when (val current = confirmation) {
+            is NewTank.Preset -> confirmation = current.copy(preset = stepIndex(current.preset, step, presets.size))
+            is NewTank.Scale -> confirmation = current.copy(preset = stepPresetOrStarter(current.preset, step))
+            // Orientation can't be queued, so deferred settings change it without a preset.
+            is NewTank.Orientation -> if (!deferScale) {
+                confirmation = current.copy(preset = stepPresetOrStarter(current.preset, step))
+            }
+            null -> Unit
+        }
+    }
+
+    private fun stepPresetOrStarter(current: Int, step: Int): Int {
+        val total = presets.size + 1
+        return stepIndex(current + 1, step, total) - 1
     }
 
     private fun rows() = buildString {
@@ -197,7 +254,11 @@ internal class TankSettings(
             when (candidate) {
                 is NewTank.Scale -> row("choice", Native.SCALE, R.string.scale, scaleLabel(candidate.value))
                 is NewTank.Orientation -> orientationRow(candidate.tall)
+                is NewTank.Preset -> Unit
             }
+            val chosen = candidate.preset.takeIf { it >= 0 }?.let(presets::getOrNull)
+            row("choice", PRESET, R.string.preset, chosen?.name ?: activity.getString(R.string.preset_starter))
+            if (chosen != null) row("text", "preset_desc", chosen.description)
             row("text", "scale_warning", R.string.scale_confirm)
             row("button", "start", R.string.start_new_tank)
             row("button", "cancel", android.R.string.cancel)
@@ -208,6 +269,7 @@ internal class TankSettings(
         row("choice", Native.SCALE, R.string.scale, scaleLabel(requestedScale()))
         if (prefs.contains(Native.PENDING_SCALE)) row("text", "scale_pending", R.string.scale_pending)
         if (!television) tankIsTall?.let { orientationRow(it) }
+        if (presets.isNotEmpty()) row("button", NEW_TANK, R.string.new_tank)
         row("choice", Native.BACKEND, R.string.backend, activity.getString(backendLabels[backendIndex()]))
         row("text", "backend_restart", R.string.backend_restart)
         toggle(Native.EASY_MODE, R.string.easy_mode, prefs, false)
@@ -273,7 +335,9 @@ internal class TankSettings(
     }
 
     private companion object {
+        const val NEW_TANK = "new_tank"
         const val ORIENTATION = "orientation"
+        const val PRESET = "preset"
         const val SCREENSAVER_COMPONENTS = "screensaver_components"
         const val SCREENSAVER_ENABLED = "screensaver_enabled"
     }

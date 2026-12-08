@@ -22,6 +22,8 @@ internal object Native {
         System.loadLibrary("desktank_android")
     }
 
+    data class Preset(val id: String, val name: String, val description: String)
+
     private val tokens = AtomicLong()
     private var initialized = false
     private var replacingTank = false
@@ -30,8 +32,16 @@ internal object Native {
     const val BACKEND = "backend"
     const val SCALE = "scale"
     const val PENDING_SCALE = "pending_scale"
+    const val PENDING_PRESET = "pending_preset"
     const val EASY_MODE = "easy_mode"
     const val OLED = "oled"
+
+    val presets: List<Preset> by lazy {
+        tankPresets().lineSequence().mapNotNull { line ->
+            val parts = line.split('\t', limit = 3)
+            if (parts.size == 3) Preset(parts[0], parts[1], parts[2]) else null
+        }.toList()
+    }
 
     fun nextToken(): Long = tokens.incrementAndGet()
 
@@ -86,22 +96,55 @@ internal object Native {
         val prefs = preferences(context)
         val scale = prefs.getInt(PENDING_SCALE, -1)
         if (scale < 0 || replacingTank) return
+        val preset = prefs.getString(PENDING_PRESET, null)
         replacingTank = true
         val app = context.applicationContext
         val main = Handler(Looper.getMainLooper())
-        newTank(id, scale, IntConsumer { result ->
+        newTank(id, scale, -1, preset, IntConsumer { result ->
             main.post {
                 replacingTank = false
                 val pending = prefs.getInt(PENDING_SCALE, -1)
+                val pendingPreset = prefs.getString(PENDING_PRESET, null)
                 val edit = prefs.edit()
-                if (pending == scale) edit.remove(PENDING_SCALE)
+                if (pending == scale && pendingPreset == preset) {
+                    edit.remove(PENDING_SCALE).remove(PENDING_PRESET)
+                }
                 if (result == 1) {
                     edit.putInt(SCALE, scale)
                 } else {
                     Toast.makeText(app, R.string.scale_failed, Toast.LENGTH_LONG).show()
                 }
                 edit.apply()
-                if (pending != scale) applyPendingScale(app, id)
+                if (pending != scale || pendingPreset != preset) applyPendingScale(app, id)
+            }
+        })
+    }
+
+    /** Replace the live tank immediately with [preset], keeping prior state on refusal. */
+    fun replaceTank(
+        context: Context,
+        id: Long,
+        shape: Int = -1,
+        preset: String,
+        failureMessage: Int = R.string.new_tank_failed,
+        onReplaced: () -> Unit = {},
+    ) {
+        if (replacingTank) {
+            Toast.makeText(context.applicationContext, R.string.new_tank_busy, Toast.LENGTH_LONG).show()
+            return
+        }
+        replacingTank = true
+        val app = context.applicationContext
+        val main = Handler(Looper.getMainLooper())
+        newTank(id, -1, shape, preset, IntConsumer { result ->
+            main.post {
+                replacingTank = false
+                if (result == 1) {
+                    onReplaced()
+                } else {
+                    Toast.makeText(app, failureMessage, Toast.LENGTH_LONG).show()
+                }
+                applyPendingScale(app, id)
             }
         })
     }
@@ -118,11 +161,22 @@ internal object Native {
 
     @JvmStatic private external fun setEasyMode(id: Long, enabled: Boolean)
 
+    @JvmStatic private external fun tankPresets(): String
+
     /**
-     * Scale is 0 for auto or even from 2 to 8. Waits for a usable surface if needed.
-     * [resolved] runs on the render thread with 1 if replaced or 0 if refused.
+     * Scale is -1 to keep the current scale, 0 for auto, or even from 2 to 8.
+     * Shape is -1 to keep the current shape, 0 for wide, or 1 for tall (phones only).
+     * Preset is a Rust TankPreset id, or null for the stocked starter when changing scale.
+     * Waits for a usable surface if needed. [resolved] runs on the render thread with 1 if
+     * replaced or 0 if refused.
      */
-    @JvmStatic private external fun newTank(id: Long, scale: Int, resolved: IntConsumer)
+    @JvmStatic private external fun newTank(
+        id: Long,
+        scale: Int,
+        shape: Int,
+        preset: String?,
+        resolved: IntConsumer,
+    )
 
     /** Returns the last published shape and reports the resolved shape from the render thread. */
     @JvmStatic external fun tankIsTall(id: Long, requested: String?, resolved: IntConsumer): Boolean
