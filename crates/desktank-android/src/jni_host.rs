@@ -1885,8 +1885,9 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_hudInsets<'local
     );
 }
 
-/// `Native.gestureInsets(id, left, top, right, bottom)`: the margins where the
-/// system takes swipes, in surface pixels.
+/// `Native.gestureInsets(id, left, top, right, bottom, density)`: the
+/// margins where the system takes swipes, in surface pixels, at `density`
+/// pixels per dp.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_robhannan_desktank_Native_gestureInsets<'local>(
     mut env: EnvUnowned<'local>,
@@ -1896,17 +1897,19 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_gestureInsets<'l
     top: jint,
     right: jint,
     bottom: jint,
+    density: jfloat,
 ) {
     let side = |v: jint| u32::try_from(v).unwrap_or(0);
+    let insets = HudInsets {
+        left: side(left),
+        top: side(top),
+        right: side(right),
+        bottom: side(bottom),
+    };
     forward(
         &mut env,
         id,
-        Callback::GestureInsets(HudInsets {
-            left: side(left),
-            top: side(top),
-            right: side(right),
-            bottom: side(bottom),
-        }),
+        Callback::GestureInsets(crate::touch::gesture_margins(insets, f64::from(density))),
     );
 }
 

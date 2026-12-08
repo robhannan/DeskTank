@@ -226,9 +226,10 @@ internal object Native {
 
     /**
      * The margins where the system takes swipes (its back, home and recents gestures), in
-     * surface pixels. A touch that starts inside them never reaches the tank.
+     * surface pixels, at [density] pixels per dp. A touch that starts inside them never reaches
+     * the tank. Rust keeps a bottom band at least 32 dp tall while the system takes swipes there.
      */
-    @JvmStatic external fun gestureInsets(id: Long, left: Int, top: Int, right: Int, bottom: Int)
+    @JvmStatic external fun gestureInsets(id: Long, left: Int, top: Int, right: Int, bottom: Int, density: Float)
 
     /** The Activity is destroyed: Rust drops that token's gesture margins. */
     @JvmStatic external fun forgetGestureInsets(id: Long)
