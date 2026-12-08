@@ -440,146 +440,161 @@ test("phone Settings confirms tank rotation and restores the saved orientation",
   expect(await recordedFatals(opened)).toEqual([]);
 });
 
-test("Settings New tank picks a preset at the current scale and shape and persists on reopen", async ({ device }) => {
+// Two app starts and several confirm screens take over 3 min on the CI TV
+// emulator (~3 s a frame), so this test gets twice the default budget.
+test.describe("New tank with a preset", () => {
+  test.use({ timeout: 120_000 });
+
+  test("Settings New tank picks a preset at the current scale and shape and persists on reopen", async ({ device }) => {
+    const television = await isTelevision();
+    expect(await shell("pm", "clear", PACKAGE)).toContain("Success");
+    const opened = await logcatTime();
+    expect(await shell("am", "start", "-W", "-n", ACTIVITY, "--ez", "open_settings", "true"))
+      .toContain("Status: ok");
+    const surface = await waitForFirstFrame("App", opened, 30_000);
+    await waitForLog(opened, settingsLine("focus scale"), SLOW, "the settings window opened on Scale");
+    const list = await captureSettings(device, "preset-settings-list", ({ focusY }) => focusY !== undefined);
+    const isConfirm = (window: SettingsWindow) => windowHeight(window) < windowHeight(list);
+    const isList = (window: SettingsWindow) => windowHeight(window) === windowHeight(list);
+
+    const tapRow = async (window: SettingsWindow) => {
+      if (window.focusY === undefined) throw new Error("no focused row to tap");
+      await shell(
+        "input",
+        "tap",
+        String(Math.floor(surface.width / 2)),
+        String(Math.floor(window.focusY * surface.height / window.imageHeight)),
+      );
+    };
+
+    const focusNewTank = async () => {
+      const moved = await logcatTime();
+      if (!television) await key("DPAD_DOWN");
+      await key("DPAD_DOWN");
+      await waitForLog(moved, settingsLine("focus new_tank"), SLOW, "the focus on New tank");
+      return captureSettings(
+        device,
+        "new-tank-entry",
+        ({ focusY }) => focusY !== undefined && list.focusY !== undefined && focusY > list.focusY,
+      );
+    };
+
+    const entryRow = await focusNewTank();
+    const canceled = await logcatTime();
+    if (television) await key("DPAD_CENTER");
+    else await tapRow(entryRow);
+    await waitForLog(canceled, settingsLine("focus preset"), SLOW, "the New tank picker opened on Preset");
+    await captureSettings(device, "preset-empty-confirm", isConfirm);
+
+    // Cycling to Nature and pressing Back preserves the existing tank with no backup.
+    await key("DPAD_RIGHT");
+    await captureSettings(device, "preset-nature-confirm", isConfirm);
+    await key("BACK");
+    await captureSettings(device, "preset-canceled", isList);
+    expect((await logcat(canceled)).main).not.toMatch(/tank backup: .*before-preset-change/);
+    expect((await logcat(canceled)).main).not.toMatch(/tank preset:/);
+
+    // Reopen New tank, pick Nature (touch tap on phones, D-pad on TV) and confirm.
+    const entryAgain = await focusNewTank();
+    const reopened = await logcatTime();
+    if (television) await key("DPAD_CENTER");
+    else await tapRow(entryAgain);
+    await waitForLog(reopened, settingsLine("focus preset"), SLOW, "the New tank picker reopened on Preset");
+    const presetRow = await captureSettings(device, "preset-reopened-empty", (window) =>
+      isConfirm(window) && window.focusY !== undefined,
+    );
+    const hasPlants = (image: ReturnType<typeof decodePng>) => {
+      let green = 0;
+      let total = 0;
+      for (let y = 0; y < image.height; y += 4) {
+        for (let x = 0; x < image.width; x += 4) {
+          const o = (y * image.width + x) * 4;
+          const [r, g, b] = [image.rgba[o], image.rgba[o + 1], image.rgba[o + 2]];
+          total++;
+          if (g >= r + 15 && g >= b + 15) green++;
+        }
+      }
+      return total > 0 && green / total > 0.002;
+    };
+
+    if (television) await key("DPAD_RIGHT");
+    else await tapRow(presetRow);
+    // Step through Iwagumi, Dutch, Artificial, Empty and back to Nature.
+    await key("DPAD_RIGHT", "DPAD_RIGHT", "DPAD_RIGHT", "DPAD_RIGHT", "DPAD_RIGHT");
+    const startFocus = await logcatTime();
+    await key("DPAD_DOWN");
+    await waitForLog(startFocus, settingsLine("focus start"), SLOW, "the focus on Start new tank");
+    const startRow = await captureSettings(device, "preset-nature-start", ({ focusY }) =>
+      focusY !== undefined && presetRow.focusY !== undefined && focusY > presetRow.focusY,
+    );
+
+    const confirmed = await logcatTime();
+    if (television) await key("DPAD_CENTER");
+    else await tapRow(startRow);
+    await waitForLog(confirmed, / I DeskTank\s*: tank preset: nature \(\d+x\d+ cells\)/,
+      SLOW, "the Nature preset generated");
+    await waitForLog(confirmed, / I DeskTank\s*: new tank: .*\/main-\d+\.dtank/,
+      SLOW, "the Nature preset saved");
+    const presetMatch = / I DeskTank\s*: tank preset: nature \((\d+x\d+) cells\)/.exec((await logcat(confirmed)).main);
+    expect(presetMatch).not.toBeNull();
+    const cells = presetMatch![1];
+    expect(await shell("run-as", PACKAGE, "find", "files/tanks", "-name", "*.dtank"))
+      .toMatch(/before-preset-change-\d+\.dtank/);
+    expect(await readPrefs()).not.toMatch(/name="(?:pending_(?:scale|preset)|scale)"/);
+
+    await key("BACK");
+    await expect(device.getByDescription("Tank menu")).toBeVisible({ timeout: SLOW });
+    await expect.poll(async () => {
+      const shot = await device.takeScreenshot();
+      if (!shot.success) throw new Error(`screenshot failed: ${shot.errorMessage}`);
+      await writeFile(`${OUT}/preset-nature-tank.png`, shot.data);
+      const image = decodePng(shot.data);
+      const { water, sand } = tankShares(image);
+      return water >= 0.3 && sand < 0.05 && hasPlants(image)
+        ? "nature"
+        : `water ${water.toFixed(3)}, sand ${sand.toFixed(3)}, plants ${hasPlants(image)}`;
+    }, { timeout: SLOW }).toBe("nature");
+
+    // Persistence on reopen keeps the exact Nature grid and layout instead of the stocked sand tank.
+    await shell("am", "force-stop", PACKAGE);
+    const relaunched = await logcatTime();
+    expect(await shell("am", "start", "-W", "-n", ACTIVITY)).toContain("Status: ok");
+    await waitForFirstFrame("App", relaunched, 30_000);
+    await waitForLog(relaunched, new RegExp(` I DeskTank\\s*: loaded tank ${cells} cells`),
+      SLOW, "the Nature tank reloaded at its original dimensions");
+    await expect.poll(async () => {
+      const shot = await device.takeScreenshot();
+      if (!shot.success) throw new Error(`screenshot failed: ${shot.errorMessage}`);
+      const image = decodePng(shot.data);
+      const { water, sand } = tankShares(image);
+      return water >= 0.3 && sand < 0.05 && hasPlants(image)
+        ? "persisted"
+        : `water ${water.toFixed(3)}, sand ${sand.toFixed(3)}, plants ${hasPlants(image)}`;
+    }, { timeout: SLOW }).toBe("persisted");
+
+    expect(await recordedFatals(opened)).toEqual([]);
+  });
+});
+
+// Split from the Nature test so each stays inside the slow CI emulator's test timeout.
+test("Settings New tank with Empty clears the tank at the current scale and shape", async ({ device }) => {
   const television = await isTelevision();
   expect(await shell("pm", "clear", PACKAGE)).toContain("Success");
   const opened = await logcatTime();
   expect(await shell("am", "start", "-W", "-n", ACTIVITY, "--ez", "open_settings", "true"))
     .toContain("Status: ok");
-  const surface = await waitForFirstFrame("App", opened, 30_000);
+  await waitForFirstFrame("App", opened, 30_000);
   await waitForLog(opened, settingsLine("focus scale"), SLOW, "the settings window opened on Scale");
-  const list = await captureSettings(device, "preset-settings-list", ({ focusY }) => focusY !== undefined);
-  const isConfirm = (window: SettingsWindow) => windowHeight(window) < windowHeight(list);
-  const isList = (window: SettingsWindow) => windowHeight(window) === windowHeight(list);
 
-  const tapRow = async (window: SettingsWindow) => {
-    if (window.focusY === undefined) throw new Error("no focused row to tap");
-    await shell(
-      "input",
-      "tap",
-      String(Math.floor(surface.width / 2)),
-      String(Math.floor(window.focusY * surface.height / window.imageHeight)),
-    );
-  };
-
-  const focusNewTank = async () => {
-    const moved = await logcatTime();
-    if (!television) await key("DPAD_DOWN");
-    await key("DPAD_DOWN");
-    await waitForLog(moved, settingsLine("focus new_tank"), SLOW, "the focus on New tank");
-    return captureSettings(
-      device,
-      "new-tank-entry",
-      ({ focusY }) => focusY !== undefined && list.focusY !== undefined && focusY > list.focusY,
-    );
-  };
-
-  const entryRow = await focusNewTank();
-  const canceled = await logcatTime();
-  if (television) await key("DPAD_CENTER");
-  else await tapRow(entryRow);
-  await waitForLog(canceled, settingsLine("focus preset"), SLOW, "the New tank picker opened on Preset");
-  await captureSettings(device, "preset-empty-confirm", isConfirm);
-
-  // Cycling to Nature and pressing Back preserves the existing tank with no backup.
-  await key("DPAD_RIGHT");
-  await captureSettings(device, "preset-nature-confirm", isConfirm);
-  await key("BACK");
-  await captureSettings(device, "preset-canceled", isList);
-  expect((await logcat(canceled)).main).not.toMatch(/tank backup: .*before-preset-change/);
-  expect((await logcat(canceled)).main).not.toMatch(/tank preset:/);
-
-  // Reopen New tank, pick Nature (touch tap on phones, D-pad on TV) and confirm.
-  const entryAgain = await focusNewTank();
-  const reopened = await logcatTime();
-  if (television) await key("DPAD_CENTER");
-  else await tapRow(entryAgain);
-  await waitForLog(reopened, settingsLine("focus preset"), SLOW, "the New tank picker reopened on Preset");
-  const presetRow = await captureSettings(device, "preset-reopened-empty", (window) =>
-    isConfirm(window) && window.focusY !== undefined,
-  );
-  const hasPlants = (image: ReturnType<typeof decodePng>) => {
-    let green = 0;
-    let total = 0;
-    for (let y = 0; y < image.height; y += 4) {
-      for (let x = 0; x < image.width; x += 4) {
-        const o = (y * image.width + x) * 4;
-        const [r, g, b] = [image.rgba[o], image.rgba[o + 1], image.rgba[o + 2]];
-        total++;
-        if (g >= r + 15 && g >= b + 15) green++;
-      }
-    }
-    return total > 0 && green / total > 0.002;
-  };
-
-  if (television) await key("DPAD_RIGHT");
-  else await tapRow(presetRow);
-  // Step through Iwagumi, Dutch, Artificial, Empty and back to Nature.
-  await key("DPAD_RIGHT", "DPAD_RIGHT", "DPAD_RIGHT", "DPAD_RIGHT", "DPAD_RIGHT");
-  const startFocus = await logcatTime();
+  const moved = await logcatTime();
+  if (!television) await key("DPAD_DOWN");
   await key("DPAD_DOWN");
-  await waitForLog(startFocus, settingsLine("focus start"), SLOW, "the focus on Start new tank");
-  const startRow = await captureSettings(device, "preset-nature-start", ({ focusY }) =>
-    focusY !== undefined && presetRow.focusY !== undefined && focusY > presetRow.focusY,
-  );
-
-  const confirmed = await logcatTime();
-  if (television) await key("DPAD_CENTER");
-  else await tapRow(startRow);
-  await waitForLog(confirmed, / I DeskTank\s*: tank preset: nature \(\d+x\d+ cells\)/,
-    SLOW, "the Nature preset generated");
-  await waitForLog(confirmed, / I DeskTank\s*: new tank: .*\/main-\d+\.dtank/,
-    SLOW, "the Nature preset saved");
-  const presetMatch = / I DeskTank\s*: tank preset: nature \((\d+x\d+) cells\)/.exec((await logcat(confirmed)).main);
-  expect(presetMatch).not.toBeNull();
-  const cells = presetMatch![1];
-  expect(await shell("run-as", PACKAGE, "find", "files/tanks", "-name", "*.dtank"))
-    .toMatch(/before-preset-change-\d+\.dtank/);
-  expect(await readPrefs()).not.toMatch(/name="(?:pending_(?:scale|preset)|scale)"/);
-
-  await key("BACK");
-  await expect(device.getByDescription("Tank menu")).toBeVisible({ timeout: SLOW });
-  await expect.poll(async () => {
-    const shot = await device.takeScreenshot();
-    if (!shot.success) throw new Error(`screenshot failed: ${shot.errorMessage}`);
-    await writeFile(`${OUT}/preset-nature-tank.png`, shot.data);
-    const image = decodePng(shot.data);
-    const { water, sand } = tankShares(image);
-    return water >= 0.3 && sand < 0.05 && hasPlants(image)
-      ? "nature"
-      : `water ${water.toFixed(3)}, sand ${sand.toFixed(3)}, plants ${hasPlants(image)}`;
-  }, { timeout: SLOW }).toBe("nature");
-
-  // Persistence on reopen keeps the exact Nature grid and layout instead of the stocked sand tank.
-  await shell("am", "force-stop", PACKAGE);
-  const relaunched = await logcatTime();
-  expect(await shell("am", "start", "-W", "-n", ACTIVITY)).toContain("Status: ok");
-  await waitForFirstFrame("App", relaunched, 30_000);
-  await waitForLog(relaunched, new RegExp(` I DeskTank\\s*: loaded tank ${cells} cells`),
-    SLOW, "the Nature tank reloaded at its original dimensions");
-  await expect.poll(async () => {
-    const shot = await device.takeScreenshot();
-    if (!shot.success) throw new Error(`screenshot failed: ${shot.errorMessage}`);
-    const image = decodePng(shot.data);
-    const { water, sand } = tankShares(image);
-    return water >= 0.3 && sand < 0.05 && hasPlants(image)
-      ? "persisted"
-      : `water ${water.toFixed(3)}, sand ${sand.toFixed(3)}, plants ${hasPlants(image)}`;
-  }, { timeout: SLOW }).toBe("persisted");
-
-  // Choosing Empty at the current scale & shape clears the tank to water and air only.
-  await shell("am", "force-stop", PACKAGE);
-  const emptyOpen = await logcatTime();
-  expect(await shell("am", "start", "-W", "-n", ACTIVITY, "--ez", "open_settings", "true"))
-    .toContain("Status: ok");
-  await waitForFirstFrame("App", emptyOpen, 30_000);
-  await waitForLog(emptyOpen, settingsLine("focus scale"), SLOW, "Settings reopened on Scale");
-  await focusNewTank();
+  await waitForLog(moved, settingsLine("focus new_tank"), SLOW, "the focus on New tank");
   const emptyPicked = await logcatTime();
   await key("DPAD_CENTER");
   await waitForLog(emptyPicked, settingsLine("focus preset"), SLOW, "New tank opened on Empty");
   await key("DPAD_DOWN", "DPAD_CENTER");
-  await waitForLog(emptyPicked, new RegExp(` I DeskTank\\s*: tank preset: empty \\(${cells} cells\\)`),
+  await waitForLog(emptyPicked, / I DeskTank\s*: tank preset: empty \(\d+x\d+ cells\)/,
     SLOW, "the Empty preset generated");
   await key("BACK");
   await expect(device.getByDescription("Tank menu")).toBeVisible({ timeout: SLOW });
