@@ -65,7 +65,10 @@
     a crop of their species card sprite. Creatures, ornaments and
     morphs are their own sprite, drawn whole or scaled down with a
     dark-shade outline (a long, thin one is cropped to its body).
-    Devices are their hand-drawn icon, doubled.
+    Devices are their hand-drawn icon, doubled. The web's item and
+    colour morph buttons show the same faces at 2×, beside their names.
+    On a short surface the canvas palette drops to a smaller scale
+    rather than lose its lower rows or the species card below it.
     Chaos materials (not built yet, §2.2) will name categories too and
     be offered only while their setting is on.
     `G` / `Shift+G` step the top tabs, `H` / `Shift+H` the sub-tabs, `1`–`0`
