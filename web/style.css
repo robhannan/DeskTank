@@ -254,21 +254,18 @@ button:focus-visible, .swatch:focus-visible, input:focus-visible, select:focus-v
   gap: 6px;
 }
 
-.swatch i {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  border: 2px solid var(--edge);
-  background: var(--c);
+/* A palette item's or morph's face, the HUD palette's 16×16 icon, at 2×. */
+.face {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  image-rendering: crisp-edges;
+  image-rendering: pixelated;
 }
 
-.swatch[data-kind="tool"] i { background: var(--panel); }
-.swatch[data-name="scoop"] i { background: repeating-conic-gradient(#16283a 0 25%, #8fa8bc 0 50%) 0 0 / 8px 8px; }
-.swatch[data-name="glue"] i { background: linear-gradient(135deg, #f0c75e 0 45%, #a8742a 45% 100%); }
-.swatch[data-name="net"] i { background: repeating-linear-gradient(45deg, transparent 0 3px, #8fa8bc 3px 4px), repeating-linear-gradient(-45deg, #16283a 0 3px, #8fa8bc 3px 4px); }
-.swatch[data-name="inspect"] i { background: radial-gradient(circle at 40% 40%, #16283a 0 3px, #e6f0f7 3px 5px, #16283a 5px); }
-.swatch[data-name="magnify"] i { background: linear-gradient(transparent 5px, #6fb3e0 5px 7px, transparent 7px), linear-gradient(90deg, transparent 5px, #6fb3e0 5px 7px, transparent 7px), radial-gradient(circle at 50% 50%, #16283a 0 4px, #f4e9c8 4px 6px, #16283a 6px); }
-.swatch[data-kind="device"] i { box-shadow: inset 0 0 0 2px #e8f6ff; }
+.swatch { padding: 2px 10px 2px 2px; }
+.swatch .face { border: 2px solid var(--edge); }
+.morphs .chip { display: inline-flex; align-items: center; gap: 6px; padding-left: 2px; }
 
 .swatch[aria-checked="true"] {
   border-color: var(--accent);

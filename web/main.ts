@@ -1286,7 +1286,7 @@ function label(name: string) {
 // can be in a closed one.
 function buildPalette() {
   const entries = tank.palette();
-  const colours = tank.paletteColours();
+  const faces = tank.paletteFaces();
   const about = tank.paletteDescriptions();
   places = tank.paletteCategories().map((c) => {
     const [path, tabLabel, subLabel] = c.split("\t");
@@ -1336,9 +1336,7 @@ function buildPalette() {
       b.dataset.tab = top;
       b.dataset.path = path;
       b.setAttribute("role", "radio");
-      const i_ = document.createElement("i");
-      if (colours[i]) i_.style.setProperty("--c", colours[i]);
-      b.append(i_, label(name));
+      b.append(face(faces, i), label(name));
       const title = [about[i], slot < 10 ? `Key ${(slot + 1) % 10}` : ""].filter(Boolean).join(" · ");
       if (title) b.title = title;
       b.addEventListener("click", () => choose(i));
@@ -1353,6 +1351,29 @@ function buildPalette() {
 }
 
 const subId = (path: string) => `sub-${path.replace("/", "-")}`;
+
+// Palette faces are FACE × FACE RGBA pixels each (desktank_render::FACE_SIDE),
+// the HUD palette's icons, drawn at an integer scale by CSS (.face).
+const FACE = 16;
+
+// Face `i` of `faces` (WebTank.paletteFaces, creatureMorphFaces) as an image;
+// the button's text names it. One detached canvas encodes them all, so the
+// page keeps one canvas (and one GPU context).
+let faceCanvas: HTMLCanvasElement | undefined;
+function face(faces: Uint8Array, i: number) {
+  const img = document.createElement("img");
+  img.className = "face";
+  img.alt = "";
+  const size = FACE * FACE * 4;
+  const pixels = new Uint8ClampedArray(faces.subarray(i * size, (i + 1) * size));
+  faceCanvas ??= Object.assign(document.createElement("canvas"), { width: FACE, height: FACE });
+  const ctx = faceCanvas.getContext("2d");
+  if (pixels.length === size && ctx) {
+    ctx.putImageData(new ImageData(pixels, FACE, FACE), 0, 0);
+    img.src = faceCanvas.toDataURL();
+  }
+  return img;
+}
 
 function choose(i: number, focus = false) {
   tank.select(i);
@@ -1519,6 +1540,7 @@ function showMorphs(focus = false) {
   if (morphsEl.hidden) return setChildren(morphsEl);
   const picked = tank.creatureMorph();
   const names = tank.creatureMorphCycles() ? ["", ...morphs] : morphs;
+  const faces = tank.creatureMorphFaces();
   const caption = document.createElement("span");
   caption.className = "as";
   caption.textContent = "Morph";
@@ -1526,7 +1548,7 @@ function showMorphs(focus = false) {
   setChildren(
     morphsEl,
     caption,
-    ...names.map((name) => {
+    ...names.map((name, i) => {
       const b = document.createElement("button");
       b.type = "button";
       b.className = "chip";
@@ -1535,7 +1557,7 @@ function showMorphs(focus = false) {
       const on = name === picked;
       b.setAttribute("aria-checked", String(on));
       b.tabIndex = on ? 0 : -1;
-      b.textContent = name ? label(name) : "Cycle";
+      b.append(face(faces, i), name ? label(name) : "Cycle");
       b.addEventListener("click", () => pickMorph(name, true));
       return b;
     }),

@@ -24,6 +24,7 @@ mod font;
 mod gpu;
 mod grid;
 mod hud;
+mod icons;
 mod inspect;
 mod layout;
 mod needs;
@@ -57,6 +58,7 @@ pub use hud::{
     BrushPreview, HudInsets, Magnifier, MagnifierLayout, PALETTE_SLOT_PIXELS, Palette, PaletteDir,
     PaletteHit, PaletteLayout, PaletteMorphs, PaletteOrientation, PaletteShape,
 };
+pub use icons::{FACE_SIDE, morph_face, palette_face};
 pub use inspect::{InspectPage, Inspected, ScreenRect};
 pub use layout::{Layout, even_scale};
 pub use offscreen::CaptureError;

@@ -426,14 +426,36 @@ impl WebTank {
             .collect()
     }
 
-    /// Swatch colour of each palette item as `#rrggbb` (the material's, or
-    /// a species' main colour), or `""` for tools.
-    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = paletteColours))]
+    /// Every palette item's face, as the HUD palette draws it: one
+    /// [`desktank_render::FACE_SIDE`]² block of opaque sRGB RGBA8 pixels
+    /// (row-major) per item, in palette order.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = paletteFaces))]
     #[must_use]
-    pub fn palette_colours(&self) -> Vec<String> {
+    pub fn palette_faces(&self) -> Vec<u8> {
+        let world = self.tank.world();
         self.palette
             .iter()
-            .map(|item| item.swatch(self.tank.world()))
+            .flat_map(|&item| desktank_render::palette_face(world, item))
+            .collect()
+    }
+
+    /// The selected species' morph faces as [`WebTank::palette_faces`]
+    /// gives them, in [`WebTank::creature_morphs`] order, after the
+    /// automatic-stocking face when it cycles
+    /// ([`WebTank::creature_morph_cycles`]); empty without a choice.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = creatureMorphFaces))]
+    #[must_use]
+    pub fn creature_morph_faces(&self) -> Vec<u8> {
+        let Some(species) = self.selected_multi_morph_species() else {
+            return Vec::new();
+        };
+        let world = self.tank.world();
+        let cycle = species.cycle_palette.then_some(None);
+        let morphs = (0..species.morphs.len()).filter_map(|m| u8::try_from(m).ok().map(Some));
+        cycle
+            .into_iter()
+            .chain(morphs)
+            .flat_map(|m| desktank_render::morph_face(world, species.id, m))
             .collect()
     }
 

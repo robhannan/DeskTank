@@ -683,6 +683,7 @@ impl Tank {
     pub fn set_ui_size(&mut self, size: UiSize) {
         if self.ui_size != size {
             self.ui_size = size;
+            self.fit_hud();
             self.needs_frame = true;
         }
     }
@@ -900,22 +901,39 @@ impl Tank {
     }
 
     fn fit_palette(&self, target: (u32, u32)) -> Option<PaletteLayout> {
-        let p = self.palette.as_ref()?;
-        let grid = self.layout(target);
-        let shape = p.shape();
-        // The palette at `scale`, inside the host's safe area when it gave
-        // one (`None` if it doesn't fit there).
-        let fit = |scale: u32| -> Option<PaletteLayout> {
-            let Some((insets, orientation)) = self.hud_viewport else {
-                return Some(PaletteLayout::fit_with(target, &grid, shape, scale));
-            };
-            let palette = PaletteLayout::fit_in(target, &grid, shape, scale, insets, orientation);
-            let (w, h) = palette.size();
-            let available = insets.available(target);
-            (palette.origin.0 - insets.left + w <= available.0
-                && palette.origin.1 - insets.top + h <= available.1)
-                .then_some(palette)
+        let layout = self.fit_palette_scaled(target)?;
+        Some(self.leave_card_room(target, layout))
+    }
+
+    /// The palette at `scale`, inside the host's safe area when it gave
+    /// one (`None` if it doesn't fit there).
+    fn place_palette(
+        &self,
+        target: (u32, u32),
+        grid: &Layout,
+        scale: u32,
+    ) -> Option<PaletteLayout> {
+        let shape = self.palette.as_ref()?.shape();
+        // A shown species card's height: a short surface keeps room for it
+        // under a horizontal palette.
+        let card = self.card_image.as_ref().map_or(0, |image| image.size.1);
+        let Some((insets, orientation)) = self.hud_viewport else {
+            return Some(PaletteLayout::fit_above(target, grid, shape, scale, card));
         };
+        let palette = PaletteLayout::place(target, grid, shape, scale, card, insets, orientation);
+        let (w, h) = palette.size();
+        let available = insets.available(target);
+        (palette.origin.0 - insets.left + w <= available.0
+            && palette.origin.1 - insets.top + h <= available.1)
+            .then_some(palette)
+    }
+
+    /// The palette at the host's preferred scale with the UI size applied,
+    /// shrunk to fit the surface.
+    fn fit_palette_scaled(&self, target: (u32, u32)) -> Option<PaletteLayout> {
+        self.palette.as_ref()?;
+        let grid = self.layout(target);
+        let fit = |scale: u32| self.place_palette(target, &grid, scale);
         let usual = fit(self.palette_scale)?;
         if self.ui_size == UiSize::Normal {
             return Some(usual);
@@ -957,6 +975,49 @@ impl Tank {
             }
         }
         Some(layout)
+    }
+
+    /// A vertical palette (a phone in portrait) shares the surface's width
+    /// with the card beside it, and the card's text must stay readable: the
+    /// palette gives up scale, a step at a time and never below 1, until the
+    /// card fits at its readable scale (at least 2 and the host's minimum,
+    /// with the UI size applied, as [`card::card_scale`] takes them) or at
+    /// the most the surface allows it. It does so whether or not a card is
+    /// shown, so the slots don't move when one comes and goes. A horizontal
+    /// palette is returned as it is.
+    fn leave_card_room(&self, target: (u32, u32), layout: PaletteLayout) -> PaletteLayout {
+        let Some((insets, PaletteOrientation::Vertical)) = self.hud_viewport else {
+            return layout;
+        };
+        let grid = self.layout(target);
+        let available = insets.available(target);
+        // The card's scale beside `palette`, as `fit_card` places it.
+        let card_beside = |palette: &PaletteLayout| {
+            let mut palette = *palette;
+            palette.origin.0 -= insets.left;
+            palette.origin.1 -= insets.top;
+            card::card_scale(
+                available,
+                &grid,
+                Some(&palette),
+                self.card_min_scale,
+                self.ui_size,
+            )
+        };
+        // The palette at its smallest leaves the card the most room: the
+        // card's readable scale, or less where even that doesn't fit.
+        let Some(smallest) = self.place_palette(target, &grid, 1) else {
+            return layout;
+        };
+        let readable = card_beside(&smallest);
+        let mut layout = layout;
+        while layout.scale > 1 && card_beside(&layout) < readable {
+            match self.place_palette(target, &grid, layout.scale - 1) {
+                Some(smaller) => layout = smaller,
+                None => break,
+            }
+        }
+        layout
     }
 
     /// Sets overlay water opacity and bottom-aligns the grid when given a value.
@@ -2477,6 +2538,131 @@ mod tests {
         assert!(last < UiSize::ExtraLarge.apply(12));
     }
 
+    /// A phone's palette with the guppy picked: ten tabs and Settings, three
+    /// sub-tabs, four items and its morphs.
+    fn phone_palette(tank: &mut Tank) -> Card {
+        let guppy = tank.world().species().id("guppy").unwrap();
+        let slot = PaletteItem::Tool(Tool::AddCreature(guppy));
+        tank.set_palette(Some(Palette {
+            tabs: vec![slot; 10],
+            open: 0,
+            subs: vec![slot; 3],
+            open_sub: 0,
+            items: vec![slot; 4],
+            selected: Some((0, 0, 0)),
+            morphs: Some(hud::PaletteMorphs {
+                species: guppy,
+                count: 2,
+                cycle: true,
+                selected: None,
+            }),
+            settings: true,
+            focus: None,
+        }));
+        Card::Creature(guppy, None)
+    }
+
+    #[test]
+    fn a_portrait_palette_gives_up_scale_until_the_card_beside_it_is_readable() {
+        // Phones in portrait, with the Android host's slot and card scales
+        // for their density (44 dp slots, the density rounded up), and the
+        // 12× the offscreen capture asks for.
+        let phones = [
+            ((1080, 2400), 2.625_f64, 96, 48),
+            ((1440, 3120), 3.5, 128, 64),
+        ];
+        for (target, density, top, bottom) in phones {
+            let slot = (44.0 * density / f64::from(PaletteLayout::SLOT)).ceil();
+            let min = density.ceil();
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // small
+            let (slot, min) = (slot as u32, min as u32);
+            let insets = HudInsets {
+                left: 0,
+                top,
+                right: 0,
+                bottom,
+            };
+            let available = insets.available(target);
+            for preferred in [slot, 12] {
+                for ui in [UiSize::Normal, UiSize::Large] {
+                    let mut tank = ui_tank(270, 600);
+                    let species = phone_palette(&mut tank);
+                    tank.set_palette_scale(preferred);
+                    tank.set_card_min_scale(min);
+                    tank.set_ui_size(ui);
+                    tank.set_target_size(target);
+                    tank.set_hud_viewport(insets, PaletteOrientation::Vertical);
+                    let palette = tank.palette_layout(target).unwrap();
+                    let at = format!("{target:?} {preferred}× {ui:?} {palette:?}");
+                    assert!(palette.scale >= 1, "{at}");
+                    // The card's readable scale, up to the widest a card
+                    // may be (half the surface).
+                    let widest = available.0 / (2 * crate::CARD_MAX.0);
+                    let readable = 2.max(ui.apply(min)).min(widest);
+                    assert!(readable >= 2.max(min).min(widest), "{at}");
+                    // Every card shown beside it (or none) gets that scale.
+                    for card in [None, Some(species)] {
+                        tank.set_card(card);
+                        assert_eq!(tank.palette_layout(target), Some(palette), "{at}");
+                    }
+                    let card = tank.card_layout(target).unwrap();
+                    assert!(card.scale >= readable, "{at} {card:?}");
+                    assert!(card.origin.0 >= palette.origin.0 + palette.size().0, "{at}");
+                    assert!(card.origin.0 + card.size().0 <= target.0, "{at}");
+                    // The slots are as large as that allows: a step bigger
+                    // (where the surface and the host's scale allow one)
+                    // leaves the card too narrow.
+                    let grid = tank.layout(target);
+                    let bigger = tank.place_palette(target, &grid, palette.scale + 1);
+                    if let Some(mut bigger) = bigger.filter(|p| p.scale <= ui.apply(preferred)) {
+                        bigger.origin.1 -= insets.top;
+                        let squeezed = card::card_scale(available, &grid, Some(&bigger), min, ui);
+                        assert!(squeezed < readable, "{at} {bigger:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_landscape_or_desktop_palette_keeps_its_scale_beside_the_card() {
+        let target = (2400, 1080);
+        let mut tank = ui_tank(600, 270);
+        let species = phone_palette(&mut tank);
+        tank.set_palette_scale(7);
+        tank.set_card_min_scale(3);
+        tank.set_card(Some(species));
+        let grid = tank.layout(target);
+        let shape = tank.palette.as_ref().unwrap().shape();
+        let card = tank.card_image.as_ref().unwrap().size.1;
+        // A desktop or the web: no safe area.
+        assert_eq!(
+            tank.palette_layout(target),
+            Some(PaletteLayout::fit_above(target, &grid, shape, 7, card))
+        );
+        // A phone or TV in landscape: the palette across the top.
+        let insets = HudInsets {
+            left: 96,
+            top: 0,
+            right: 48,
+            bottom: 0,
+        };
+        tank.set_target_size(target);
+        tank.set_hud_viewport(insets, PaletteOrientation::Horizontal);
+        assert_eq!(
+            tank.palette_layout(target),
+            Some(PaletteLayout::place(
+                target,
+                &grid,
+                shape,
+                7,
+                card,
+                insets,
+                PaletteOrientation::Horizontal
+            ))
+        );
+    }
+
     #[test]
     fn the_ui_size_steps_the_inspect_card() {
         let mut tank = ui_tank(640, 360);
@@ -3058,6 +3244,60 @@ mod tests {
         let palette = tank.palette_layout((1280, 720)).unwrap();
         assert!(below.origin.1 >= palette.origin.1 + palette.size().1);
         assert!(below.origin.1 > alone.origin.1);
+    }
+
+    #[test]
+    fn a_short_surface_keeps_the_card_under_the_plants_palette() {
+        // 480×220 with the Plants tab open and Cabomba picked: the palette
+        // shrinks so Cabomba's card still fits below it.
+        let mut tank = settled_planted_tank();
+        let world = tank.world();
+        let cabomba = world.plant_species().id("cabomba").unwrap();
+        let tree = desktank_sim::tools::Tools::palette_tree(world);
+        let open = tree.iter().position(|t| t.name == "plants").unwrap();
+        let tab = &tree[open];
+        let pick = PaletteItem::Tool(Tool::Plant(cabomba));
+        let open_sub = tab
+            .subs
+            .iter()
+            .position(|s| s.items.contains(&pick))
+            .unwrap();
+        let item = tab.subs[open_sub]
+            .items
+            .iter()
+            .position(|&i| i == pick)
+            .unwrap();
+        let palette = Palette {
+            tabs: tree
+                .iter()
+                .filter_map(|t| t.subs[0].items.first().copied())
+                .collect(),
+            open,
+            subs: if tab.subs.len() > 1 {
+                tab.subs
+                    .iter()
+                    .filter_map(|s| s.items.first().copied())
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            open_sub,
+            items: tab.subs[open_sub].items.clone(),
+            selected: Some((open, open_sub, item)),
+            morphs: None,
+            settings: false,
+            focus: None,
+        };
+        tank.set_palette(Some(palette));
+        tank.set_card(Some(Card::Plant(cabomba)));
+        let target = (480, 220);
+        let card = tank.card_layout(target).expect("Cabomba's card fits");
+        let p = tank.palette_layout(target).unwrap();
+        assert!(card.origin.1 >= p.origin.1 + p.size().1);
+        assert!(card.origin.1 + card.size().1 <= target.1);
+        // Without a card the palette keeps the grid's scale.
+        tank.set_card(None);
+        assert!(tank.palette_layout(target).unwrap().scale >= p.scale);
     }
 
     #[test]

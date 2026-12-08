@@ -140,10 +140,28 @@ test("each plant species has a palette item that pours it", async ({ page }) => 
   await expect(page.getByRole("tab", { name: "Moss & epiphytes" })).toHaveAttribute("aria-selected", "true");
   const slot = page.getByRole("radio", { name: "Java moss" });
   await expect(slot).toHaveAttribute("aria-checked", "true");
-  const swatch = await slot.locator("i").evaluate((el) => el.style.getPropertyValue("--c"));
-  const colours = await tank("paletteColours");
+  // Its face is the HUD palette's 16×16 icon, drawn pixelated at 2×.
   const entries = await tank("palette");
-  expect(swatch).toBe(colours[entries.indexOf("plant java_moss")]);
+  const drawn = await slot.locator("img.face").evaluate(async (el) => {
+    const img = el as HTMLImageElement;
+    await img.decode();
+    const c = Object.assign(document.createElement("canvas"), { width: img.naturalWidth, height: img.naturalHeight });
+    const ctx = c.getContext("2d");
+    ctx?.drawImage(img, 0, 0);
+    const style = getComputedStyle(img);
+    return {
+      size: [img.naturalWidth, img.naturalHeight, style.width, style.height, style.imageRendering],
+      pixels: [...(ctx?.getImageData(0, 0, c.width, c.height).data ?? [])],
+    };
+  });
+  expect(drawn.size).toEqual([16, 16, "32px", "32px", "pixelated"]);
+  const faces = await page.evaluate(() => [...window.desktank.tank.paletteFaces()]);
+  const at = entries.indexOf("plant java_moss") * 16 * 16 * 4;
+  expect(drawn.pixels).toEqual([...faces.slice(at, at + 16 * 16 * 4)]);
+  // No two plants look the same.
+  const plants = entries.flatMap((e, i) => (e.startsWith("plant ") ? [i] : []));
+  const plantFaces = new Set(plants.map((i) => faces.slice(i * 1024, (i + 1) * 1024).join()));
+  expect(plantFaces.size).toBe(plants.length);
   // Every plant item is under Plants, with its description as a tooltip.
   const cats = await tank("paletteCategories");
   for (const [i, e] of entries.entries()) if (e.startsWith("plant ")) expect(cats[i], e).toMatch(/^plants\//);

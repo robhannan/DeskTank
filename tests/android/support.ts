@@ -152,8 +152,10 @@ export async function recordedFatals(since: string): Promise<string[]> {
 
 // Where the tank-tools palette's slots are, from the host's
 // `palette: layout ...` log line, written when the palette is rebuilt or
-// refitted: its top-left, the surface pixels per palette pixel, and how many
-// slots each row has (`tabs` doesn't count the Settings slot after them).
+// refitted: its top-left and the surface pixels per palette pixel, how many
+// slots each row has (`tabs` doesn't count the Settings slot after them),
+// whether it runs down the left (portrait), the renderer's slot side and
+// pitch in palette pixels, and the display's pixels per dp.
 export interface PaletteLayout {
   x: number;
   y: number;
@@ -163,21 +165,25 @@ export interface PaletteLayout {
   items: number;
   morphs: number;
   portrait: boolean;
-  slotSize: number;
+  slot: number;
+  pitch: number;
+  density: number;
 }
 
 export function lastPaletteLayout(log: string): PaletteLayout | undefined {
   const lines = [...log.matchAll(
-    / I DeskTank\s*: palette: layout origin=(\d+),(\d+) scale=(\d+) tabs=(\d+) subs=(\d+) items=(\d+) morphs=(\d+) settings=1 portrait=(\d+) slot=(\d+)/g,
+    / I DeskTank\s*: palette: layout origin=(\d+),(\d+) scale=(\d+) tabs=(\d+) subs=(\d+) items=(\d+) morphs=(\d+) settings=1 portrait=(\d+) slot=(\d+) pitch=(\d+) density=([\d.]+)/g,
   )];
   const m = lines.at(-1);
   if (!m) return undefined;
-  const [x, y, scale, tabs, subs, items, morphs, portrait, slotSize] = m.slice(1).map(Number);
-  return { x, y, scale, tabs, subs, items, morphs, portrait: portrait === 1, slotSize };
+  const [x, y, scale, tabs, subs, items, morphs, portrait, slot, pitch, density] = m.slice(1).map(Number);
+  return { x, y, scale, tabs, subs, items, morphs, portrait: portrait === 1, slot, pitch, density };
 }
 
-// The surface-pixel centre of a slot. Tabs, sub-tabs, items and morphs
-// form rows in landscape and columns in portrait, with one-pixel gaps (hud.rs).
+// The surface-pixel centre of a palette slot. Tabs, then sub-tabs if any,
+// items, then morphs if any, form rows in landscape and columns in portrait;
+// each row and column starts after a gap of `pitch - slot` palette pixels
+// (hud.rs).
 export function paletteSlot(
   layout: PaletteLayout,
   row: "tabs" | "subs" | "items" | "morphs",
@@ -187,11 +193,23 @@ export function paletteSlot(
   const index = rows.indexOf(row);
   if (index < 0) throw new Error(`the palette has no ${row} row: ${JSON.stringify(layout)}`);
   const [x, y] = layout.portrait ? [index, column] : [column, index];
-  const centre = (slot: number) => 1 + (layout.slotSize + 1) * slot + layout.slotSize / 2;
+  const centre = (n: number) => layout.pitch - layout.slot + layout.pitch * n + layout.slot / 2;
   return {
     x: Math.round(layout.x + layout.scale * centre(x)),
     y: Math.round(layout.y + layout.scale * centre(y)),
   };
+}
+
+// The palette's size in surface pixels at `scale` (its own by default): the
+// widest row, the Settings slot included, by every row, turned on its side
+// in portrait.
+export function paletteSize(layout: PaletteLayout, scale = layout.scale): { width: number; height: number } {
+  const counts = [layout.tabs + 1, layout.subs, layout.items, layout.morphs].filter((n, i) => i === 0 || n > 0);
+  const gap = layout.pitch - layout.slot;
+  const widest = Math.min(Math.max(...counts), 13);
+  const along = scale * (gap + layout.pitch * widest);
+  const across = scale * (gap + layout.pitch * counts.length);
+  return layout.portrait ? { width: across, height: along } : { width: along, height: across };
 }
 
 export interface Image {

@@ -562,10 +562,11 @@ mod tests {
                 None,
             ]
         );
-        // 44 dp slots: 12× at a phone's 2.625, 9× at 2.0 (a 1080p TV).
-        assert_eq!(preferred_scale(2.625), 12);
-        assert_eq!(preferred_scale(2.0), 9);
-        assert_eq!(preferred_scale(0.0), 5);
+        // 44 dp slots: 7× at a phone's 2.625 (48 dp), 5× at 2.0 (a 1080p
+        // TV, 45 dp).
+        assert_eq!(preferred_scale(2.625), 7);
+        assert_eq!(preferred_scale(2.0), 5);
+        assert_eq!(preferred_scale(0.0), 3);
         assert_eq!(preferred_scale(1e9), 32);
     }
 }

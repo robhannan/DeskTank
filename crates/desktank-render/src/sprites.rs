@@ -781,46 +781,6 @@ pub fn glow_pulse(tick: u64) -> f32 {
     mid + (1.0 - mid) * (phase * std::f32::consts::TAU).sin()
 }
 
-/// Pixel `(x, y)` of an 8×8 palette icon for species `id`: its hand-drawn
-/// icon centred, `None` where transparent.
-#[must_use]
-pub fn icon(
-    species: &SpeciesTable,
-    id: desktank_sim::SpeciesId,
-    x: u32,
-    y: u32,
-) -> Option<[u8; 3]> {
-    centred_icon(&species.get(id)?.sprite.icon, x, y)
-}
-
-/// Pixel `(x, y)` of an 8×8 palette icon for species `id` in colour morph
-/// `morph` (the base icon for an unknown morph), centred, `None` where
-/// transparent.
-#[must_use]
-pub fn morph_icon(
-    species: &SpeciesTable,
-    id: desktank_sim::SpeciesId,
-    morph: u8,
-    x: u32,
-    y: u32,
-) -> Option<[u8; 3]> {
-    centred_icon(species.get(id)?.morph_icon(morph), x, y)
-}
-
-/// Pixel `(x, y)` of `icon` centred in an 8×8 slot.
-#[allow(clippy::many_single_char_names)] // pixel maths
-fn centred_icon(icon: &desktank_sim::species::Icon, x: u32, y: u32) -> Option<[u8; 3]> {
-    let (w, h) = (icon.width, icon.height);
-    let (ox, oy) = (8_usize.saturating_sub(w) / 2, 8_usize.saturating_sub(h) / 2);
-    let (x, y) = (usize::try_from(x).ok()?, usize::try_from(y).ok()?);
-    let (ix, iy) = (x.checked_sub(ox)?, y.checked_sub(oy)?);
-    if ix >= w || iy >= h {
-        return None;
-    }
-    let p = icon.pixels[iy * w + ix];
-    (p[3] > 0).then_some([p[0], p[1], p[2]])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1313,27 +1273,6 @@ mod tests {
         #[allow(clippy::cast_precision_loss)]
         let corner = [b.x0 as f32, b.y0 as f32];
         assert_eq!(out[0..2], corner);
-    }
-
-    #[test]
-    fn icons_centre_the_hand_drawn_icon() {
-        let w = world();
-        for name in ["neon_tetra", "corydoras", "betta", "nerite"] {
-            let id = w.species().id(name).unwrap();
-            let art = &w.species().get(id).unwrap().sprite.icon;
-            let (ox, oy) = ((8 - art.width) / 2, (8 - art.height) / 2);
-            for y in 0..8_u32 {
-                for x in 0..8_u32 {
-                    let (ix, iy) = (x as usize, y as usize);
-                    let want =
-                        (ix >= ox && iy >= oy && ix - ox < art.width && iy - oy < art.height)
-                            .then(|| art.pixels[(iy - oy) * art.width + ix - ox])
-                            .filter(|p| p[3] > 0)
-                            .map(|p| [p[0], p[1], p[2]]);
-                    assert_eq!(icon(w.species(), id, x, y), want, "{name} ({x}, {y})");
-                }
-            }
-        }
     }
 
     #[test]

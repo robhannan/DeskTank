@@ -390,7 +390,7 @@ impl Running {
         let attrs = Window::default_attributes()
             .with_title("DeskTank")
             .with_inner_size(LogicalSize::new(1280.0, 720.0))
-            .with_min_inner_size(LogicalSize::new(160.0, 90.0));
+            .with_min_inner_size(LogicalSize::new(192.0, 108.0));
         let window = Arc::new(
             event_loop
                 .create_window(attrs)

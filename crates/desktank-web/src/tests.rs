@@ -101,18 +101,16 @@ fn palette_matches_the_sim() {
         };
         assert!(palette.contains(&format!("{kind} {}", p.name())));
     }
-    let colours = t.palette_colours();
-    assert_eq!(colours.len(), palette.len());
-    for (entry, colour) in palette.iter().zip(&colours) {
-        let is_tool = entry.starts_with("tool ");
-        assert_eq!(colour.is_empty(), is_tool, "{entry}: {colour:?}");
-        assert!(is_tool || (colour.len() == 7 && colour.starts_with('#')));
-    }
+    // One opaque 16×16 face per item, the HUD palette's.
+    let side = desktank_render::FACE_SIDE as usize;
+    let faces = t.palette_faces();
+    assert_eq!(faces.len(), palette.len() * side * side * 4);
+    assert!(faces.as_chunks::<4>().0.iter().all(|p| p[3] == 0xff));
     let sand = slot(&t, "material sand");
-    assert_eq!(
-        colours[sand as usize], "#d8c08a",
-        "sand's colour from its TOML"
-    );
+    let face = |i: u32| &faces[i as usize * side * side * 4..][..side * side * 4];
+    let world = t.tank().world();
+    let item = t.palette[sand as usize];
+    assert_eq!(face(sand), desktank_render::palette_face(world, item));
     assert_eq!(t.selected(), sand, "starts on sand");
 }
 
@@ -361,14 +359,15 @@ fn a_plant_slot_pours_its_species_and_inspect_shows_the_plant() {
     t.pointer_up(PRIMARY);
     assert_eq!(t.material_count("cutting"), 0);
     assert_eq!(t.plant_count(), 1);
-    let colour = &t.palette_colours()[moss as usize];
-    let moss_colour = t
-        .tank()
-        .world()
-        .plant_species()
-        .get(desktank_sim::PlantSpeciesId(2));
-    let [r, g, b] = moss_colour.unwrap().colour();
-    assert_eq!(colour, &format!("#{r:02x}{g:02x}{b:02x}"));
+    // Its face differs from every other plant's.
+    let side = desktank_render::FACE_SIDE as usize;
+    let faces = t.palette_faces();
+    let face = |i: usize| &faces[i * side * side * 4..][..side * side * 4];
+    for (i, entry) in t.palette().iter().enumerate() {
+        if entry.starts_with("plant ") && i != moss as usize {
+            assert_ne!(face(i), face(moss as usize), "{entry}");
+        }
+    }
     // A plant made by an edit (the default species), then inspected.
     let leaf = t.tank().world().materials().id("leaf").unwrap();
     t.tank

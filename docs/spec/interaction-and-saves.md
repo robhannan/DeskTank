@@ -56,6 +56,19 @@
     and chip is square-cornered pixel art; on the web the sub-tabs and
     propagule and colour morph chips are smaller, lighter bevelled
     buttons, with the active choice drawn pressed in.
+    On the canvas palette (desktop window and Android) each slot is 18
+    palette pixels with a 16×16 face (`icons.rs`), so that no two items
+    in a sub-category look alike. Tools, the cog and the automatic-morph
+    arrows are hand-drawn glyphs with outlines in a dark shade of their
+    colour. Materials are swatches with their tank texture (grains,
+    pebbles, strata, wood grain, bubbles or scattered food). Plants are
+    a crop of their species card sprite. Creatures, ornaments and
+    morphs are their own sprite, drawn whole or scaled down with a
+    dark-shade outline (a long, thin one is cropped to its body).
+    Devices are their hand-drawn icon, doubled. The web's item and
+    colour morph buttons show the same faces at 2×, beside their names.
+    On a short surface the canvas palette drops to a smaller scale
+    rather than lose its lower rows or the species card below it.
     Chaos materials (not built yet, §2.2) will name categories too and
     be offered only while their setting is on.
     `G` / `Shift+G` step the top tabs, `H` / `Shift+H` the sub-tabs, `1`–`0`
