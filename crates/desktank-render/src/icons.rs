@@ -414,7 +414,9 @@ fn frames(size: (usize, usize), coarse: Option<&[[u8; 4]]>, fine: Option<&[[u8; 
             // Source texels per face pixel to fit it whole, and to keep it
             // MIN_THICKNESS thick.
             let whole = w.max(h).div_ceil(SIDE);
-            let thick = (h / MIN_THICKNESS).max(1);
+            // At least halved, like every other large creature, so a crop
+            // keeps most of the body rather than a slice of its middle.
+            let thick = (h / MIN_THICKNESS).max(2);
             if thick >= whole {
                 return fit(w, h, f, Fit::Centred);
             }
