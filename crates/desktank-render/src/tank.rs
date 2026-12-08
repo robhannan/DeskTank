@@ -791,11 +791,12 @@ impl Tank {
     #[must_use]
     pub fn palette_layout(&self, target: (u32, u32)) -> Option<PaletteLayout> {
         let p = self.palette.as_ref()?;
-        Some(PaletteLayout::fit_with(
+        Some(PaletteLayout::fit_above(
             target,
             &self.layout(target),
             p.shape(),
             self.palette_scale,
+            self.card_image.as_ref().map_or(0, |image| image.size.1),
         ))
     }
 
@@ -1511,6 +1512,7 @@ impl Tank {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use desktank_sim::tools::{PaletteItem, Tool};
     use desktank_sim::{Brush, MaterialTable, Propagule, Rect, WorldConfig};
 
     #[test]
@@ -2662,6 +2664,60 @@ mod tests {
         let palette = tank.palette_layout((1280, 720)).unwrap();
         assert!(below.origin.1 >= palette.origin.1 + palette.size().1);
         assert!(below.origin.1 > alone.origin.1);
+    }
+
+    #[test]
+    fn a_short_surface_keeps_the_card_under_the_plants_palette() {
+        // 480×220 with the Plants tab open and Cabomba picked: the palette
+        // shrinks so Cabomba's card still fits below it.
+        let mut tank = settled_planted_tank();
+        let world = tank.world();
+        let cabomba = world.plant_species().id("cabomba").unwrap();
+        let tree = desktank_sim::tools::Tools::palette_tree(world);
+        let open = tree.iter().position(|t| t.name == "plants").unwrap();
+        let tab = &tree[open];
+        let pick = PaletteItem::Tool(Tool::Plant(cabomba));
+        let open_sub = tab
+            .subs
+            .iter()
+            .position(|s| s.items.contains(&pick))
+            .unwrap();
+        let item = tab.subs[open_sub]
+            .items
+            .iter()
+            .position(|&i| i == pick)
+            .unwrap();
+        let palette = Palette {
+            tabs: tree
+                .iter()
+                .filter_map(|t| t.subs[0].items.first().copied())
+                .collect(),
+            open,
+            subs: if tab.subs.len() > 1 {
+                tab.subs
+                    .iter()
+                    .filter_map(|s| s.items.first().copied())
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            open_sub,
+            items: tab.subs[open_sub].items.clone(),
+            selected: Some((open, open_sub, item)),
+            morphs: None,
+            settings: false,
+            focus: None,
+        };
+        tank.set_palette(Some(palette));
+        tank.set_card(Some(Card::Plant(cabomba)));
+        let target = (480, 220);
+        let card = tank.card_layout(target).expect("Cabomba's card fits");
+        let p = tank.palette_layout(target).unwrap();
+        assert!(card.origin.1 >= p.origin.1 + p.size().1);
+        assert!(card.origin.1 + card.size().1 <= target.1);
+        // Without a card the palette keeps the grid's scale.
+        tank.set_card(None);
+        assert!(tank.palette_layout(target).unwrap().scale >= p.scale);
     }
 
     #[test]

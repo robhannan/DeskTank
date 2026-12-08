@@ -152,26 +152,6 @@ impl PaletteItem {
         }
     }
 
-    /// The swatch as `#rrggbb`, or an empty string for items without one.
-    #[must_use]
-    pub fn swatch(self, world: &World) -> String {
-        let table = world.materials();
-        let colour = match self {
-            Self::Material(m) => table.get(m).map(|m| m.colour),
-            Self::Tool(Tool::Place(p)) => table
-                .id(p.material_name())
-                .and_then(|id| table.get(id))
-                .map(|m| m.colour),
-            Self::Tool(Tool::AddCreature(s)) => world.species().get(s).map(|s| s.colour),
-            Self::Tool(Tool::Plant(s)) => world
-                .plant_species()
-                .get(s)
-                .map(crate::PlantSpecies::colour),
-            Self::Tool(_) => None,
-        };
-        colour.map_or_else(String::new, |[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"))
-    }
-
     /// The plant description, or an empty string for other items.
     #[must_use]
     pub fn description(self, world: &World) -> &str {

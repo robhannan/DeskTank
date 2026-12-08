@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use desktank_render::{
-    Card, Gpu, GpuOptions, SettingsContent, SettingsEvent, SettingsKey, SettingsWindow, Tank,
-    TankConfig, TankSurface, TourSettings, wgpu,
+    Card, Gpu, GpuOptions, PaletteLayout, SettingsContent, SettingsEvent, SettingsKey,
+    SettingsWindow, Tank, TankConfig, TankSurface, TourSettings, wgpu,
 };
 use desktank_sim::tools::PaletteItem;
 use desktank_sim::{TankPreset, World, scene};
@@ -981,7 +981,7 @@ impl Host {
             // Tests (and anyone tapping by position) read where the slots are.
             if let Some(l) = tank.palette_layout(active.size) {
                 log::info!(
-                    "palette: layout origin={},{} scale={} tabs={} subs={} items={} morphs={} settings={}",
+                    "palette: layout origin={},{} scale={} tabs={} subs={} items={} morphs={} settings={} slot={} pitch={} density={:.3}",
                     l.origin.0,
                     l.origin.1,
                     l.scale,
@@ -990,6 +990,9 @@ impl Host {
                     l.items,
                     l.morphs,
                     u8::from(l.settings),
+                    PaletteLayout::SLOT,
+                    PaletteLayout::PITCH,
+                    session.density,
                 );
             }
         }

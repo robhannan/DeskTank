@@ -3,23 +3,20 @@
 //! a slot does. The render crate draws and hit-tests the palette; this keeps
 //! only the host's view state, like the desktop window's.
 
-use desktank_render::{Card, Palette, PaletteDir, PaletteHit, PaletteMorphs};
+use desktank_render::{Card, Palette, PaletteDir, PaletteHit, PaletteLayout, PaletteMorphs};
 use desktank_sim::World;
 use desktank_sim::tools::{PaletteItem, PaletteTab, Tools};
 
 /// Palette pixels are this many density-independent pixels apart: a slot is
 /// `SLOT_DP` wide at least where the surface has room for it.
 const SLOT_DP: f64 = 44.0;
-/// Palette pixels per slot side: the render crate's 16×16 face in a
-/// 1-pixel frame.
-const SLOT_PIXELS: f64 = 18.0;
 
 /// The palette scale (target pixels per palette pixel) that makes a slot
 /// about [`SLOT_DP`] wide at `density` pixels per dp; the render crate
 /// shrinks it to fit the surface.
 #[must_use]
 pub(crate) fn preferred_scale(density: f64) -> u32 {
-    let scale = (SLOT_DP * density.max(1.0) / SLOT_PIXELS).ceil();
+    let scale = (SLOT_DP * density.max(1.0) / f64::from(PaletteLayout::SLOT)).ceil();
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 1 to a few dozen
     {
         scale.clamp(1.0, 32.0) as u32

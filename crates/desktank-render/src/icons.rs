@@ -17,7 +17,7 @@
 use desktank_sim::ornament::OrnamentArt;
 use desktank_sim::tools::{PaletteItem, Tool};
 use desktank_sim::{
-    DeviceKinds, Material, MaterialTable, PlantSpeciesTable, SpeciesId, SpeciesTable,
+    DeviceKinds, Material, MaterialTable, PlantSpeciesTable, SpeciesId, SpeciesTable, World,
 };
 
 use crate::palette::GroundStyle;
@@ -1038,6 +1038,37 @@ fn food(face: &mut Face, m: &Material) {
             }
         }
     }
+}
+
+/// Side of a palette face in pixels, for hosts that draw the palette
+/// themselves (the web's buttons).
+#[allow(clippy::cast_possible_truncation)] // 16
+pub const FACE_SIDE: u32 = SIDE as u32;
+
+/// `face` as opaque sRGB RGBA8, row-major from the top left.
+fn rgba(face: &Face) -> Vec<u8> {
+    face.iter().flat_map(|&[r, g, b]| [r, g, b, 0xff]).collect()
+}
+
+/// Palette item `item`'s face in `world`, as the HUD palette draws it:
+/// [`FACE_SIDE`]² opaque sRGB RGBA8 pixels, row-major. For hosts that draw
+/// the palette themselves.
+#[must_use]
+pub fn palette_face(world: &World, item: PaletteItem) -> Vec<u8> {
+    rgba(&self::item(
+        item,
+        world.materials(),
+        world.species(),
+        world.plant_species(),
+        world.device_kinds(),
+    ))
+}
+
+/// A morph-row face as [`palette_face`] gives it: `morph`'s look of
+/// creature species `id`, or the automatic-stocking arrows for `None`.
+#[must_use]
+pub fn morph_face(world: &World, id: SpeciesId, morph: Option<u8>) -> Vec<u8> {
+    rgba(&self::morph(world.species(), id, morph))
 }
 
 #[cfg(test)]

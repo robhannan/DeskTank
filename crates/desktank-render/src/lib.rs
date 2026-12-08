@@ -57,6 +57,7 @@ pub use hud::{
     BrushPreview, Magnifier, MagnifierLayout, Palette, PaletteDir, PaletteHit, PaletteLayout,
     PaletteMorphs, PaletteShape,
 };
+pub use icons::{FACE_SIDE, morph_face, palette_face};
 pub use inspect::{InspectPage, Inspected, ScreenRect};
 pub use layout::{Layout, even_scale};
 pub use offscreen::CaptureError;

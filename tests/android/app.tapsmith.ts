@@ -11,6 +11,7 @@ import {
   logcat,
   lastPaletteLayout,
   logcatTime,
+  paletteSize,
   paletteSlot,
   type PaletteLayout,
   readPrefs,
@@ -166,7 +167,15 @@ test("the palette picks a tool by touch or remote and a tap outside closes it wi
   let layout = await openPalette(device, television);
   expect(layout.subs).toBeGreaterThan(0);
   expect(layout.tabs).toBeGreaterThan(5);
-  expect(layout.scale).toBeGreaterThanOrEqual(television ? 4 : 8);
+  // Slots are about 44 dp: the smallest scale that reaches it, or smaller
+  // only where the next scale up would not fit the surface.
+  const slotDp = (layout.scale * layout.slot) / layout.density;
+  expect(slotDp).toBeLessThanOrEqual(44 + layout.slot / layout.density);
+  const larger = paletteSize(layout, layout.scale + 1);
+  const margin = 4 * (layout.scale + 1);
+  if (larger.width + margin <= surface.width && larger.height + margin <= surface.height) {
+    expect(slotDp).toBeGreaterThanOrEqual(44);
+  }
   const picked = await logcatTime();
   if (television) {
     // The focus starts on the selected item; up to the tabs, left to the

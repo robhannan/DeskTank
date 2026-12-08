@@ -419,6 +419,13 @@ pub struct PaletteLayout {
 }
 
 impl PaletteLayout {
+    /// Palette pixels per slot side: a 16×16 face in a 1-pixel frame.
+    pub const SLOT: u32 = SLOT;
+    /// Palette pixels from one slot's start to the next (a slot and the
+    /// gap after it), across and down; each row and column of slots has
+    /// one gap pixel in front of it.
+    pub const PITCH: u32 = ROW;
+
     /// Places a palette of `tabs` tabs, `subs` sub-tabs (0 for none),
     /// `items` items and `morphs` morph slots (0 for none) in the top-left
     /// of `target`, at the grid's cell scale (at least 2) or smaller if it
@@ -445,7 +452,7 @@ impl PaletteLayout {
     /// [`PaletteLayout::fit`] for a `shape` with the Settings slot, at
     /// `preferred` target pixels per palette pixel (0: the grid's cell
     /// scale, at least 2) or the largest below it at which the palette
-    /// fits the target's width and, with a preferred scale, its height.
+    /// fits the target (1 if none does).
     #[must_use]
     pub fn fit_with(
         target: (u32, u32),
@@ -453,15 +460,34 @@ impl PaletteLayout {
         shape: PaletteShape,
         preferred: u32,
     ) -> Self {
+        Self::fit_above(target, grid, shape, preferred, 0)
+    }
+
+    /// [`PaletteLayout::fit_with`] that also keeps room under the palette
+    /// for a species card `card` pixels tall (0: none) at scale 1 and its
+    /// margin, so a short surface shrinks the palette rather than lose the
+    /// card ([`crate::CardLayout`] sits the card just below it).
+    #[must_use]
+    pub fn fit_above(
+        target: (u32, u32),
+        grid: &Layout,
+        shape: PaletteShape,
+        preferred: u32,
+        card: u32,
+    ) -> Self {
         let (w, h) = image_size(shape.tab_slots(), shape.subs, shape.items, shape.morphs);
         let mut scale = if preferred > 0 {
             preferred
         } else {
             grid.scale.max(2)
         };
-        while scale > 1
-            && ((w + 4) * scale > target.0 || (preferred > 0 && (h + 4) * scale > target.1))
-        {
+        let fits = |scale: u32| {
+            let (width, height) = (u64::from(target.0), u64::from(target.1));
+            let (w, h, s) = (u64::from(w), u64::from(h), u64::from(scale));
+            let below = if card > 0 { u64::from(card) + 2 } else { 0 };
+            (w + 4) * s <= width && (h + 4) * s <= height && (h + 2) * s + below <= height
+        };
+        while scale > 1 && !fits(scale) {
             scale -= 1;
         }
         Self {
@@ -1188,9 +1214,48 @@ mod tests {
         let s = shape(9, 3, 6, 4, true);
         let p = PaletteLayout::fit_with(wide, &grid, s, 12);
         assert!(p.origin.1 + p.size().1 <= wide.1, "{p:?}");
-        // Without a preference the grid's scale rules, as before.
+        // Without a preference the grid's scale rules where it fits.
         let hd = Layout::fit((480, 270), (1920, 1080));
         assert_eq!(PaletteLayout::fit_with((1920, 1080), &hd, s, 0).scale, 4);
+    }
+
+    #[test]
+    fn the_default_scale_shrinks_to_a_short_window() {
+        // A 640×108 desktop window with a guppy's morph row: four rows are
+        // 77 palette pixels, too tall for the grid's 2×, so 1× keeps the
+        // morph row in the window.
+        let short = (640, 108);
+        let grid = Layout::fit((320, 180), short);
+        let s = shape(9, 3, 6, 5, false);
+        let p = PaletteLayout::fit_with(short, &grid, s, 0);
+        assert_eq!(p.scale, 1);
+        assert!(p.origin.1 + p.size().1 <= short.1, "{p:?}");
+        for morph in 0..5 {
+            let (x, y) = p.centre_of(PaletteHit::Morph(morph)).unwrap();
+            assert!(x < f64::from(short.0) && y < f64::from(short.1), "{morph}");
+            assert_eq!(p.hit(x, y), Some(PaletteHit::Morph(morph)));
+        }
+        // A taller window keeps the grid's scale.
+        let tall = (640, 360);
+        let grid = Layout::fit((320, 180), tall);
+        assert_eq!(PaletteLayout::fit_with(tall, &grid, s, 0).scale, 2);
+    }
+
+    #[test]
+    fn a_card_below_shrinks_the_palette_to_keep_it() {
+        // 480×220 with three rows (58 palette pixels) and a 123-pixel card:
+        // at 2× the card would start at y 124 and not fit, so 1×.
+        let target = (480, 220);
+        let grid = Layout::fit((320, 180), target);
+        let s = shape(9, 3, 6, 0, false);
+        assert_eq!(PaletteLayout::fit_with(target, &grid, s, 0).scale, 2);
+        let p = PaletteLayout::fit_above(target, &grid, s, 0, 123);
+        assert_eq!(p.scale, 1);
+        assert!(p.origin.1 + p.size().1 + 2 + 123 <= target.1);
+        // Where the card fits under the larger palette, nothing changes.
+        let roomy = (480, 400);
+        let grid = Layout::fit((320, 180), roomy);
+        assert_eq!(PaletteLayout::fit_above(roomy, &grid, s, 0, 123).scale, 2);
     }
 
     #[test]
