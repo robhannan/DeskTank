@@ -1374,6 +1374,7 @@ impl ApplicationHandler<Wake> for App {
                 }
                 apply_daylight(&mut s.tank, self.settings.daylight);
                 s.tank.set_oled(self.settings.display.oled);
+                s.tank.set_ui_size(self.settings.display.ui_size);
                 s.tank.set_ruler(self.ruler);
                 s.set_building(building_of(self.settings.building));
                 s.tank.set_sway(self.settings.plants.sway);
@@ -1437,6 +1438,9 @@ impl ApplicationHandler<Wake> for App {
                 apply_life(s.tank.world_mut(), settings.life, self.settings.life);
                 if settings.display.oled != self.settings.display.oled {
                     s.tank.set_oled(settings.display.oled);
+                }
+                if settings.display.ui_size != self.settings.display.ui_size {
+                    s.tank.set_ui_size(settings.display.ui_size);
                 }
                 if settings.daylight != self.settings.daylight {
                     apply_daylight(&mut s.tank, settings.daylight);

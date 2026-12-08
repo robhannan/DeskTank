@@ -8,6 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use desktank_platform::{Coordinates, LocalDateTime, PowerPolicy};
+use desktank_render::UiSize;
 use desktank_sim::daylight::DaylightSchedule;
 use desktank_sim::{MAX_TIME_RATIO, MIN_TIME_RATIO};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -85,6 +86,22 @@ pub struct Display {
     /// OLED mode: the opaque tank's water, air and letterbox are true black
     /// (sRGB 0,0,0). The click-through overlay ignores it.
     pub oled: bool,
+    /// UI size: the HUD (palette, cards, magnifier) at `"small"`, `"normal"`
+    /// (the default), `"large"` or `"extra-large"` of its usual scale.
+    #[serde(deserialize_with = "ui_size")]
+    pub ui_size: UiSize,
+}
+
+/// Reads a `[display] ui_size` name, listing the valid ones on a typo.
+fn ui_size<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<UiSize, D::Error> {
+    let name = String::deserialize(deserializer)?;
+    UiSize::from_name(&name).ok_or_else(|| {
+        let valid: Vec<_> = UiSize::ALL.iter().map(|size| size.name()).collect();
+        serde::de::Error::custom(format!(
+            "unknown UI size {name:?}; expected one of {}",
+            valid.join(", ")
+        ))
+    })
 }
 
 /// What advanced building does to the layers in front of the one built in.
@@ -386,7 +403,13 @@ mod tests {
         assert!(!defaults.daylight.location_sync());
         assert_eq!(parse("[daylight]").unwrap().daylight, Daylight::default());
         assert_eq!(parse("[overlay]").unwrap().overlay, overlay);
-        assert_eq!(defaults.display, Display { oled: false });
+        assert_eq!(
+            defaults.display,
+            Display {
+                oled: false,
+                ui_size: UiSize::Normal
+            }
+        );
         assert_eq!(parse("[display]").unwrap().display, Display::default());
         assert_eq!(
             defaults.building,
@@ -431,6 +454,7 @@ mod tests {
             longitude = -0.12
             [display]
             oled = true
+            ui_size = 'large'
         ",
         )
         .unwrap();
@@ -442,7 +466,13 @@ mod tests {
                 longitude: Some(-0.12),
             }
         );
-        assert_eq!(config.display, Display { oled: true });
+        assert_eq!(
+            config.display,
+            Display {
+                oled: true,
+                ui_size: UiSize::Large
+            }
+        );
         assert_eq!(
             config.power,
             PowerPolicy {
@@ -495,6 +525,9 @@ mod tests {
             "[building]\nfront = \"behind\"",
             "[building]\nlayer = \"back\"",
             "[display]\noled = \"yes\"",
+            "[display]\nui_size = \"huge\"",
+            "[display]\nui_size = \"Large\"",
+            "[display]\nui_size = 2",
             "[daylight]\nschedule = \"sunny\"",
             "[daylight]\nschedule = \"Location\"",
         ] {
@@ -732,6 +765,20 @@ mod tests {
                 "{lon}"
             );
         }
+    }
+
+    #[test]
+    fn every_ui_size_reads_back_from_its_name() {
+        for size in UiSize::ALL {
+            let config = parse(&format!("[display]\nui_size = '{}'", size.name())).unwrap();
+            assert_eq!(config.display.ui_size, size);
+        }
+        // Missing, it is the usual size.
+        assert_eq!(parse("[display]").unwrap().display.ui_size, UiSize::Normal);
+        let Err(ConfigError::Toml(e)) = parse("[display]\nui_size = 'huge'") else {
+            panic!("an unknown size is an error");
+        };
+        assert!(e.to_string().contains("extra-large"), "{e}");
     }
 
     #[test]
