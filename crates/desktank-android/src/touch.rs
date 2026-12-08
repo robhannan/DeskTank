@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use desktank_render::HudInsets;
 use desktank_sim::tools::Button;
 
 pub(super) type Point = (f64, f64);
@@ -163,9 +164,12 @@ impl Touch {
         }
     }
 
+    /// The system or the app took the touches away (`ACTION_CANCEL`, the
+    /// app losing focus or pausing). Ends the gesture with a leave alone,
+    /// not the release that would finish a stroke: a netted creature isn't
+    /// lifted out of the tank and a magnifier tap doesn't change its zoom.
     pub fn cancel(&mut self, mut emit: impl FnMut(TouchAction)) {
         if !self.fingers.is_empty() {
-            self.end_stroke(&mut emit);
             self.mode = Mode::Done;
             self.fingers.clear();
             emit(TouchAction::Leave);
@@ -179,6 +183,54 @@ impl Touch {
             _ => {}
         }
     }
+}
+
+/// Drops the touches that start where the system takes swipes (the back,
+/// home and recents gestures), so a swipe between apps never edits the tank.
+/// A finger that starts clear of the margins is the tank's even if it
+/// wanders into them, and one that starts inside them is ignored until it
+/// lifts.
+#[derive(Debug, Default)]
+pub struct EdgeFilter {
+    ignored: Vec<PointerId>,
+}
+
+impl EdgeFilter {
+    /// Whether the tank takes `event` on a `size` surface whose system
+    /// gesture margins are `edges`.
+    pub fn admits(&mut self, event: TouchEvent, edges: HudInsets, size: (u32, u32)) -> bool {
+        match event {
+            TouchEvent::Down { id, point, .. } => {
+                if self.ignored.contains(&id) {
+                    return false;
+                }
+                let inside = inside_edges(point, edges, size);
+                if inside {
+                    self.ignored.push(id);
+                }
+                !inside
+            }
+            TouchEvent::Move { id, .. } => !self.ignored.contains(&id),
+            TouchEvent::Up { id, .. } => {
+                let before = self.ignored.len();
+                self.ignored.retain(|&ignored| ignored != id);
+                self.ignored.len() == before
+            }
+            TouchEvent::Cancel => {
+                self.ignored.clear();
+                true
+            }
+        }
+    }
+}
+
+fn inside_edges(point: Point, edges: HudInsets, size: (u32, u32)) -> bool {
+    let (x, y) = point;
+    let (width, height) = (f64::from(size.0), f64::from(size.1));
+    (edges.left > 0 && x < f64::from(edges.left))
+        || (edges.right > 0 && x >= width - f64::from(edges.right))
+        || (edges.top > 0 && y < f64::from(edges.top))
+        || (edges.bottom > 0 && y >= height - f64::from(edges.bottom))
 }
 
 fn midpoint(a: Point, b: Point) -> Point {
@@ -305,12 +357,77 @@ mod tests {
         assert_eq!(send(&mut touch, TouchEvent::Cancel, 599), [Leave]);
         assert_eq!(touch.deadline(), None);
         assert_eq!(send(&mut touch, up(7), 610), []);
+    }
+
+    #[test]
+    fn cancel_mid_stroke_leaves_without_releasing() {
+        // A release would finish a stroke (drop a netted creature out of
+        // the tank, cycle the magnifier): a cancel only ends it.
+        let mut touch = Touch::default();
+        send(&mut touch, down(7, START), 100);
+        send(&mut touch, moved(7, (60.0, 40.0)), 150);
+        assert_eq!(send(&mut touch, TouchEvent::Cancel, 200), [Leave]);
+        assert_eq!(send(&mut touch, moved(7, (80.0, 40.0)), 250), []);
+        assert_eq!(send(&mut touch, up(7), 300), []);
 
         send(&mut touch, down(7, START), 620);
         send(&mut touch, down(2, (60.0, 80.0)), 630);
-        assert_eq!(
-            send(&mut touch, TouchEvent::Cancel, 640),
-            [Release(Secondary), Leave]
-        );
+        assert_eq!(send(&mut touch, TouchEvent::Cancel, 640), [Leave]);
+        assert_eq!(send(&mut touch, up(2), 650), []);
+    }
+
+    const SURFACE: (u32, u32) = (1080, 2400);
+    const EDGES: HudInsets = HudInsets {
+        left: 40,
+        top: 0,
+        right: 40,
+        bottom: 60,
+    };
+
+    fn admits(filter: &mut EdgeFilter, event: TouchEvent) -> bool {
+        filter.admits(event, EDGES, SURFACE)
+    }
+
+    #[test]
+    fn a_touch_starting_in_a_system_gesture_edge_is_ignored_until_it_lifts() {
+        let mut filter = EdgeFilter::default();
+        // The back gesture's left edge, the right edge and the home bar.
+        for (id, point) in [
+            (1, (10.0, 500.0)),
+            (2, (1050.0, 500.0)),
+            (3, (500.0, 2350.0)),
+        ] {
+            assert!(!admits(&mut filter, down(id, point)), "{point:?}");
+            assert!(!admits(&mut filter, moved(id, (500.0, 1000.0))));
+            assert!(!admits(&mut filter, TouchEvent::Up { id, point }));
+        }
+        // The edge is a half-open margin: just clear of it is the tank's.
+        assert!(admits(&mut filter, down(4, (40.0, 500.0))));
+        assert!(admits(&mut filter, down(5, (1039.0, 500.0))));
+        assert!(admits(&mut filter, down(6, (500.0, 2339.0))));
+        // The top has no margin here, and a lifted finger's id is the tank's again.
+        assert!(admits(&mut filter, down(7, (500.0, 0.0))));
+        assert!(admits(&mut filter, down(1, (500.0, 500.0))));
+    }
+
+    #[test]
+    fn a_finger_that_starts_clear_may_wander_into_an_edge_and_a_cancel_forgets_the_rest() {
+        let mut filter = EdgeFilter::default();
+        assert!(admits(&mut filter, down(1, (500.0, 500.0))));
+        assert!(admits(&mut filter, moved(1, (5.0, 500.0))));
+        assert!(admits(
+            &mut filter,
+            TouchEvent::Up {
+                id: 1,
+                point: (5.0, 500.0)
+            }
+        ));
+
+        assert!(!admits(&mut filter, down(2, (5.0, 500.0))));
+        assert!(admits(&mut filter, TouchEvent::Cancel));
+        // The cancel dropped every finger, so finger 2 starts afresh.
+        assert!(admits(&mut filter, down(2, (500.0, 500.0))));
+        // No margins at all (a TV or a three-button bar) filters nothing.
+        assert!(filter.admits(down(3, (0.0, 0.0)), HudInsets::default(), SURFACE));
     }
 }

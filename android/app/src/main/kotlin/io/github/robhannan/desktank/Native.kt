@@ -39,6 +39,8 @@ internal object Native {
     const val UI_SIZE = "ui_size"
     const val UI_SIZE_NORMAL = 1
     const val UI_SIZE_STEPS = 4
+    /** The tool in hand, as Rust names it (`kind:name`); none saved means the platform default. */
+    const val TOOL = "tool"
 
     val presets: List<Preset> by lazy {
         tankPresets().lineSequence().mapNotNull { line ->
@@ -92,6 +94,15 @@ internal object Native {
     /** Passes the saved UI size to Rust, which redraws the HUD once if it changed. */
     fun applyUiSize(context: Context, id: Long) {
         setUiSize(id, uiSize(context))
+    }
+
+    /** Passes the saved tool to Rust, which falls back to its default if there is none. */
+    fun applyTool(context: Context, id: Long) {
+        setTool(id, preferences(context).getString(TOOL, null))
+    }
+
+    fun saveTool(context: Context, spec: String) {
+        preferences(context).edit().putString(TOOL, spec).apply()
     }
 
     fun applyEasyMode(context: Context, id: Long) {
@@ -183,6 +194,11 @@ internal object Native {
 
     @JvmStatic private external fun setEasyMode(id: Long, enabled: Boolean)
 
+    @JvmStatic private external fun setTool(id: Long, spec: String?)
+
+    /** The badge beside the menu button was tapped: select no tool. */
+    @JvmStatic external fun putToolDown(id: Long)
+
     @JvmStatic private external fun tankPresets(): String
 
     /**
@@ -207,6 +223,12 @@ internal object Native {
 
     @JvmStatic external fun surfaceChanged(id: Long, width: Int, height: Int)
     @JvmStatic external fun hudInsets(id: Long, left: Int, top: Int, right: Int, bottom: Int)
+
+    /**
+     * The margins where the system takes swipes (its back, home and recents gestures), in
+     * surface pixels. A touch that starts inside them never reaches the tank.
+     */
+    @JvmStatic external fun gestureInsets(id: Long, left: Int, top: Int, right: Int, bottom: Int)
 
     /** Returns once Rust has let go of the surface. */
     @JvmStatic external fun surfaceDestroyed(id: Long)
@@ -259,7 +281,9 @@ internal object Native {
     /**
      * Register after [started]. Events come from the render thread: `closed` (Back, a tap
      * outside it, or a picked tool) or `settings` (its Settings slot). Rust has already
-     * closed the palette. It also reports `pinned` and `unpinned` for the inspect card. Null or
+     * closed the palette. It also reports `pinned` and `unpinned` for the inspect card, and
+     * `tool\tspec\tface\tchosen`: the tool in hand (see [TOOL]), its 16×16 face as 768 hex
+     * digits of RGB (empty for no tool), and whether it was just picked, so it is saved. Null or
      * [stopped] clears the listener.
      */
     @JvmStatic external fun setPaletteListener(id: Long, listener: Consumer<String>?)

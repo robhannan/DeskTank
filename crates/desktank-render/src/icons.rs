@@ -78,6 +78,33 @@ const SCOOP: Glyph = Glyph {
     ],
 };
 
+/// No tool: an open hand, so a touch does nothing to the tank.
+const HAND: Glyph = Glyph {
+    rows: [
+        "................",
+        ".......oo.......",
+        "....ooohhooo....",
+        "...ohhosSohho...",
+        "...osSosSosSooo.",
+        "..oosSosSosSohho",
+        ".ohosSosSosSosSo",
+        ".oshsSosSosSosSo",
+        ".osssshsshsshsSo",
+        ".oSsssssssssssSo",
+        "..oSssssssssssSo",
+        "...ossssssssssSo",
+        "...oSsssssssssSo",
+        "....oSSSSSSSSSo.",
+        ".....ooooooooo..",
+        "................",
+    ],
+    inks: &[
+        (b's', [0xf0, 0xc8, 0x9c]),
+        (b'S', [0xc8, 0x94, 0x68]),
+        (b'h', [0xfa, 0xe0, 0xc0]),
+    ],
+};
+
 /// Move a creature: a fish net, green mesh on a wire frame, red grip.
 const NET: Glyph = Glyph {
     rows: [
@@ -365,6 +392,7 @@ pub(crate) fn item(
                 .map_or([BG; SIDE * SIDE], ornament)
         }
         PaletteItem::Tool(t) => glyph(match t {
+            Tool::Hand => &HAND,
             Tool::Net => &NET,
             Tool::Inspect => &INSPECT,
             Tool::Glue => &GLUE,
@@ -1088,9 +1116,12 @@ mod tests {
         let mut all_plants = Vec::new();
         for tab in desktank_sim::tools::Tools::palette_tree(&w) {
             for sub in &tab.subs {
-                let faces: Vec<_> = sub
-                    .items
+                // Touch hosts add the hand ("no tool") to the tools.
+                let hand = (sub.path.holds() == desktank_sim::tools::Holds::Tools)
+                    .then_some(PaletteItem::Tool(Tool::Hand));
+                let faces: Vec<_> = hand
                     .iter()
+                    .chain(&sub.items)
                     .map(|&i| (i, item(i, &mats, &species, &plants, &devices)))
                     .collect();
                 for (n, (a, fa)) in faces.iter().enumerate() {
@@ -1165,7 +1196,9 @@ mod tests {
 
     #[test]
     fn glyphs_are_sixteen_square_and_use_only_their_inks() {
-        for g in [&SCOOP, &NET, &INSPECT, &GLUE, &MAGNIFY, &GEAR, &CYCLE] {
+        for g in [
+            &SCOOP, &HAND, &NET, &INSPECT, &GLUE, &MAGNIFY, &GEAR, &CYCLE,
+        ] {
             for row in g.rows {
                 assert_eq!(row.len(), SIDE, "{row}");
                 for c in row.bytes() {

@@ -10,7 +10,7 @@ import java.util.function.Consumer
  * The tank tools: the HUD palette Rust draws over the tank (SPEC §3.6). Touches and
  * D-pad keys go to Rust while it is open, and Rust says when it closes or when its
  * Settings slot is used. This holds no tank state, only whether the palette is up (and
- * relays whether an inspect card is pinned, for Back).
+ * relays whether an inspect card is pinned, for Back, and which tool is in hand, for the badge).
  */
 internal class TankPalette(
     private val activity: Activity,
@@ -18,6 +18,7 @@ internal class TankPalette(
     private val visibilityChanged: (Boolean) -> Unit,
     private val openSettings: () -> Unit,
     private val inspectChanged: (Boolean) -> Unit,
+    private val toolChanged: (spec: String, face: IntArray?, chosen: Boolean) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
     private var session: Any? = null
@@ -35,10 +36,20 @@ internal class TankPalette(
                     // The inspect card went up or away: Back dismisses it while it is up.
                     "pinned" -> inspectChanged(true)
                     "unpinned" -> inspectChanged(false)
-                    else -> if (isOpen) handle(event)
+                    else -> if (event.startsWith("tool\t")) tool(event) else if (isOpen) handle(event)
                 }
             }
         })
+    }
+
+    /** `tool`, the spec, the face (empty for no tool) and whether it was just picked. */
+    private fun tool(event: String) {
+        val parts = event.split('\t')
+        if (parts.size < 4) return
+        val face = parts[2].takeIf { it.length == FACE_PIXELS * 6 }?.let { hex ->
+            IntArray(FACE_PIXELS) { 0xFF000000.toInt() or hex.substring(it * 6, it * 6 + 6).toInt(16) }
+        }
+        toolChanged(parts[1], face, parts[3] == "1")
     }
 
     fun pause() {
@@ -77,5 +88,9 @@ internal class TankPalette(
     private fun close() {
         isOpen = false
         visibilityChanged(false)
+    }
+
+    private companion object {
+        const val FACE_PIXELS = 16 * 16
     }
 }

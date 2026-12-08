@@ -22,7 +22,7 @@ use desktank_render::{
     SettingsEvent, SettingsKey, SettingsWindow, Tank, TankConfig, TankSurface, TourSettings,
     UiSize, wgpu,
 };
-use desktank_sim::tools::PaletteItem;
+use desktank_sim::tools::{PaletteItem, Tool};
 use desktank_sim::{TankPreset, World, scene};
 use jni::errors::ThrowRuntimeExAndDefault;
 use jni::objects::{Global, JClass, JObject, JString, Reference as _};
@@ -39,7 +39,7 @@ use crate::persist::{
 };
 use crate::reply::{IntReply, Parked};
 use crate::settings::{self, ModalAction, ModalTouch};
-use crate::touch::{Touch, TouchEvent};
+use crate::touch::{EdgeFilter, Touch, TouchEvent};
 use crate::{
     CellScale, Drawable, Event, Grid, HostId, HostKind, Hosts, ROTATION_GRACE, SEED, TankShape,
     TourPrefs, backend_order, can_draw, log_enabled, log_override, tour_seed,
@@ -102,6 +102,13 @@ enum Callback {
     Destroyed(SyncSender<()>),
     Touch(TouchEvent, Duration),
     HudInsets(HudInsets),
+    /// The margins where the system takes swipes: touches that start there
+    /// are the system's, not the tank's.
+    GestureInsets(HudInsets),
+    /// The saved tool (see [`palette_ui::item_spec`]), from the shim's preferences.
+    Tool(Option<String>),
+    /// The active-tool badge was tapped: put the tool down.
+    PutToolDown,
     /// OLED mode on or off for the shared tank.
     Oled(bool),
     /// The UI size, as the shim saved it (see [`settings::ui_size`]).
@@ -353,6 +360,12 @@ struct Host {
     inspect_pinned: bool,
     /// The tool the brush uses, kept for the next tank.
     selected: Option<PaletteItem>,
+    /// The tool saved in the shim's preferences, until a tank can resolve it.
+    saved_tool: Option<String>,
+    /// The system gesture margins of each host's surface.
+    gesture_insets: HashMap<HostId, HudInsets>,
+    /// The touches the margins keep from the tank.
+    edge_filter: EdgeFilter,
 }
 
 /// The render thread: applies commands and draws until every sender is
@@ -424,6 +437,9 @@ impl Host {
             palette_listeners: HashMap::new(),
             inspect_pinned: false,
             selected: None,
+            saved_tool: None,
+            gesture_insets: HashMap::new(),
+            edge_filter: EdgeFilter::default(),
         }
     }
 
@@ -491,7 +507,10 @@ impl Host {
             palette @ (Callback::OpenPalette(..)
             | Callback::PaletteKey(_)
             | Callback::PaletteListener(_)
-            | Callback::DismissInspect) => {
+            | Callback::DismissInspect
+            | Callback::GestureInsets(_)
+            | Callback::Tool(_)
+            | Callback::PutToolDown) => {
                 self.palette_command(id, palette, previous);
                 return;
             }
@@ -587,6 +606,16 @@ impl Host {
                 self.palette_tap(host, point);
             }
         } else {
+            // A swipe that starts in the system's gesture margins is the
+            // system's: it never reaches the tank, not even as a long press.
+            let edges = self
+                .gesture_insets
+                .get(&host.id)
+                .copied()
+                .unwrap_or_default();
+            if !self.edge_filter.admits(event, edges, host.size) {
+                return;
+            }
             if let TouchEvent::Down { density, .. } = event
                 && let Some(tank) = &mut self.tank
             {
@@ -905,6 +934,18 @@ impl Host {
                     });
                 }
             }
+            Callback::GestureInsets(insets) => {
+                self.gesture_insets.insert(id, insets);
+            }
+            Callback::Tool(spec) => {
+                self.saved_tool = spec;
+                self.restore_tool();
+            }
+            Callback::PutToolDown => {
+                if self.is_app(id) {
+                    self.palette_action(id, Action::Select(PaletteItem::Tool(Tool::Hand)));
+                }
+            }
             Callback::DismissInspect => {
                 if self.is_app(id)
                     && let Some(tank) = &mut self.tank
@@ -916,8 +957,10 @@ impl Host {
             }
             Callback::PaletteListener(Some(listener)) if self.is_app(id) => {
                 self.palette_listeners.insert(id, listener);
-                // A new listener hasn't been told about a card already up.
+                // A new listener hasn't been told about a card already up,
+                // or which tool is in hand.
                 self.inspect_pinned = false;
+                self.sync_tool(false);
             }
             _ => {
                 self.palette_listeners.remove(&id);
@@ -1004,6 +1047,7 @@ impl Host {
                     String::new()
                 };
                 self.selected = Some(item);
+                self.sync_tool(true);
                 // A creature or plant keeps its card visible. Other selections
                 // close the palette and show their names in a brief message.
                 if Card::of(item).is_none() {
@@ -1273,11 +1317,13 @@ impl Host {
         self.tank = Some(tank);
         self.touch = Touch::default();
         self.drawn = None;
+        self.selected = self.selected.or_else(|| self.starting_tool());
         if let (Some(item), Some(brush), Some(tank)) =
             (self.selected, &mut self.brush, &mut self.tank)
         {
             brush.select(item, tank);
         }
+        self.sync_tool(false);
         // The new tank has no palette over it.
         if let Some(id) = self.palette.as_ref().map(|s| s.ticket.owner) {
             self.close_palette(id);
@@ -1285,7 +1331,50 @@ impl Host {
         }
     }
 
+    /// The tool a tank starts with: the saved one if the world still offers
+    /// it, else none on a phone (nothing on screen changes until a tool is
+    /// picked) and the pour brush on a TV.
+    fn starting_tool(&self) -> Option<PaletteItem> {
+        let world = self.tank.as_ref()?.world();
+        self.saved_tool
+            .as_deref()
+            .and_then(|spec| palette_ui::find_item(world, spec))
+            .or_else(|| (!self.settings.television).then_some(PaletteItem::Tool(Tool::Hand)))
+    }
+
+    /// Selects the tool the shim saved, once there is a tank to resolve it.
+    fn restore_tool(&mut self) {
+        let (Some(tank), Some(brush)) = (&mut self.tank, &mut self.brush) else {
+            return;
+        };
+        let Some(item) = self
+            .saved_tool
+            .as_deref()
+            .and_then(|spec| palette_ui::find_item(tank.world(), spec))
+        else {
+            return;
+        };
+        if brush.selected() != item {
+            brush.select(item, tank);
+            self.selected = Some(item);
+            self.drawn = None;
+        }
+        self.sync_tool(false);
+    }
+
+    /// Tells the shim which tool is active, so it draws the badge. `chosen`:
+    /// the player picked it just now, so the shim saves it.
+    fn sync_tool(&self, chosen: bool) {
+        if let (Some(brush), Some(tank)) = (&self.brush, &self.tank) {
+            let event = palette_ui::tool_event(tank.world(), brush.selected(), chosen);
+            for listener in self.palette_listeners.values() {
+                listener.send(&event);
+            }
+        }
+    }
+
     fn cancel_touch(&mut self, size: (u32, u32)) {
+        self.edge_filter = EdgeFilter::default();
         self.touch_actions(size, |touch, emit| touch.cancel(emit));
     }
 
@@ -1771,6 +1860,62 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_hudInsets<'local
             bottom: side(bottom),
         }),
     );
+}
+
+/// `Native.gestureInsets(id, left, top, right, bottom)`: the margins where the
+/// system takes swipes, in surface pixels.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_gestureInsets<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    left: jint,
+    top: jint,
+    right: jint,
+    bottom: jint,
+) {
+    let side = |v: jint| u32::try_from(v).unwrap_or(0);
+    forward(
+        &mut env,
+        id,
+        Callback::GestureInsets(HudInsets {
+            left: side(left),
+            top: side(top),
+            right: side(right),
+            bottom: side(bottom),
+        }),
+    );
+}
+
+/// `Native.setTool(id, spec)`: the tool the shim saved (null: none saved).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_setTool<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    spec: JString<'local>,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        let spec = (!spec.is_null())
+            .then(|| spec.try_to_string(env))
+            .transpose()?;
+        post(Command {
+            id,
+            callback: Callback::Tool(spec),
+        });
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// `Native.putToolDown(id)`: the badge was tapped; select no tool.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_putToolDown<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+) {
+    forward(&mut env, id, Callback::PutToolDown);
 }
 
 /// `Native.surfaceDestroyed(id)`: returns once the render thread has

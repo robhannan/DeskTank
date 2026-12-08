@@ -3,11 +3,13 @@
 //! a slot does. The render crate draws and hit-tests the palette; this keeps
 //! only the host's view state, like the desktop window's.
 
+use std::fmt::Write as _;
+
 use desktank_render::{
     Card, PALETTE_SLOT_PIXELS, Palette, PaletteDir, PaletteHit, PaletteMorphs, PaletteOrientation,
 };
 use desktank_sim::World;
-use desktank_sim::tools::{PaletteItem, PaletteTab, Tools};
+use desktank_sim::tools::{PaletteItem, PaletteTab, Tool, Tools};
 
 /// Palette pixels are this many density-independent pixels apart: a slot is
 /// `SLOT_DP` wide at least where the surface has room for it.
@@ -97,9 +99,63 @@ pub(crate) fn item_name(item: PaletteItem, world: &World) -> String {
         "root_tab" => "Root tabs",
         "co2_bubble" => "CO₂",
         "monte_carlo" => "Monte Carlo",
+        "hand" => "No tool",
         _ => return display_name(name),
     }
     .into()
+}
+
+/// The palette tree with the hand ("No tool") first in the Tools tab: a
+/// touch screen has no pointer to rest, so it needs a way to touch nothing.
+fn palette_tree(world: &World) -> Vec<PaletteTab> {
+    let mut tree = Tools::palette_tree(world);
+    if let Some(sub) = tree
+        .iter_mut()
+        .find(|tab| tab.name == "tools")
+        .and_then(|tab| tab.subs.first_mut())
+    {
+        sub.items.insert(0, PaletteItem::Tool(Tool::Hand));
+    }
+    tree
+}
+
+/// What the saved selection stores for `item`: its kind and name.
+pub(crate) fn item_spec(item: PaletteItem, world: &World) -> String {
+    let (kind, name) = item.kind_and_name(world);
+    format!("{kind}:{name}")
+}
+
+/// The palette item a saved [`item_spec`] names in `world`, if it is still
+/// offered.
+pub(crate) fn find_item(world: &World, spec: &str) -> Option<PaletteItem> {
+    palette_tree(world)
+        .into_iter()
+        .flat_map(|tab| tab.subs)
+        .flat_map(|sub| sub.items)
+        .find(|&item| item_spec(item, world) == spec)
+}
+
+/// The palette-listener event for the active tool: its saved spec, its face
+/// as hex RGB (empty for the hand, which the shim shows as the plain menu
+/// icon) and whether the player just chose it (so the shim saves it).
+pub(crate) fn tool_event(world: &World, item: PaletteItem, chosen: bool) -> String {
+    let face = if item == PaletteItem::Tool(Tool::Hand) {
+        String::new()
+    } else {
+        desktank_render::palette_face(world, item)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .fold(String::new(), |mut hex, px| {
+                let _ = write!(hex, "{:02x}{:02x}{:02x}", px[0], px[1], px[2]);
+                hex
+            })
+    };
+    format!(
+        "tool\t{}\t{face}\t{}",
+        item_spec(item, world),
+        u8::from(chosen)
+    )
 }
 
 /// The open palette.
@@ -117,7 +173,7 @@ impl PaletteUi {
     /// Opens on the tab and sub-category holding the selection, with the
     /// focus on its slot, ringed if `focus_visible` (a TV's remote).
     pub fn new(world: &World, tools: &Tools, focus_visible: bool) -> Self {
-        let tree = Tools::palette_tree(world);
+        let tree = palette_tree(world);
         let mut ui = Self {
             tree,
             open: 0,
@@ -401,7 +457,10 @@ mod tests {
         assert_eq!(key(&mut ui, &mut tools, Key::Select), Action::None);
         assert_eq!(ui.open, 0);
         key(&mut ui, &mut tools, down);
+        // The hand ("No tool") comes first, then the scoop.
         assert_eq!(ui.focus, PaletteHit::Item(0));
+        key(&mut ui, &mut tools, right);
+        assert_eq!(ui.focus, PaletteHit::Item(1));
         assert_eq!(
             key(&mut ui, &mut tools, Key::Select),
             Action::Select(PaletteItem::Tool(Tool::Scoop))
@@ -409,7 +468,7 @@ mod tests {
         assert!(tools.is_selected(PaletteItem::Tool(Tool::Scoop)));
         // Reopening starts on the scoop.
         let mut ui = PaletteUi::new(&world, &tools, true);
-        assert_eq!((ui.open, ui.focus), (0, PaletteHit::Item(0)));
+        assert_eq!((ui.open, ui.focus), (0, PaletteHit::Item(1)));
         // Back closes; the gear is the last tab slot.
         assert_eq!(
             ui.key(Key::Back, &world, &tools, PaletteOrientation::Horizontal),
@@ -437,11 +496,13 @@ mod tests {
         let down = Key::Move(PaletteDir::Down);
         let left = Key::Move(PaletteDir::Left);
         ui.key(down, &world, &tools, orientation);
-        assert_eq!(ui.focus, PaletteHit::Item(1));
+        assert_eq!(ui.focus, PaletteHit::Item(2));
         assert_eq!(
             ui.view(&world, &tools).1,
             Some(Preview::Label("Net".into()))
         );
+        ui.key(Key::Move(PaletteDir::Up), &world, &tools, orientation);
+        assert_eq!(ui.focus, PaletteHit::Item(1));
         ui.key(left, &world, &tools, orientation);
         assert_eq!(ui.focus, PaletteHit::Tab(1));
         assert_eq!(
@@ -521,7 +582,7 @@ mod tests {
         }
         // Another item's selection drops the card and the morph row.
         ui.tap(PaletteHit::Tab(0), &world, &tools);
-        let scoop = ui.tap(PaletteHit::Item(0), &world, &tools);
+        let scoop = ui.tap(PaletteHit::Item(1), &world, &tools);
         apply(scoop, &world, &mut tools);
         let (palette, card) = ui.view(&world, &tools);
         assert_eq!(
@@ -568,5 +629,68 @@ mod tests {
         assert_eq!(preferred_scale(2.0), 5);
         assert_eq!(preferred_scale(0.0), 3);
         assert_eq!(preferred_scale(1e9), 32);
+    }
+
+    #[test]
+    fn the_tools_tab_starts_with_the_hand_and_selecting_it_is_a_tool() {
+        let (world, mut tools) = setup();
+        let mut ui = PaletteUi::new(&world, &tools, false);
+        let tools_tab = &palette_tree(&world)[0].subs[0].items;
+        assert_eq!(tools_tab[0], PaletteItem::Tool(Tool::Hand));
+        assert_eq!(tools_tab.len(), 6);
+        // Desktop and web palettes are unchanged.
+        assert!(!Tools::palette(&world).contains(&PaletteItem::Tool(Tool::Hand)));
+
+        let hand = PaletteItem::Tool(Tool::Hand);
+        ui.tap(PaletteHit::Tab(0), &world, &tools);
+        assert_eq!(
+            ui.tap(PaletteHit::Item(0), &world, &tools),
+            Action::Select(hand)
+        );
+        tools.select(hand);
+        // Reopened, it is on the Tools tab with the hand selected and named.
+        let ui = PaletteUi::new(&world, &tools, true);
+        let (palette, preview) = ui.view(&world, &tools);
+        assert_eq!(palette.selected, Some((0, 0, 0)));
+        assert_eq!(preview, Some(Preview::Label("No tool".into())));
+        assert_eq!(item_name(hand, &world), "No tool");
+    }
+
+    #[test]
+    fn a_saved_selection_round_trips_and_a_stale_one_is_dropped() {
+        let (world, _) = setup();
+        let sand = world.materials().id("sand").unwrap();
+        let guppy = world.species().id("guppy").unwrap();
+        for item in [
+            PaletteItem::Tool(Tool::Hand),
+            PaletteItem::Tool(Tool::Net),
+            PaletteItem::Material(sand),
+            PaletteItem::Tool(Tool::AddCreature(guppy)),
+        ] {
+            let spec = item_spec(item, &world);
+            assert_eq!(find_item(&world, &spec), Some(item), "{spec}");
+        }
+        assert_eq!(
+            item_spec(PaletteItem::Tool(Tool::Hand), &world),
+            "tool:hand"
+        );
+        assert_eq!(find_item(&world, "material:no_such_thing"), None);
+        assert_eq!(find_item(&world, "tool:pour"), None);
+        assert_eq!(find_item(&world, ""), None);
+    }
+
+    #[test]
+    fn the_tool_event_carries_the_spec_a_face_and_whether_it_was_chosen() {
+        let (world, _) = setup();
+        let sand = world.materials().id("sand").unwrap();
+        let hand = tool_event(&world, PaletteItem::Tool(Tool::Hand), true);
+        assert_eq!(hand, "tool\ttool:hand\t\t1");
+        let event = tool_event(&world, PaletteItem::Material(sand), false);
+        let parts: Vec<_> = event.split('\t').collect();
+        assert_eq!(&parts[..2], ["tool", "material:sand"]);
+        // 16 × 16 pixels of six hex digits, and not chosen.
+        assert_eq!(parts[2].len(), 16 * 16 * 6);
+        assert!(parts[2].bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(parts[3], "0");
     }
 }
