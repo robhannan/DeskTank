@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use desktank_render::{
-    Card, Gpu, GpuOptions, SettingsContent, SettingsEvent, SettingsKey, SettingsWindow, Tank,
-    TankConfig, TankSurface, TourSettings, wgpu,
+    Card, Gpu, GpuOptions, HudInsets, PaletteOrientation, SettingsContent, SettingsEvent,
+    SettingsKey, SettingsWindow, Tank, TankConfig, TankSurface, TourSettings, wgpu,
 };
 use desktank_sim::tools::PaletteItem;
 use desktank_sim::{TankPreset, World, scene};
@@ -31,7 +31,7 @@ use log::{Level, LevelFilter};
 use ndk::native_window::NativeWindow;
 
 use crate::brush::Brush;
-use crate::palette_ui::{self, Action, PaletteUi};
+use crate::palette_ui::{self, Action, PaletteUi, Preview};
 use crate::persist::{
     BEFORE_PRESET_CHANGE, BEFORE_SCALE_CHANGE, BEFORE_SHAPE_CHANGE, Persistence, preset_world,
     start_world,
@@ -100,6 +100,7 @@ enum Callback {
     /// Acknowledged once the surface is dropped.
     Destroyed(SyncSender<()>),
     Touch(TouchEvent, Duration),
+    HudInsets(HudInsets),
     /// OLED mode on or off for the shared tank.
     Oled(bool),
     EasyMode(bool),
@@ -201,6 +202,14 @@ struct PaletteSession {
     dirty: bool,
 }
 
+fn palette_orientation(host: Drawable, television: bool) -> PaletteOrientation {
+    if !television && host.size.1 > host.size.0 {
+        PaletteOrientation::Vertical
+    } else {
+        PaletteOrientation::Horizontal
+    }
+}
+
 fn focus_of(window: &SettingsWindow) -> Option<String> {
     window.focused_key().map(str::to_owned)
 }
@@ -266,6 +275,7 @@ impl raw_window_handle::HasDisplayHandle for AndroidDisplay {
 /// A host's configured surface.
 struct HostSurface {
     surface: TankSurface,
+    hud_insets: HudInsets,
     /// When the surface was created, until its first frame is logged.
     created_at: Option<Instant>,
     /// The first observation of a drawable but mismatched Activity surface.
@@ -435,6 +445,10 @@ impl Host {
                 }
                 return;
             }
+            Callback::HudInsets(insets) => {
+                self.apply_hud_insets(id, insets, previous);
+                return;
+            }
             Callback::Oled(enabled) => {
                 self.oled = enabled;
                 if let Some(tank) = &mut self.tank {
@@ -495,15 +509,7 @@ impl Host {
                 return;
             }
             Callback::SettingsKey(key) => {
-                if let Some(session) = self.settings_for(id) {
-                    if let Some(active) = previous.filter(|h| h.id == id) {
-                        session.window.fit(active.size);
-                    }
-                    let before = focus_of(&session.window);
-                    let event = session.window.key(key);
-                    log_focus_change(&session.window, before.as_deref());
-                    self.settings_event(id, event);
-                }
+                self.settings_key(id, key, previous);
                 return;
             }
             Callback::Created(window) => {
@@ -530,11 +536,36 @@ impl Host {
         self.apply_lifecycle(id, event, previous);
     }
 
+    fn apply_hud_insets(&mut self, id: HostId, insets: HudInsets, previous: Option<Drawable>) {
+        let Some(surface) = self.surfaces.get_mut(&id) else {
+            return;
+        };
+        if surface.hud_insets == insets {
+            return;
+        }
+        surface.hud_insets = insets;
+        if let Some(active) = previous.filter(|host| host.id == id)
+            && let Some(tank) = &mut self.tank
+        {
+            tank.set_hud_viewport(
+                insets,
+                palette_orientation(active, self.settings.television),
+            );
+        }
+        if let Some(session) = self.settings_for(id) {
+            session.touch = ModalTouch::default();
+        }
+        if let Some(session) = self.palette_for(id) {
+            session.touch = ModalTouch::default();
+        }
+    }
+
     fn touch_input(&mut self, host: Drawable, event: TouchEvent, at: Duration) {
         self.prepare_active(host);
+        let insets = self.hud_insets(host.id);
         if let Some(session) = self.settings_for(host.id) {
             let scroll = if let TouchEvent::Down { point: (x, y), .. } = event {
-                session.window.fit(host.size);
+                session.window.fit_in(host.size, insets);
                 session.window.can_drag(x, y)
             } else {
                 false
@@ -567,10 +598,13 @@ impl Host {
 
     fn apply_lifecycle(&mut self, id: HostId, event: Event, previous: Option<Drawable>) {
         if let Event::SurfaceChanged { width, height } = event {
-            if previous.is_some_and(|host| host.id == id && host.size != (width, height))
-                && let Some(session) = self.settings_for(id)
-            {
-                session.touch = ModalTouch::default();
+            if previous.is_some_and(|host| host.id == id && host.size != (width, height)) {
+                if let Some(session) = self.settings_for(id) {
+                    session.touch = ModalTouch::default();
+                }
+                if let Some(session) = self.palette_for(id) {
+                    session.touch = ModalTouch::default();
+                }
             }
             if let (Some(s), Some((_, gpu))) = (self.surfaces.get_mut(&id), &self.gpu) {
                 s.surface.resize(gpu, width, height);
@@ -676,6 +710,19 @@ impl Host {
         }
     }
 
+    fn settings_key(&mut self, id: HostId, key: SettingsKey, previous: Option<Drawable>) {
+        let insets = self.hud_insets(id);
+        if let Some(session) = self.settings_for(id) {
+            if let Some(active) = previous.filter(|h| h.id == id) {
+                session.window.fit_in(active.size, insets);
+            }
+            let before = focus_of(&session.window);
+            let event = session.window.key(key);
+            log_focus_change(&session.window, before.as_deref());
+            self.settings_event(id, event);
+        }
+    }
+
     fn settings_event(&mut self, id: HostId, event: SettingsEvent) {
         if event == SettingsEvent::Closed {
             self.close_settings(id);
@@ -696,6 +743,7 @@ impl Host {
                     id,
                     HostSurface {
                         surface,
+                        hud_insets: HudInsets::default(),
                         created_at: Some(created_at),
                         mismatch_since: None,
                     },
@@ -836,8 +884,11 @@ impl Host {
         match callback {
             Callback::OpenPalette(density, ticket) => self.open_palette(ticket, density, previous),
             Callback::PaletteKey(key) => {
-                if self.palette_for(id).is_some() {
-                    self.palette_input(id, |ui, world, tools| ui.key(key, world, tools));
+                if let Some(host) = previous.filter(|h| h.id == id) {
+                    let orientation = palette_orientation(host, self.settings.television);
+                    self.palette_input(id, |ui, world, tools| {
+                        ui.key(key, world, tools, orientation)
+                    });
                 }
             }
             Callback::DismissInspect => {
@@ -929,17 +980,20 @@ impl Host {
         match action {
             Action::None => {}
             Action::Select(item) => {
-                if let (Some(brush), Some(tank)) = (&mut self.brush, &mut self.tank) {
+                let label = if let (Some(brush), Some(tank)) = (&mut self.brush, &mut self.tank) {
                     brush.select(item, tank);
                     let (kind, name) = item.kind_and_name(tank.world());
                     log::info!("palette: selected {name} ({kind})");
-                }
+                    palette_ui::item_name(item, tank.world())
+                } else {
+                    String::new()
+                };
                 self.selected = Some(item);
-                // A creature or plant keeps the palette up, to read its card
-                // and pick a morph; anything else is ready to use.
+                // A creature or plant keeps its card visible. Other selections
+                // close the palette and show their names in a brief message.
                 if Card::of(item).is_none() {
                     self.close_palette(id);
-                    self.palette_event(id, "closed");
+                    self.palette_event(id, &format!("selected\t{label}"));
                 }
             }
             Action::Morph(morph) => {
@@ -998,15 +1052,21 @@ impl Host {
             PaletteUi::new(tank.world(), brush.tools(), self.settings.television)
         });
         if session.dirty {
-            let (palette, card) = ui.view(tank.world(), brush.tools());
+            let (palette, preview) = ui.view(tank.world(), brush.tools());
             tank.set_palette_scale(palette_ui::preferred_scale(session.density));
             tank.set_palette(Some(palette));
-            tank.set_card(card);
+            match preview {
+                Some(Preview::Species(card, caption)) => {
+                    tank.set_card_content(Some(card), caption.as_deref());
+                }
+                Some(Preview::Label(label)) => tank.set_card_content(None, Some(&label)),
+                None => tank.set_card(None),
+            }
             session.dirty = false;
             // Tests (and anyone tapping by position) read where the slots are.
             if let Some(l) = tank.palette_layout(active.size) {
                 log::info!(
-                    "palette: layout origin={},{} scale={} tabs={} subs={} items={} morphs={} settings={}",
+                    "palette: layout origin={},{} scale={} tabs={} subs={} items={} morphs={} settings={} portrait={} slot={}",
                     l.origin.0,
                     l.origin.1,
                     l.scale,
@@ -1015,6 +1075,8 @@ impl Host {
                     l.items,
                     l.morphs,
                     u8::from(l.settings),
+                    u8::from(l.orientation == PaletteOrientation::Vertical),
+                    desktank_render::PALETTE_SLOT_PIXELS,
                 );
             }
         }
@@ -1225,9 +1287,10 @@ impl Host {
         };
         self.prepare_active(active);
         let now = self.settings.now();
+        let insets = self.hud_insets(active.id);
         let settings = if active.kind == HostKind::App {
             if let Some(session) = self.settings_for(active.id) {
-                session.window.frame(active.size)
+                session.window.frame_in(active.size, insets)
             } else {
                 self.touch_actions(active.size, |touch, emit| touch.advance(now, emit));
                 None
@@ -1268,6 +1331,12 @@ impl Host {
             .min()
     }
 
+    fn hud_insets(&self, id: HostId) -> HudInsets {
+        self.surfaces
+            .get(&id)
+            .map_or_else(HudInsets::default, |surface| surface.hud_insets)
+    }
+
     fn prepare_active(&mut self, active: Drawable) {
         if self.drawn == Some(active) {
             return;
@@ -1279,6 +1348,7 @@ impl Host {
             self.cancel_touch(old.size);
         }
         self.init_tank(active.id, active.size);
+        let insets = self.hud_insets(active.id);
         let Some(tank) = &mut self.tank else {
             return;
         };
@@ -1304,6 +1374,10 @@ impl Host {
         }
         tank.set_saver_mode(dream);
         tank.set_target_size(active.size);
+        tank.set_hud_viewport(
+            insets,
+            palette_orientation(active, self.settings.television),
+        );
         tank.set_cover_on_shape_mismatch(fallback || (dream && !self.settings.television));
         tank.set_tour(self.dream_tour.filter(|_| dream));
         tank.invalidate();
@@ -1641,6 +1715,30 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_surfaceChanged<'
         Callback::Lifecycle(Event::SurfaceChanged {
             width: side(width),
             height: side(height),
+        }),
+    );
+}
+
+/// `Native.hudInsets(id, left, top, right, bottom)`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_hudInsets<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    left: jint,
+    top: jint,
+    right: jint,
+    bottom: jint,
+) {
+    let side = |v: jint| u32::try_from(v).unwrap_or(0);
+    forward(
+        &mut env,
+        id,
+        Callback::HudInsets(HudInsets {
+            left: side(left),
+            top: side(top),
+            right: side(right),
+            bottom: side(bottom),
         }),
     );
 }

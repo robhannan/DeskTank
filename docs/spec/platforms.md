@@ -333,24 +333,28 @@ over the keyguard while charging).
     whole device-pixel scale) on a phone or press OK or Menu on TV to open
     the tank tools: the HUD palette the desktop draws (`hud.rs`: tabs,
     sub-tabs, items and a selected creature's morphs, the selection marked,
-    its species card below), drawn by the tank over the live tank at an
+    and a card), drawn by the tank over the live tank at an
     integer scale that makes a slot about 44 dp wide where the surface has
     room (`Tank::set_palette_scale`). A cog slot ends the tab row for hosts
-    that ask for it (`Palette::settings`). Rust owns the palette's state;
+    that ask for it (`Palette::settings`). The phone palette uses columns
+    down the left in portrait, with its card beside them. Landscape and TV
+    use rows across the top, with the card below. Window insets from Kotlin
+    keep the palette, card, menu button and settings clear of the cutout
+    and visible system bars. Rust owns the palette's state;
     Kotlin only forwards touches and keys while it is open and hears
     `closed` or `settings`. A tap on a slot acts as a click on the desktop;
     picking a material or tool closes the palette, while a creature or
-    plant keeps it open so its card can be read and a morph picked. A tap on
-    the tank outside it, or Back, closes it without painting. Inspecting (the
-    Inspect tool, or a long press with any tool) pins the same inspect card
-    as the web and desktop (`Tank::set_inspected`, SPEC §2.5): a tap on the
-    card turns its page, a tap on empty water with Inspect, or Back, removes
-    it, and another tool removes it too. Rust reports `pinned` / `unpinned`
-    on the palette listener so the shim takes Back only while one is up.
-    On TV the
-    D-pad moves a ringed focus (`PaletteShape::step`: left/right within a
-    row, up/down between rows, stopping at the ends) and OK activates the
-    slot; the ring shows after the first key and hides on a touch. The
+    plant keeps it open so its card can be read and a morph picked. The
+    card names the focused slot, and a brief label names a selection that
+    closes the palette. A tap on the tank outside it, or Back, closes it
+    without painting. Inspecting (the Inspect tool, or a long press with
+    any tool) pins the same inspect card as the web and desktop
+    (`Tank::set_inspected`, SPEC §2.5): a tap on the card turns its page,
+    a tap on empty water with Inspect, or Back, removes it, and another
+    tool removes it too. Rust reports `pinned` / `unpinned` on the palette
+    listener so the shim takes Back only while one is up. On TV the D-pad
+    follows the displayed rows or columns, and OK activates the focused
+    slot. The ring hides on a touch. The
     palette is never shown in the Dream. Its image is rebuilt only when
     its state changes, so it adds no redraws. The cog closes it and opens
     a Rust-drawn pixel-art settings window over the live tank. While the

@@ -46,7 +46,7 @@ struct View {
     // Letterbox colour (rgb, sRGB-encoded) and overlay water opacity (a, -1 for opaque).
     backdrop: vec4<f32>,
     // Palette: top-left in target pixels, target pixels per palette pixel,
-    // and 1 if shown.
+    // and orientation (0 hidden, 1 horizontal, 2 vertical).
     hud: vec4<f32>,
     // Palette image size in palette pixels (xy), the field overlay (z: 0 none,
     // 1 nutrient, 2 CO2, 3 light, 4 flow), and the normalized surface-current
@@ -329,7 +329,7 @@ fn hud_at(pos: vec2<f32>) -> vec4<f32> {
     if view.hud.w > 0.5 {
         let p = floor((pos - view.hud.xy) / view.hud.z);
         if all(p >= vec2<f32>(0.0)) && all(p < view.hud_size.xy) {
-            return textureLoad(hud, vec2<i32>(p), 0);
+            return textureLoad(hud, vec2<i32>(select(p, p.yx, view.hud.w > 1.5)), 0);
         }
     }
     if view.inspect.w > 0.5 {

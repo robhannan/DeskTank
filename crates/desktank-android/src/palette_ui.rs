@@ -3,22 +3,22 @@
 //! a slot does. The render crate draws and hit-tests the palette; this keeps
 //! only the host's view state, like the desktop window's.
 
-use desktank_render::{Card, Palette, PaletteDir, PaletteHit, PaletteMorphs};
+use desktank_render::{
+    Card, PALETTE_SLOT_PIXELS, Palette, PaletteDir, PaletteHit, PaletteMorphs, PaletteOrientation,
+};
 use desktank_sim::World;
 use desktank_sim::tools::{PaletteItem, PaletteTab, Tools};
 
 /// Palette pixels are this many density-independent pixels apart: a slot is
 /// `SLOT_DP` wide at least where the surface has room for it.
 const SLOT_DP: f64 = 44.0;
-/// Palette pixels per slot side.
-const SLOT_PIXELS: f64 = 10.0;
 
 /// The palette scale (target pixels per palette pixel) that makes a slot
 /// about [`SLOT_DP`] wide at `density` pixels per dp; the render crate
 /// shrinks it to fit the surface.
 #[must_use]
 pub(crate) fn preferred_scale(density: f64) -> u32 {
-    let scale = (SLOT_DP * density.max(1.0) / SLOT_PIXELS).ceil();
+    let scale = (SLOT_DP * density.max(1.0) / f64::from(PALETTE_SLOT_PIXELS)).ceil();
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 1 to a few dozen
     {
         scale.clamp(1.0, 32.0) as u32
@@ -60,6 +60,46 @@ pub(crate) fn key(code: i32) -> Option<Key> {
         4 | 111 => Some(Key::Back),   // BACK, ESCAPE
         _ => None,
     }
+}
+
+/// What the card shows beside the palette.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Preview {
+    Species(Card, Option<String>),
+    Label(String),
+}
+
+fn display_name(name: &str) -> String {
+    let mut chars = name.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first
+            .to_uppercase()
+            .chain(chars.map(|c| if c == '_' { ' ' } else { c }))
+            .collect()
+    })
+}
+
+/// Shared category labels come from the palette tree. Use the same names
+/// as the web palette for items whose display names differ from their IDs.
+pub(crate) fn item_name(item: PaletteItem, world: &World) -> String {
+    let (_, name) = item.kind_and_name(world);
+    match name {
+        "under_gravel_filter" => "Under-gravel filter",
+        "under_gravel_panel" => "Under-gravel panel",
+        "air_bubble" => "Bubbles",
+        "flake_food" => "Flakes",
+        "sinking_pellet" => "Pellets",
+        "bloodworm" => "Frozen bloodworms",
+        "live_bloodworm" => "Live bloodworms",
+        "brine_shrimp" => "Frozen brine shrimp",
+        "live_brine_shrimp" => "Live brine shrimp",
+        "algae_wafer" => "Algae wafers",
+        "root_tab" => "Root tabs",
+        "co2_bubble" => "CO₂",
+        "monte_carlo" => "Monte Carlo",
+        _ => return display_name(name),
+    }
+    .into()
 }
 
 /// The open palette.
@@ -134,8 +174,8 @@ impl PaletteUi {
     }
 
     /// What to draw: the palette with its Settings slot and focus, and the
-    /// species card of a selected creature or plant.
-    pub fn view(&self, world: &World, tools: &Tools) -> (Palette, Option<Card>) {
+    /// card of the touched or focused slot.
+    pub fn view(&self, world: &World, tools: &Tools) -> (Palette, Option<Preview>) {
         let selected = self.selection(tools);
         let first = |items: &[PaletteItem]| items.first().copied();
         let open = self.tree.get(self.open);
@@ -163,14 +203,47 @@ impl PaletteUi {
         palette.focus = self
             .focus_visible
             .then(|| palette.shape().clamp(self.focus));
-        let card = selected
-            .and_then(|(t, sub, i)| self.tree.get(t)?.subs.get(sub)?.items.get(i).copied())
-            .and_then(Card::of)
-            .map(|c| match c {
-                Card::Creature(id, _) => Card::Creature(id, tools.morph_for(world, id)),
-                plant @ Card::Plant(_) => plant,
-            });
-        (palette, card)
+        let preview = self.preview(palette.shape().clamp(self.focus), &palette, world, tools);
+        (palette, preview)
+    }
+
+    fn preview(
+        &self,
+        hit: PaletteHit,
+        palette: &Palette,
+        world: &World,
+        tools: &Tools,
+    ) -> Option<Preview> {
+        let label = match hit {
+            PaletteHit::Tab(i) => self.tree.get(i)?.label.into(),
+            PaletteHit::Sub(i) => self.tree.get(self.open)?.subs.get(i)?.path.label().into(),
+            PaletteHit::Item(i) => {
+                let item = *palette.items.get(i)?;
+                match Card::of(item) {
+                    Some(Card::Creature(id, _)) => {
+                        return Some(Preview::Species(
+                            Card::Creature(id, tools.morph_for(world, id)),
+                            None,
+                        ));
+                    }
+                    Some(plant @ Card::Plant(_)) => return Some(Preview::Species(plant, None)),
+                    None => item_name(item, world),
+                }
+            }
+            PaletteHit::Morph(i) => {
+                let morphs = palette.morphs?;
+                let index = i.checked_sub(usize::from(morphs.cycle));
+                let species = world.species().get(morphs.species)?;
+                let name = match index {
+                    Some(index) => display_name(species.morphs.get(index)?),
+                    None => "Automatic".into(),
+                };
+                let card = Card::Creature(morphs.species, index.and_then(|i| u8::try_from(i).ok()));
+                return Some(Preview::Species(card, Some(name)));
+            }
+            PaletteHit::Settings => "Settings".into(),
+        };
+        Some(Preview::Label(label))
     }
 
     /// Opens tab `t` on the sub-category holding the selection, if it is in
@@ -231,13 +304,19 @@ impl PaletteUi {
     }
 
     /// Handles a key: arrows move the focus, OK activates it, Back closes.
-    pub fn key(&mut self, key: Key, world: &World, tools: &Tools) -> Action {
+    pub fn key(
+        &mut self,
+        key: Key,
+        world: &World,
+        tools: &Tools,
+        orientation: PaletteOrientation,
+    ) -> Action {
         match key {
             Key::Back => Action::Close,
             Key::Move(dir) => {
                 self.focus_visible = true;
                 let (palette, _) = self.view(world, tools);
-                self.focus = palette.shape().step(self.focus, dir);
+                self.focus = palette.shape().step_in(self.focus, dir, orientation);
                 Action::None
             }
             Key::Select => {
@@ -278,7 +357,7 @@ mod tests {
         let ui = PaletteUi::new(&world, &tools, true);
         let (palette, card) = ui.view(&world, &tools);
         assert!(palette.settings);
-        assert_eq!(card, None);
+        assert_eq!(card, Some(Preview::Label("Sand".into())));
         let (tab, sub, item) = palette.selected.unwrap();
         assert_eq!((palette.open, palette.open_sub), (tab, sub));
         assert_eq!(palette.focus, Some(PaletteHit::Item(item)));
@@ -286,7 +365,12 @@ mod tests {
         // A touch hides the ring and a key brings it back.
         let mut ui = PaletteUi::new(&world, &tools, false);
         assert_eq!(ui.view(&world, &tools).0.focus, None);
-        ui.key(Key::Move(PaletteDir::Left), &world, &tools);
+        ui.key(
+            Key::Move(PaletteDir::Left),
+            &world,
+            &tools,
+            PaletteOrientation::Horizontal,
+        );
         assert!(ui.view(&world, &tools).0.focus.is_some());
         ui.tap(PaletteHit::Tab(0), &world, &tools);
         assert_eq!(ui.view(&world, &tools).0.focus, None);
@@ -297,7 +381,7 @@ mod tests {
         let (world, mut tools) = setup();
         let mut ui = PaletteUi::new(&world, &tools, true);
         let key = |ui: &mut PaletteUi, tools: &mut Tools, k| {
-            let action = ui.key(k, &world, tools);
+            let action = ui.key(k, &world, tools, PaletteOrientation::Horizontal);
             apply(action, &world, tools);
             action
         };
@@ -327,7 +411,10 @@ mod tests {
         let mut ui = PaletteUi::new(&world, &tools, true);
         assert_eq!((ui.open, ui.focus), (0, PaletteHit::Item(0)));
         // Back closes; the gear is the last tab slot.
-        assert_eq!(ui.key(Key::Back, &world, &tools), Action::Close);
+        assert_eq!(
+            ui.key(Key::Back, &world, &tools, PaletteOrientation::Horizontal),
+            Action::Close
+        );
         for _ in 0..3 {
             key(&mut ui, &mut tools, up);
         }
@@ -335,7 +422,42 @@ mod tests {
             key(&mut ui, &mut tools, right);
         }
         assert_eq!(ui.focus, PaletteHit::Settings);
-        assert_eq!(ui.key(Key::Select, &world, &tools), Action::Settings);
+        assert_eq!(
+            ui.key(Key::Select, &world, &tools, PaletteOrientation::Horizontal),
+            Action::Settings
+        );
+    }
+
+    #[test]
+    fn portrait_keys_follow_the_columns_and_name_each_focused_slot() {
+        let (world, mut tools) = setup();
+        tools.select(PaletteItem::Tool(Tool::Scoop));
+        let mut ui = PaletteUi::new(&world, &tools, true);
+        let orientation = PaletteOrientation::Vertical;
+        let down = Key::Move(PaletteDir::Down);
+        let left = Key::Move(PaletteDir::Left);
+        ui.key(down, &world, &tools, orientation);
+        assert_eq!(ui.focus, PaletteHit::Item(1));
+        assert_eq!(
+            ui.view(&world, &tools).1,
+            Some(Preview::Label("Net".into()))
+        );
+        ui.key(left, &world, &tools, orientation);
+        assert_eq!(ui.focus, PaletteHit::Tab(1));
+        assert_eq!(
+            ui.view(&world, &tools).1,
+            Some(Preview::Label("Build".into()))
+        );
+        ui.key(Key::Select, &world, &tools, orientation);
+        let right = Key::Move(PaletteDir::Right);
+        ui.key(right, &world, &tools, orientation);
+        ui.key(Key::Move(PaletteDir::Up), &world, &tools, orientation);
+        ui.key(right, &world, &tools, orientation);
+        assert_eq!(ui.focus, PaletteHit::Item(0));
+        assert_eq!(
+            ui.view(&world, &tools).1,
+            Some(Preview::Label("Sand".into()))
+        );
     }
 
     #[test]
@@ -373,7 +495,10 @@ mod tests {
         assert_eq!(action, Action::Select(item));
         apply(action, &world, &mut tools);
         let (palette, card) = ui.view(&world, &tools);
-        assert_eq!(card, Some(Card::Creature(cherry, None)));
+        assert_eq!(
+            card,
+            Some(Preview::Species(Card::Creature(cherry, None), None))
+        );
         let morphs = palette.morphs.unwrap();
         assert!(morphs.slots() > 2);
         let first = ui.tap(PaletteHit::Morph(usize::from(morphs.cycle)), &world, &tools);
@@ -381,7 +506,12 @@ mod tests {
         apply(first, &world, &mut tools);
         assert_eq!(
             ui.view(&world, &tools).1,
-            Some(Card::Creature(cherry, Some(0)))
+            Some(Preview::Species(
+                Card::Creature(cherry, Some(0)),
+                Some(display_name(
+                    &world.species().get(cherry).unwrap().morphs[0]
+                ))
+            ))
         );
         if morphs.cycle {
             assert_eq!(
@@ -394,7 +524,10 @@ mod tests {
         let scoop = ui.tap(PaletteHit::Item(0), &world, &tools);
         apply(scoop, &world, &mut tools);
         let (palette, card) = ui.view(&world, &tools);
-        assert_eq!((palette.morphs, card), (None, None));
+        assert_eq!(
+            (palette.morphs, card),
+            (None, Some(Preview::Label("Scoop".into())))
+        );
     }
 
     #[test]

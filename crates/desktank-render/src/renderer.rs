@@ -1002,7 +1002,10 @@ impl Renderer {
                     p.origin.0 as f32,
                     p.origin.1 as f32,
                     p.scale as f32,
-                    1.0,
+                    match p.orientation {
+                        crate::PaletteOrientation::Horizontal => 1.0,
+                        crate::PaletteOrientation::Vertical => 2.0,
+                    },
                     w as f32,
                     h as f32,
                     field_mode,

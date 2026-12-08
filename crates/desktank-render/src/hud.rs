@@ -18,6 +18,8 @@ use crate::Layout;
 
 /// Palette pixels per slot side, including its 1-pixel frame.
 const SLOT: u32 = 10;
+/// The side of a palette slot in palette pixels, including its frame.
+pub const PALETTE_SLOT_PIXELS: u32 = SLOT;
 /// Palette pixels between slots and around the rows.
 const GAP: u32 = 1;
 /// Palette pixels per row: its leading gap and its slots.
@@ -313,16 +315,65 @@ pub struct PaletteShape {
     pub settings: bool,
 }
 
+/// The edges of a target that the HUD must avoid, in target pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HudInsets {
+    /// Left edge.
+    pub left: u32,
+    /// Top edge.
+    pub top: u32,
+    /// Right edge.
+    pub right: u32,
+    /// Bottom edge.
+    pub bottom: u32,
+}
+
+impl HudInsets {
+    /// The size available to the HUD.
+    #[must_use]
+    pub fn available(self, target: (u32, u32)) -> (u32, u32) {
+        (
+            target
+                .0
+                .saturating_sub(self.left)
+                .saturating_sub(self.right),
+            target
+                .1
+                .saturating_sub(self.top)
+                .saturating_sub(self.bottom),
+        )
+    }
+}
+
+/// The axis along which a tab's slots are arranged.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PaletteOrientation {
+    /// Tabs and items run across the top of the tank.
+    #[default]
+    Horizontal,
+    /// Tabs and items run down the left side of the tank.
+    Vertical,
+}
+
+impl PaletteOrientation {
+    fn axes<T>(self, (x, y): (T, T)) -> (T, T) {
+        match self {
+            Self::Horizontal => (x, y),
+            Self::Vertical => (y, x),
+        }
+    }
+}
+
 /// A direction a remote's D-pad moves the focus in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaletteDir {
-    /// Previous slot in the row.
+    /// Toward the left edge.
     Left,
-    /// Next slot in the row.
+    /// Toward the right edge.
     Right,
-    /// The row above, in the same column or the last one it has.
+    /// Toward the top edge.
     Up,
-    /// The row below, in the same column or the last one it has.
+    /// Toward the bottom edge.
     Down,
 }
 
@@ -400,6 +451,25 @@ impl PaletteShape {
         self.at(row, wanted.1.min(rows[row].1 - 1))
     }
 
+    /// Steps on the palette's displayed axes, keeping the slot index when
+    /// moving between rows or columns where possible.
+    #[must_use]
+    pub fn step_in(
+        &self,
+        from: PaletteHit,
+        dir: PaletteDir,
+        orientation: PaletteOrientation,
+    ) -> PaletteHit {
+        let logical = match (orientation, dir) {
+            (PaletteOrientation::Vertical, PaletteDir::Left) => PaletteDir::Up,
+            (PaletteOrientation::Vertical, PaletteDir::Right) => PaletteDir::Down,
+            (PaletteOrientation::Vertical, PaletteDir::Up) => PaletteDir::Left,
+            (PaletteOrientation::Vertical, PaletteDir::Down) => PaletteDir::Right,
+            (PaletteOrientation::Horizontal, dir) => dir,
+        };
+        self.step(from, logical)
+    }
+
     /// Where the focus goes from `from` when the D-pad presses `dir`. Left
     /// and right stop at the row's ends; up and down stop at the first and
     /// last row and keep the column where the row has it.
@@ -429,6 +499,8 @@ impl PaletteShape {
 /// Where the palette is drawn in a target, for hit tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PaletteLayout {
+    /// Whether the slots are arranged in rows or columns.
+    pub orientation: PaletteOrientation,
     /// Top-left in target pixels.
     pub origin: (u32, u32),
     /// Target pixels per palette pixel.
@@ -480,19 +552,57 @@ impl PaletteLayout {
         shape: PaletteShape,
         preferred: u32,
     ) -> Self {
-        let (w, h) = image_size(shape.tab_slots(), shape.subs, shape.items, shape.morphs);
-        let mut scale = if preferred > 0 {
+        Self::fit_in(
+            target,
+            grid,
+            shape,
+            preferred,
+            HudInsets::default(),
+            PaletteOrientation::Horizontal,
+        )
+    }
+
+    /// Fits within the HUD's safe area. A vertical palette leaves space on its
+    /// right for a species card at a minimum of one target pixel per texel.
+    #[must_use]
+    pub fn fit_in(
+        target: (u32, u32),
+        grid: &Layout,
+        shape: PaletteShape,
+        preferred: u32,
+        insets: HudInsets,
+        orientation: PaletteOrientation,
+    ) -> Self {
+        let (w, h) = orientation.axes(image_size(
+            shape.tab_slots(),
+            shape.subs,
+            shape.items,
+            shape.morphs,
+        ));
+        let available = insets.available(target);
+        let want = if preferred > 0 {
             preferred
         } else {
             grid.scale.max(2)
         };
-        while scale > 1
-            && ((w + 4) * scale > target.0 || (preferred > 0 && (h + 4) * scale > target.1))
+        let width = match orientation {
+            PaletteOrientation::Horizontal => available.0,
+            PaletteOrientation::Vertical => available.0.saturating_sub(crate::CARD_MAX.0 + 2),
+        };
+        let mut scale = want.min(width / (w + 4));
+        if preferred > 0
+            || orientation == PaletteOrientation::Vertical
+            || insets != HudInsets::default()
         {
-            scale -= 1;
+            scale = scale.min(available.1 / (h + 4));
         }
+        let scale = scale.max(1);
         Self {
-            origin: (2 * scale, 2 * scale),
+            orientation,
+            origin: (
+                insets.left.saturating_add(2 * scale),
+                insets.top.saturating_add(2 * scale),
+            ),
             scale,
             tabs: shape.tabs,
             subs: shape.subs,
@@ -525,7 +635,12 @@ impl PaletteLayout {
     /// The image's size in palette pixels.
     pub(crate) fn image_size(&self) -> (u32, u32) {
         let shape = self.shape();
-        image_size(shape.tab_slots(), self.subs, self.items, self.morphs)
+        self.orientation.axes(image_size(
+            shape.tab_slots(),
+            self.subs,
+            self.items,
+            self.morphs,
+        ))
     }
 
     /// The target-pixel centre of `hit`'s slot, if the palette has it: for
@@ -533,11 +648,15 @@ impl PaletteLayout {
     #[must_use]
     pub fn centre_of(&self, hit: PaletteHit) -> Option<(f64, f64)> {
         let (row, col) = self.shape().locate(hit)?;
-        let at = |origin: u32, n: usize, lead: u32| {
+        let (x, y) = self.orientation.axes((col, row));
+        let at = |origin: u32, n: usize| {
             let n = u32::try_from(n).ok()?;
-            Some(f64::from(origin) + f64::from(self.scale) * (f64::from(lead + n * ROW) + 5.0))
+            Some(
+                f64::from(origin)
+                    + f64::from(self.scale) * (f64::from(GAP + n * ROW) + f64::from(SLOT) / 2.0),
+            )
         };
-        Some((at(self.origin.0, col, GAP)?, at(self.origin.1, row, GAP)?))
+        Some((at(self.origin.0, x)?, at(self.origin.1, y)?))
     }
 
     /// The palette pixel under target pixel `(px, py)`, if inside the
@@ -551,7 +670,7 @@ impl PaletteLayout {
         );
         let inside = x >= 0.0 && y >= 0.0 && x < f64::from(width) && y < f64::from(height);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // inside the image
-        inside.then_some((x as u32, y as u32))
+        inside.then_some(self.orientation.axes((x as u32, y as u32)))
     }
 
     /// Whether target pixel `(px, py)` is over the drawn palette (any row,
@@ -694,6 +813,7 @@ fn palette_rows(palette: &Palette) -> Vec<Row<'_>> {
     rows
 }
 
+#[cfg(test)]
 /// Draws the palette as RGBA rows (alpha 255 = drawn, 0 = transparent).
 /// Slots that don't fit [`MAX_SIZE`] are left out.
 #[must_use]
@@ -703,6 +823,27 @@ pub fn build(
     species: &SpeciesTable,
     plants: &PlantSpeciesTable,
     devices: &DeviceKinds,
+) -> (Vec<u8>, (u32, u32)) {
+    build_in(
+        palette,
+        materials,
+        species,
+        plants,
+        devices,
+        PaletteOrientation::Horizontal,
+    )
+}
+
+/// Draws the palette in its usual atlas region. For vertical palettes the
+/// shader swaps the axes when sampling, so store each slot's art transposed
+/// here to keep icons upright without enlarging the HUD texture.
+pub(crate) fn build_in(
+    palette: &Palette,
+    materials: &MaterialTable,
+    species: &SpeciesTable,
+    plants: &PlantSpeciesTable,
+    devices: &DeviceKinds,
+    orientation: PaletteOrientation,
 ) -> (Vec<u8>, (u32, u32)) {
     let shape = palette.shape();
     let (w, h) = image_size(shape.tab_slots(), shape.subs, shape.items, shape.morphs);
@@ -754,13 +895,14 @@ pub fn build(
             }
             for y in 0..SLOT - 2 {
                 for x in 0..SLOT - 2 {
+                    let (art_x, art_y) = orientation.axes((x, y));
                     let px = match face {
                         // Past the face's own slots: the Settings slot.
-                        _ if i == face.len() => icon_pixel(&GEAR, x, y),
+                        _ if i == face.len() => icon_pixel(&GEAR, art_x, art_y),
                         Face::Items(items) => {
-                            slot_pixel(items[i], materials, species, plants, devices, x, y)
+                            slot_pixel(items[i], materials, species, plants, devices, art_x, art_y)
                         }
-                        Face::Morphs(m) => morph_pixel(&m, i, species, x, y),
+                        Face::Morphs(m) => morph_pixel(&m, i, species, art_x, art_y),
                     };
                     put(x0 + 1 + x, top + 1 + y, px);
                 }
@@ -911,6 +1053,121 @@ mod tests {
 
     fn grid() -> Layout {
         Layout::fit((320, 180), (1280, 720))
+    }
+
+    #[test]
+    fn the_portrait_palette_transposes_slots_and_keeps_their_icons_upright() {
+        let inset = HudInsets {
+            left: 23,
+            top: 71,
+            right: 8,
+            bottom: 48,
+        };
+        let shape = shape(9, 3, 5, 2, true);
+        let target = (540, 960);
+        let layout = PaletteLayout::fit_in(
+            target,
+            &grid(),
+            shape,
+            12,
+            inset,
+            PaletteOrientation::Vertical,
+        );
+        let (width, height) = layout.size();
+        assert!(width < height);
+        assert_eq!(
+            layout.origin,
+            (inset.left + 2 * layout.scale, inset.top + 2 * layout.scale)
+        );
+        assert!(layout.origin.1 + height <= target.1 - inset.bottom);
+        let at = |hit| layout.centre_of(hit).unwrap();
+        let (tab_x, tab_y) = at(PaletteHit::Tab(0));
+        let (gear_x, gear_y) = at(PaletteHit::Settings);
+        let (sub_x, sub_y) = at(PaletteHit::Sub(0));
+        let (item_x, item_y) = at(PaletteHit::Item(0));
+        let (morph_x, morph_y) = at(PaletteHit::Morph(0));
+        assert!(tab_x < sub_x && sub_x < item_x && item_x < morph_x);
+        assert!((tab_x - gear_x).abs() < f64::EPSILON);
+        assert!(
+            [sub_y, item_y, morph_y]
+                .into_iter()
+                .all(|y| (y - tab_y).abs() < f64::EPSILON)
+        );
+        assert!(gear_y > tab_y);
+        assert!(!layout.contains(item_x, gear_y));
+        for hit in [
+            PaletteHit::Tab(0),
+            PaletteHit::Sub(2),
+            PaletteHit::Item(4),
+            PaletteHit::Morph(1),
+            PaletteHit::Settings,
+        ] {
+            let (x, y) = at(hit);
+            assert_eq!(layout.hit(x, y), Some(hit));
+        }
+
+        let mats = MaterialTable::builtin().unwrap();
+        let species = SpeciesTable::builtin_for(&mats).unwrap();
+        let plants = PlantSpeciesTable::builtin_for(&mats).unwrap();
+        let kinds = DeviceKinds::builtin().unwrap();
+        let scoop = PaletteItem::Tool(Tool::Scoop);
+        let palette = Palette {
+            tabs: vec![scoop],
+            items: vec![scoop],
+            open: 0,
+            subs: vec![],
+            open_sub: 0,
+            selected: None,
+            morphs: None,
+            settings: false,
+            focus: None,
+        };
+        let (horizontal, (width, _)) = build(&palette, &mats, &species, &plants, &kinds);
+        let (vertical, _) = build_in(
+            &palette,
+            &mats,
+            &species,
+            &plants,
+            &kinds,
+            PaletteOrientation::Vertical,
+        );
+        let offset = |x, y| ((y * width + x) * 4) as usize;
+        for y in 0..SLOT - 2 {
+            for x in 0..SLOT - 2 {
+                let base = GAP + 1;
+                let across = offset(base + x, base + y);
+                let down = offset(base + y, base + x);
+                assert_eq!(horizontal[across..across + 4], vertical[down..down + 4]);
+            }
+        }
+    }
+
+    #[test]
+    fn the_landscape_palette_moves_by_the_insets_and_fits_the_available_width() {
+        let shape = shape(9, 3, 5, 0, true);
+        let inset = HudInsets {
+            left: 96,
+            top: 11,
+            right: 31,
+            bottom: 8,
+        };
+        let target = (700, 360);
+        let p = PaletteLayout::fit_in(
+            target,
+            &grid(),
+            shape,
+            12,
+            inset,
+            PaletteOrientation::Horizontal,
+        );
+        let local = PaletteLayout::fit_with(inset.available(target), &grid(), shape, 12);
+        assert_eq!(p.scale, local.scale);
+        assert_eq!(
+            p.origin,
+            (inset.left + local.origin.0, inset.top + local.origin.1)
+        );
+        let (x, y) = p.centre_of(PaletteHit::Item(4)).unwrap();
+        assert_eq!(p.hit(x, y), Some(PaletteHit::Item(4)));
     }
 
     #[test]

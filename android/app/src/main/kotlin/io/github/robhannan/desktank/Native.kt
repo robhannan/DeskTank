@@ -184,6 +184,7 @@ internal object Native {
     @JvmStatic external fun surfaceCreated(id: Long, surface: Surface)
 
     @JvmStatic external fun surfaceChanged(id: Long, width: Int, height: Int)
+    @JvmStatic external fun hudInsets(id: Long, left: Int, top: Int, right: Int, bottom: Int)
 
     /** Returns once Rust has let go of the surface. */
     @JvmStatic external fun surfaceDestroyed(id: Long)
