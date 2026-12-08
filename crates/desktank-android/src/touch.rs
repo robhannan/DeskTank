@@ -12,6 +12,8 @@ type PointerId = i32;
 const LONG_PRESS: Duration = Duration::from_millis(500);
 /// How long a stroke is held back after the first finger lands, so the
 /// system can claim the swipe (an `ACTION_CANCEL`) before the tank changes.
+/// Kotlin posts a [`TouchEvent::Tick`] this long after the first finger's
+/// down time (`TOUCH_HOLD_MS` in `Native.kt`).
 const COMMIT_DELAY: Duration = Duration::from_millis(100);
 pub(super) const TOUCH_SLOP: f64 = 8.0;
 
@@ -31,6 +33,10 @@ pub enum TouchEvent {
         point: Point,
     },
     Cancel,
+    /// The hold has passed for a finger that hasn't moved since: posted on
+    /// the UI thread at the first finger's down time plus the hold, so it
+    /// reaches Rust after every input event Android delivered before it.
+    Tick,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,21 +48,32 @@ pub enum TouchAction {
     InspectAt(Point),
 }
 
+/// How a one-finger drag with the tool in hand starts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StrokeStart {
+    /// Held back until the hold has passed, then pressed where it started
+    /// and replayed along the finger's path.
+    #[default]
+    Held,
+    /// Pressed as soon as it crosses the slop, against the tank as it is
+    /// then (the net, so it catches the creature under the finger).
+    Immediate,
+}
+
 #[derive(Debug, Default)]
 enum Mode {
     Pending {
         start: Point,
         slop: f64,
         deadline: Duration,
-        commit_at: Duration,
     },
     /// A stroke (or scoop) that has started but not yet been pressed: the
-    /// system may still take the touch until `commit_at`.
+    /// system may still take the touch until the hold has passed. `path` is
+    /// where the finger (or the scoop's midpoint) has been since, in order.
     Held {
         button: Button,
         start: Point,
-        latest: Point,
-        commit_at: Duration,
+        path: Vec<Point>,
     },
     Stroke,
     Scoop,
@@ -64,68 +81,90 @@ enum Mode {
     Done,
 }
 
+/// Recognizes the tank's gestures from Android's touches. The hold ends on
+/// the first event whose event time has reached it (a [`TouchEvent::Tick`]
+/// for a finger held still), never on the render thread's clock: a cancel
+/// Android sent inside the hold arrives before that event however late the
+/// busy UI thread delivers it, so it always drops the held stroke.
 #[derive(Debug, Default)]
 pub struct Touch {
     // In order of arrival: the first two fingers define the scoop midpoint.
     fingers: Vec<(PointerId, Point)>,
     mode: Mode,
+    /// When this gesture's hold ends, in event time.
+    commit_at: Duration,
+    /// How this gesture's one-finger drag starts, from its first finger.
+    start: StrokeStart,
 }
 
 impl Touch {
+    /// The long-press deadline, for the render loop to wake at.
     pub fn deadline(&self) -> Option<Duration> {
         match self.mode {
             Mode::Pending { deadline, .. } => Some(deadline),
-            Mode::Held { commit_at, .. } => Some(commit_at),
             _ => None,
         }
     }
 
+    /// Inspects after a still long press. Only the long press runs on the
+    /// render thread's clock; the hold waits for input (see [`Touch`]).
     pub fn advance(&mut self, now: Duration, mut emit: impl FnMut(TouchAction)) {
-        match self.mode {
-            Mode::Pending {
-                start, deadline, ..
-            } if now >= deadline => {
-                self.mode = Mode::Done;
-                emit(TouchAction::InspectAt(start));
-            }
-            Mode::Held { commit_at, .. } if now >= commit_at => self.commit(emit),
-            _ => {}
+        if let Mode::Pending {
+            start, deadline, ..
+        } = self.mode
+            && now >= deadline
+        {
+            self.mode = Mode::Done;
+            emit(TouchAction::InspectAt(start));
         }
     }
 
-    /// Presses a held stroke at its start and catches up with the finger.
+    /// Presses a held stroke at its start and replays the finger's path.
     fn commit(&mut self, mut emit: impl FnMut(TouchAction)) {
-        if let Mode::Held {
+        let mode = std::mem::take(&mut self.mode);
+        let Mode::Held {
             button,
             start,
-            latest,
-            ..
-        } = self.mode
-        {
-            self.mode = match button {
-                Button::Primary => Mode::Stroke,
-                Button::Secondary => Mode::Scoop,
-            };
-            emit(TouchAction::Press(button, start));
-            if latest != start {
-                emit(TouchAction::Move(latest));
-            }
+            path,
+        } = mode
+        else {
+            self.mode = mode;
+            return;
+        };
+        self.mode = match button {
+            Button::Primary => Mode::Stroke,
+            Button::Secondary => Mode::Scoop,
+        };
+        emit(TouchAction::Press(button, start));
+        for point in path {
+            emit(TouchAction::Move(point));
         }
     }
 
-    pub fn handle(&mut self, event: TouchEvent, at: Duration, mut emit: impl FnMut(TouchAction)) {
+    pub fn handle(
+        &mut self,
+        event: TouchEvent,
+        at: Duration,
+        start: StrokeStart,
+        mut emit: impl FnMut(TouchAction),
+    ) {
         if event == TouchEvent::Cancel {
             self.cancel(emit);
             return;
         }
-        // An input event may be queued across the deadline while the render
+        // An input event may be queued across a deadline while the render
         // thread is busy. Resolve it in event-time order.
         self.advance(at, &mut emit);
+        if at >= self.commit_at {
+            self.commit(&mut emit);
+        }
         match event {
-            TouchEvent::Down { id, point, density } => self.down(id, point, density, at, emit),
+            TouchEvent::Down { id, point, density } => {
+                self.down(id, point, density, at, start, emit);
+            }
             TouchEvent::Move { id, point } => self.moved(id, point, at, emit),
             TouchEvent::Up { id, .. } => self.up(id, emit),
-            TouchEvent::Cancel => {}
+            TouchEvent::Cancel | TouchEvent::Tick => {}
         }
     }
 
@@ -135,6 +174,7 @@ impl Touch {
         point: Point,
         density: f64,
         at: Duration,
+        start: StrokeStart,
         mut emit: impl FnMut(TouchAction),
     ) {
         if self.fingers.iter().any(|&(finger, _)| finger == id) {
@@ -143,25 +183,28 @@ impl Touch {
         self.fingers.push((id, point));
         match self.fingers.as_slice() {
             [_] => {
+                self.commit_at = at + COMMIT_DELAY;
+                self.start = start;
                 self.mode = Mode::Pending {
                     start: point,
                     slop: TOUCH_SLOP * density,
                     deadline: at + LONG_PRESS,
-                    commit_at: at + COMMIT_DELAY,
                 };
             }
             [(_, a), (_, b)] => {
                 let centre = midpoint(*a, *b);
+                let held = at < self.commit_at;
                 match self.mode {
-                    // Nothing pressed yet: the scoop is held back in its place.
-                    Mode::Pending { commit_at, .. } | Mode::Held { commit_at, .. }
-                        if at < commit_at =>
-                    {
+                    // Nothing scooped yet: the scoop is held back in its
+                    // place. A drag already pressed (the net) is let go.
+                    Mode::Pending { .. } | Mode::Held { .. } | Mode::Stroke if held => {
+                        if matches!(self.mode, Mode::Stroke) {
+                            emit(TouchAction::Release(Button::Primary));
+                        }
                         self.mode = Mode::Held {
                             button: Button::Secondary,
                             start: centre,
-                            latest: centre,
-                            commit_at,
+                            path: Vec::new(),
                         };
                     }
                     Mode::Pending { .. } | Mode::Stroke => {
@@ -189,20 +232,14 @@ impl Touch {
             return;
         };
         *current = point;
-        if let Mode::Pending {
-            start,
-            slop,
-            commit_at,
-            ..
-        } = self.mode
+        if let Mode::Pending { start, slop, .. } = self.mode
             && (point.0 - start.0).hypot(point.1 - start.1) >= slop
         {
-            if at < commit_at {
+            if at < self.commit_at && self.start == StrokeStart::Held {
                 self.mode = Mode::Held {
                     button: Button::Primary,
                     start,
-                    latest: point,
-                    commit_at,
+                    path: vec![point],
                 };
                 return;
             }
@@ -214,16 +251,17 @@ impl Touch {
             _ => None,
         };
         match &mut self.mode {
-            Mode::Held {
-                button: Button::Primary,
-                latest,
-                ..
-            } => *latest = point,
-            Mode::Held {
-                button: Button::Secondary,
-                latest,
-                ..
-            } => *latest = centre.unwrap_or(*latest),
+            Mode::Held { button, path, .. } => {
+                let sample = match *button {
+                    Button::Primary => Some(point),
+                    Button::Secondary => centre,
+                };
+                if let Some(sample) = sample
+                    && path.last() != Some(&sample)
+                {
+                    path.push(sample);
+                }
+            }
             Mode::Stroke => emit(TouchAction::Move(point)),
             Mode::Scoop => {
                 if let Some(centre) = centre {
@@ -327,6 +365,8 @@ impl EdgeFilter {
                 *self = Self::default();
                 true
             }
+            // Not a finger: it only ends the hold of a gesture already admitted.
+            TouchEvent::Tick => true,
         }
     }
 }
@@ -347,6 +387,16 @@ pub fn gesture_margins(insets: HudInsets, density: f64) -> HudInsets {
         margins.bottom = margins.bottom.max(band);
     }
     margins
+}
+
+/// The area the HUD's touch targets fit in: the safe area, raised above the
+/// bottom band where the system takes swipes, so the edge filter never
+/// swallows a tap on a visible palette slot or card.
+pub fn hud_area(safe: HudInsets, gestures: HudInsets) -> HudInsets {
+    HudInsets {
+        bottom: safe.bottom.max(gestures.bottom),
+        ..safe
+    }
 }
 
 fn inside_edges(point: Point, edges: HudInsets, size: (u32, u32)) -> bool {
@@ -371,8 +421,17 @@ mod tests {
     const START: Point = (20.0, 40.0);
 
     fn send(touch: &mut Touch, event: TouchEvent, ms: u64) -> Vec<TouchAction> {
+        send_with(touch, event, ms, StrokeStart::Held)
+    }
+
+    fn send_with(
+        touch: &mut Touch,
+        event: TouchEvent,
+        ms: u64,
+        start: StrokeStart,
+    ) -> Vec<TouchAction> {
         let mut actions = Vec::new();
-        touch.handle(event, Duration::from_millis(ms), |a| actions.push(a));
+        touch.handle(event, Duration::from_millis(ms), start, |a| actions.push(a));
         actions
     }
 
@@ -521,19 +580,148 @@ mod tests {
         // Past the slop but inside the hold: nothing reaches the tank yet.
         assert_eq!(send(&mut touch, moved(7, (40.0, 40.0)), 130), []);
         assert_eq!(send(&mut touch, moved(7, (60.0, 40.0)), 160), []);
-        assert_eq!(touch.deadline(), Some(Duration::from_millis(200)));
-        let mut actions = Vec::new();
-        touch.advance(Duration::from_millis(199), |a| actions.push(a));
-        assert_eq!(actions, []);
-        // Then the press lands at the start and catches up with the finger.
-        touch.advance(Duration::from_millis(200), |a| actions.push(a));
-        assert_eq!(actions, [Press(Primary, START), Move((60.0, 40.0))]);
+        // The render thread's clock never ends the hold, and it needs no wake.
         assert_eq!(touch.deadline(), None);
+        let mut actions = Vec::new();
+        touch.advance(Duration::from_millis(250), |a| actions.push(a));
+        assert_eq!(actions, []);
+        // A tick from before the hold (a stale one) leaves it held.
+        assert_eq!(send(&mut touch, TouchEvent::Tick, 199), []);
+        // The finger held still: Kotlin's tick ends the hold. The press
+        // lands at the start and replays the path.
+        assert_eq!(
+            send(&mut touch, TouchEvent::Tick, 200),
+            [
+                Press(Primary, START),
+                Move((40.0, 40.0)),
+                Move((60.0, 40.0))
+            ]
+        );
+        assert_eq!(send(&mut touch, TouchEvent::Tick, 201), []);
         assert_eq!(
             send(&mut touch, moved(7, (70.0, 40.0)), 210),
             [Move((70.0, 40.0))]
         );
         assert_eq!(send(&mut touch, up(7), 220), [Release(Primary), Leave]);
+    }
+
+    #[test]
+    fn a_cancel_timestamped_inside_the_hold_drops_the_stroke_however_late_it_arrives() {
+        // The busy UI thread delivers the system's cancel (sent at 90 ms)
+        // long after the hold, but before any later event: the render
+        // thread's clock passing the hold changes nothing.
+        let mut touch = Touch::default();
+        send(&mut touch, down(7, START), 100);
+        assert_eq!(send(&mut touch, moved(7, (60.0, 40.0)), 150), []);
+        let mut actions = Vec::new();
+        touch.advance(Duration::from_millis(400), |a| actions.push(a));
+        assert_eq!(actions, []);
+        assert_eq!(send(&mut touch, TouchEvent::Cancel, 190), [Leave]);
+        // The tick posted for the hold comes after it and finds nothing.
+        assert_eq!(send(&mut touch, TouchEvent::Tick, 200), []);
+    }
+
+    #[test]
+    fn a_second_finger_timestamped_inside_the_hold_scoops_without_pouring() {
+        let mut touch = Touch::default();
+        send(&mut touch, down(7, START), 100);
+        assert_eq!(send(&mut touch, moved(7, (40.0, 60.0)), 150), []);
+        // Delivered late, after the render thread's clock passed the hold.
+        let mut actions = Vec::new();
+        touch.advance(Duration::from_millis(300), |a| actions.push(a));
+        assert_eq!(actions, []);
+        assert_eq!(send(&mut touch, down(2, (60.0, 80.0)), 195), []);
+        // Then the hold passes: a scoop, never a pour first.
+        assert_eq!(
+            send(&mut touch, TouchEvent::Tick, 200),
+            [Press(Secondary, (50.0, 70.0))]
+        );
+        assert_eq!(send(&mut touch, up(2), 250), [Release(Secondary)]);
+        assert_eq!(send(&mut touch, up(7), 260), [Leave]);
+    }
+
+    #[test]
+    fn a_held_l_shaped_drag_replays_its_corner() {
+        let mut touch = Touch::default();
+        send(&mut touch, down(7, START), 100);
+        let corner = (60.0, 40.0);
+        let end = (60.0, 90.0);
+        for (point, ms) in [((40.0, 40.0), 120), (corner, 140), ((60.0, 70.0), 160)] {
+            assert_eq!(send(&mut touch, moved(7, point), ms), []);
+        }
+        assert_eq!(
+            send(&mut touch, moved(7, end), 210),
+            [
+                Press(Primary, START),
+                Move((40.0, 40.0)),
+                Move(corner),
+                Move((60.0, 70.0)),
+                Move(end)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_held_out_and_back_drag_keeps_its_moves() {
+        // The magnifier tells a drag from a tap by the moves it sees: a
+        // drag that returns to its start inside the hold still moved.
+        let mut touch = Touch::default();
+        send(&mut touch, down(7, START), 100);
+        let out = (60.0, 40.0);
+        assert_eq!(send(&mut touch, moved(7, out), 130), []);
+        assert_eq!(send(&mut touch, moved(7, START), 160), []);
+        assert_eq!(
+            send(&mut touch, up(7), 180),
+            [
+                Press(Primary, START),
+                Move(out),
+                Move(START),
+                Release(Primary),
+                Leave
+            ]
+        );
+    }
+
+    #[test]
+    fn an_immediate_drag_presses_when_it_crosses_the_slop() {
+        let net = StrokeStart::Immediate;
+        let mut touch = Touch::default();
+        send_with(&mut touch, down(7, START), 100, net);
+        let at = (60.0, 40.0);
+        assert_eq!(
+            send_with(&mut touch, moved(7, at), 120, net),
+            [Press(Primary, START), Move(at)]
+        );
+        assert_eq!(send_with(&mut touch, TouchEvent::Tick, 200, net), []);
+        // A cancel lets the catch go (a leave, not a release).
+        assert_eq!(send_with(&mut touch, TouchEvent::Cancel, 210, net), [Leave]);
+
+        // A second finger inside the hold lets the catch go and holds the
+        // scoop back like any other.
+        send_with(&mut touch, down(7, START), 300, net);
+        send_with(&mut touch, moved(7, (40.0, 60.0)), 320, net);
+        assert_eq!(
+            send_with(&mut touch, down(2, (60.0, 80.0)), 350, net),
+            [Release(Primary)]
+        );
+        assert_eq!(send_with(&mut touch, TouchEvent::Cancel, 360, net), [Leave]);
+    }
+
+    #[test]
+    fn a_lift_exactly_at_the_end_of_the_hold_presses_once() {
+        let mut touch = Touch::default();
+        send(&mut touch, down(7, START), 100);
+        send(&mut touch, moved(7, (60.0, 40.0)), 150);
+        assert_eq!(
+            send(&mut touch, up(7), 200),
+            [
+                Press(Primary, START),
+                Move((60.0, 40.0)),
+                Release(Primary),
+                Leave
+            ]
+        );
+        assert_eq!(send(&mut touch, TouchEvent::Tick, 200), []);
     }
 
     #[test]
@@ -622,6 +810,63 @@ mod tests {
             SURFACE
         ));
         assert!(filter.admits(down(2, (500.0, 2311.0)), margins, SURFACE));
+    }
+
+    #[test]
+    fn the_palette_fits_above_the_bottom_gesture_band() {
+        use desktank_render::{Layout, PaletteLayout, PaletteOrientation, PaletteShape};
+        // A tall Tools column on a phone with a thin home-bar inset: the
+        // safe area alone lets its last slot sit in the widened band.
+        let gestures = gesture_margins(
+            HudInsets {
+                bottom: 20,
+                ..HudInsets::default()
+            },
+            2.75,
+        );
+        let safe = HudInsets {
+            top: 90,
+            ..HudInsets::default()
+        };
+        let shape = PaletteShape {
+            tabs: 6,
+            subs: 4,
+            items: 20,
+            morphs: 0,
+            settings: true,
+        };
+        let surface = (1080, 2170);
+        let grid = Layout::fit((64, 140), surface);
+        let fit = |insets| {
+            let layout = PaletteLayout::fit_in(
+                surface,
+                &grid,
+                shape,
+                30,
+                insets,
+                PaletteOrientation::Vertical,
+            );
+            layout.origin.1 + layout.size().1
+        };
+        let band_top = surface.1 - gestures.bottom;
+        assert!(
+            fit(safe) > band_top,
+            "the case this guards: {} {band_top}",
+            fit(safe)
+        );
+        let area = hud_area(safe, gestures);
+        assert_eq!(area, HudInsets { bottom: 88, ..safe });
+        let bottom = fit(area);
+        assert!(bottom <= band_top, "{bottom} > {band_top}");
+        // So the palette's lowest pixel row takes a tap.
+        let mut filter = EdgeFilter::default();
+        assert!(filter.admits(down(1, (500.0, f64::from(bottom - 1))), gestures, surface));
+        // A safe area already clear of the band is kept.
+        let tall = HudInsets {
+            bottom: 120,
+            ..safe
+        };
+        assert_eq!(hud_area(tall, gestures), tall);
     }
 
     const SURFACE: (u32, u32) = (1080, 2400);

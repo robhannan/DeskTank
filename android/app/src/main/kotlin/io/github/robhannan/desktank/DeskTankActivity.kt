@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
@@ -407,6 +409,7 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
 
     /** Ends any gesture in progress (Rust drops the stroke and any ghost without applying it). */
     private fun cancelTouch() {
+        touchHandler.removeCallbacks(holdTick)
         Native.touch(
             token, MotionEvent.ACTION_CANCEL, -1, 0f, 0f, SystemClock.uptimeMillis(),
             resources.displayMetrics.density,
@@ -440,6 +443,19 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
 
     override fun surfaceDestroyed(holder: SurfaceHolder) = Native.surfaceDestroyed(token)
 
+    private val touchHandler by lazy { Handler(Looper.getMainLooper()) }
+
+    /**
+     * Ends the stroke's hold for a finger held still. It runs on the UI thread after the input
+     * events already delivered, so a cancel Android sent inside the hold reaches Rust first.
+     */
+    private val holdTick = Runnable {
+        Native.touch(
+            token, Native.TOUCH_HOLD_TICK, -1, 0f, 0f, SystemClock.uptimeMillis(),
+            resources.displayMetrics.density,
+        )
+    }
+
     /** Forwards the view's touches; others go unhandled, so none reach Rust twice. */
     private fun handleTouch(event: MotionEvent): Boolean {
         val density = resources.displayMetrics.density
@@ -450,14 +466,23 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
             )
         }
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 forward(MotionEvent.ACTION_DOWN, event.actionIndex)
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    touchHandler.removeCallbacks(holdTick)
+                    touchHandler.postAtTime(holdTick, event.downTime + Native.TOUCH_HOLD_MS)
+                }
+            }
             MotionEvent.ACTION_MOVE ->
                 for (index in 0 until event.pointerCount) forward(MotionEvent.ACTION_MOVE, index)
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP ->
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 forward(MotionEvent.ACTION_UP, event.actionIndex)
-            MotionEvent.ACTION_CANCEL ->
+                if (event.actionMasked == MotionEvent.ACTION_UP) touchHandler.removeCallbacks(holdTick)
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                touchHandler.removeCallbacks(holdTick)
                 Native.touch(token, MotionEvent.ACTION_CANCEL, -1, 0f, 0f, event.eventTime, density)
+            }
             else -> return false
         }
         return true

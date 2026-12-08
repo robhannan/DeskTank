@@ -6,7 +6,7 @@ use desktank_render::{BrushPreview, Inspected, Magnifier, Tank};
 use desktank_sim::tools::{Button, Inspection, Outcome, PaletteItem, Tool, Tools};
 use desktank_sim::{MaterialId, World};
 
-use crate::touch::TouchAction;
+use crate::touch::{StrokeStart, TouchAction};
 
 pub struct Brush {
     tools: Tools,
@@ -31,6 +31,19 @@ impl Brush {
 
     pub fn tools(&self) -> &Tools {
         &self.tools
+    }
+
+    /// How a drag with the tool in hand starts. The net catches at once, so
+    /// it takes the creature under the finger rather than wherever that
+    /// creature has swum by the end of the hold; a cancel that follows only
+    /// lets it go where it is ([`TouchAction::Leave`]), so the tank keeps
+    /// nothing from a swipe the system claims. Every other tool is held back.
+    pub fn stroke_start(&self) -> StrokeStart {
+        if self.tools.tool() == Tool::Net {
+            StrokeStart::Immediate
+        } else {
+            StrokeStart::Held
+        }
     }
 
     /// The palette item the selection is (the material for pour).
@@ -453,6 +466,60 @@ mod tests {
         assert!(!brush.hold(tank.world_mut(), 5));
         assert!(!brush.apply(Move(at(&tank, (52, 30))), &mut tank, SIZE));
         assert_eq!(tank.world().state_hash(), after);
+    }
+
+    /// Sends `event` at `ms` through a [`Touch`] that starts drags as the
+    /// brush says, applying what it emits.
+    fn drive(
+        touch: &mut crate::touch::Touch,
+        brush: &mut Brush,
+        tank: &mut Tank,
+        event: crate::touch::TouchEvent,
+        ms: u64,
+    ) {
+        let start = brush.stroke_start();
+        touch.handle(event, std::time::Duration::from_millis(ms), start, |a| {
+            brush.apply(a, tank, SIZE);
+        });
+    }
+
+    #[test]
+    fn the_net_catches_the_creature_under_the_finger_as_the_drag_starts() {
+        use crate::touch::{Touch, TouchEvent};
+        for net in [true, false] {
+            let (mut tank, mut brush, fish) = tank();
+            if net {
+                brush.select(PaletteItem::Tool(Tool::Net), &mut tank);
+            } else {
+                // A held drag, as the net's would be if it waited.
+                brush.select(PaletteItem::Tool(Tool::Inspect), &mut tank);
+            }
+            let mut touch = Touch::default();
+            let down = TouchEvent::Down {
+                id: 1,
+                point: at(&tank, FISH),
+                density: 1.0,
+            };
+            drive(&mut touch, &mut brush, &mut tank, down, 0);
+            let drag = TouchEvent::Move {
+                id: 1,
+                point: at(&tank, (FISH.0 + 2, FISH.1)),
+            };
+            drive(&mut touch, &mut brush, &mut tank, drag, 20);
+            // The fish swims off before the hold would end.
+            tank.world_mut().move_creature(fish, 40, 10);
+            drive(&mut touch, &mut brush, &mut tank, TouchEvent::Tick, 100);
+            let carry = TouchEvent::Move {
+                id: 1,
+                point: at(&tank, WATER),
+            };
+            drive(&mut touch, &mut brush, &mut tank, carry, 150);
+            let (x, y) = tank.world().creature(fish).unwrap().cell();
+            let carried = (x - 50).abs() <= 3 && (y - 30).abs() <= 3;
+            assert_eq!(carried, net, "{:?}", (x, y));
+            drive(&mut touch, &mut brush, &mut tank, TouchEvent::Cancel, 160);
+            assert!(tank.world().creature(fish).is_some());
+        }
     }
 
     #[test]
