@@ -134,18 +134,18 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    @Suppress("DEPRECATION") // systemWindowInset on API 26–29
     private fun readSafeArea(insets: WindowInsets): SafeArea {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val safe = insets.getInsets(WindowInsets.Type.displayCutout() or WindowInsets.Type.systemBars())
             return SafeArea(safe.left, safe.top, safe.right, safe.bottom)
         }
+        // In legacy immersive mode LAYOUT_STABLE reserves bar space even while the bars are hidden.
         val cutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) insets.displayCutout else null
         return SafeArea(
-            maxOf(insets.systemWindowInsetLeft, cutout?.safeInsetLeft ?: 0),
-            maxOf(insets.systemWindowInsetTop, cutout?.safeInsetTop ?: 0),
-            maxOf(insets.systemWindowInsetRight, cutout?.safeInsetRight ?: 0),
-            maxOf(insets.systemWindowInsetBottom, cutout?.safeInsetBottom ?: 0),
+            cutout?.safeInsetLeft ?: 0,
+            cutout?.safeInsetTop ?: 0,
+            cutout?.safeInsetRight ?: 0,
+            cutout?.safeInsetBottom ?: 0,
         )
     }
 
@@ -319,7 +319,7 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         Native.surfaceCreated(token, holder.surface)
-        // Insets can arrive before the native window exists.
+        // A recreated surface needs the latest safe area even if Android has not redispatched it.
         sendSafeArea()
     }
 

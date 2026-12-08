@@ -151,8 +151,8 @@ export async function recordedFatals(since: string): Promise<string[]> {
 }
 
 // Where the tank-tools palette's slots are, from the host's
-// `palette: layout ...` log line, written each time the palette's image is
-// rebuilt: its top-left and the surface pixels per palette pixel, and how many
+// `palette: layout ...` log line, written when the palette is rebuilt or
+// refitted: its top-left, the surface pixels per palette pixel, and how many
 // slots each row has (`tabs` doesn't count the Settings slot after them).
 export interface PaletteLayout {
   x: number;

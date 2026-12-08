@@ -200,6 +200,7 @@ struct PaletteSession {
     /// Display density, for the slot size.
     density: f64,
     dirty: bool,
+    layout_dirty: bool,
 }
 
 fn palette_orientation(host: Drawable, television: bool) -> PaletteOrientation {
@@ -275,7 +276,6 @@ impl raw_window_handle::HasDisplayHandle for AndroidDisplay {
 /// A host's configured surface.
 struct HostSurface {
     surface: TankSurface,
-    hud_insets: HudInsets,
     /// When the surface was created, until its first frame is logged.
     created_at: Option<Instant>,
     /// The first observation of a drawable but mismatched Activity surface.
@@ -537,13 +537,9 @@ impl Host {
     }
 
     fn apply_hud_insets(&mut self, id: HostId, insets: HudInsets, previous: Option<Drawable>) {
-        let Some(surface) = self.surfaces.get_mut(&id) else {
-            return;
-        };
-        if surface.hud_insets == insets {
+        if !self.hosts.update_hud_insets(id, insets) {
             return;
         }
-        surface.hud_insets = insets;
         if let Some(active) = previous.filter(|host| host.id == id)
             && let Some(tank) = &mut self.tank
         {
@@ -557,12 +553,13 @@ impl Host {
         }
         if let Some(session) = self.palette_for(id) {
             session.touch = ModalTouch::default();
+            session.layout_dirty = true;
         }
     }
 
     fn touch_input(&mut self, host: Drawable, event: TouchEvent, at: Duration) {
         self.prepare_active(host);
-        let insets = self.hud_insets(host.id);
+        let insets = self.hosts.hud_insets(host.id);
         if let Some(session) = self.settings_for(host.id) {
             let scroll = if let TouchEvent::Down { point: (x, y), .. } = event {
                 session.window.fit_in(host.size, insets);
@@ -711,7 +708,7 @@ impl Host {
     }
 
     fn settings_key(&mut self, id: HostId, key: SettingsKey, previous: Option<Drawable>) {
-        let insets = self.hud_insets(id);
+        let insets = self.hosts.hud_insets(id);
         if let Some(session) = self.settings_for(id) {
             if let Some(active) = previous.filter(|h| h.id == id) {
                 session.window.fit_in(active.size, insets);
@@ -743,7 +740,6 @@ impl Host {
                     id,
                     HostSurface {
                         surface,
-                        hud_insets: HudInsets::default(),
                         created_at: Some(created_at),
                         mismatch_since: None,
                     },
@@ -928,6 +924,7 @@ impl Host {
                 touch: ModalTouch::default(),
                 density,
                 dirty: true,
+                layout_dirty: true,
             });
         }
     }
@@ -1063,6 +1060,10 @@ impl Host {
                 None => tank.set_card(None),
             }
             session.dirty = false;
+            session.layout_dirty = true;
+        }
+        if session.layout_dirty {
+            session.layout_dirty = false;
             // Tests (and anyone tapping by position) read where the slots are.
             if let Some(l) = tank.palette_layout(active.size) {
                 log::info!(
@@ -1287,7 +1288,7 @@ impl Host {
         };
         self.prepare_active(active);
         let now = self.settings.now();
-        let insets = self.hud_insets(active.id);
+        let insets = self.hosts.hud_insets(active.id);
         let settings = if active.kind == HostKind::App {
             if let Some(session) = self.settings_for(active.id) {
                 session.window.frame_in(active.size, insets)
@@ -1331,12 +1332,6 @@ impl Host {
             .min()
     }
 
-    fn hud_insets(&self, id: HostId) -> HudInsets {
-        self.surfaces
-            .get(&id)
-            .map_or_else(HudInsets::default, |surface| surface.hud_insets)
-    }
-
     fn prepare_active(&mut self, active: Drawable) {
         if self.drawn == Some(active) {
             return;
@@ -1348,7 +1343,7 @@ impl Host {
             self.cancel_touch(old.size);
         }
         self.init_tank(active.id, active.size);
-        let insets = self.hud_insets(active.id);
+        let insets = self.hosts.hud_insets(active.id);
         let Some(tank) = &mut self.tank else {
             return;
         };
@@ -1382,6 +1377,9 @@ impl Host {
         tank.set_tour(self.dream_tour.filter(|_| dream));
         tank.invalidate();
         self.drawn = Some(active);
+        if let Some(session) = self.palette_for(active.id) {
+            session.layout_dirty = true;
+        }
     }
 
     fn draw_active(&mut self, active: Drawable, now: Duration) -> Option<Duration> {
