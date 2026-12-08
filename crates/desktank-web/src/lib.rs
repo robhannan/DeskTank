@@ -43,7 +43,7 @@ use core::time::Duration;
 
 use desktank_render::{
     BrushPreview, Card, CardAnchor, FieldOverlay, InspectPage, Inspected, Layout, Magnifier, Tank,
-    TankConfig, TourSettings,
+    TankConfig, TourSettings, UiSize,
 };
 use desktank_sim::tools::{
     self, AddRefused, Button, Inspection, Outcome, PaletteItem, PalettePath, Tool, Tools,
@@ -1251,6 +1251,26 @@ impl WebTank {
     #[must_use]
     pub fn oled(&self) -> bool {
         self.tank.oled()
+    }
+
+    /// Sets the UI size: the cards and the magnifier's bezel at a step of
+    /// their usual scale. `index` is 0 (small), 1 (normal, the default), 2
+    /// (large) or 3 (extra large); anything else counts as normal. Only the
+    /// next frame changes.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setUiSize))]
+    pub fn set_ui_size(&mut self, index: u32) {
+        let size = usize::try_from(index)
+            .ok()
+            .and_then(UiSize::from_index)
+            .unwrap_or_default();
+        self.tank.set_ui_size(size);
+    }
+
+    /// The UI size's step, 0 (small) to 3 (extra large).
+    #[must_use]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = uiSize))]
+    pub fn ui_size(&self) -> u32 {
+        u32::try_from(self.tank.ui_size().index()).unwrap_or(1)
     }
 
     /// Turns advanced building on (`on`) or off: things built are put in

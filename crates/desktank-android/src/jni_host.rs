@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use desktank_render::{
     Card, Gpu, GpuOptions, SettingsContent, SettingsEvent, SettingsKey, SettingsWindow, Tank,
-    TankConfig, TankSurface, TourSettings, wgpu,
+    TankConfig, TankSurface, TourSettings, UiSize, wgpu,
 };
 use desktank_sim::tools::PaletteItem;
 use desktank_sim::{TankPreset, World, scene};
@@ -102,6 +102,8 @@ enum Callback {
     Touch(TouchEvent, Duration),
     /// OLED mode on or off for the shared tank.
     Oled(bool),
+    /// The UI size, as the shim saved it (see [`settings::ui_size`]).
+    UiSize(i32),
     EasyMode(bool),
     NewTank(Replacement, IntReply),
     /// Resolve the Activity's orientation once the save or replacement is ready.
@@ -110,7 +112,9 @@ enum Callback {
     Tour(TourPrefs),
     SettingsListener(Option<SettingsListener>),
     OpenSettings(SettingsContent, SettingsTicket),
-    UpdateSettings(SettingsContent),
+    /// The new rows, and a UI size step to apply in the same command (the
+    /// settings row that changed it), so one frame draws both.
+    UpdateSettings(SettingsContent, Option<UiSize>),
     SettingsKey(SettingsKey),
     /// Show the tank-tools palette, at a display density.
     OpenPalette(f64, SettingsTicket),
@@ -319,6 +323,8 @@ struct Host {
     /// OLED mode (true black water and air), from the shim's saved flag; kept
     /// here because it can arrive before the tank exists.
     oled: bool,
+    /// The UI size (HUD scale step), likewise kept for a tank not made yet.
+    ui_size: UiSize,
     /// Keep a loaded world's setting until Kotlin sends the saved preference.
     easy_mode: Option<bool>,
     scale: CellScale,
@@ -396,6 +402,7 @@ impl Host {
             touch: Touch::default(),
             brush: None,
             oled: false,
+            ui_size: UiSize::default(),
             easy_mode: None,
             scale: settings.scale,
             pending_tank: Parked::default(),
@@ -436,10 +443,11 @@ impl Host {
                 return;
             }
             Callback::Oled(enabled) => {
-                self.oled = enabled;
-                if let Some(tank) = &mut self.tank {
-                    tank.set_oled(enabled);
-                }
+                self.set_display(Some(enabled), None);
+                return;
+            }
+            Callback::UiSize(index) => {
+                self.set_display(None, Some(settings::ui_size(index)));
                 return;
             }
             Callback::EasyMode(enabled) => {
@@ -486,12 +494,8 @@ impl Host {
                 self.open_settings(ticket, content, previous);
                 return;
             }
-            Callback::UpdateSettings(content) => {
-                if let Some(session) = self.settings_for(id) {
-                    let before = focus_of(&session.window);
-                    session.window.update(content);
-                    log_focus_change(&session.window, before.as_deref());
-                }
+            Callback::UpdateSettings(content, ui_size) => {
+                self.update_settings(id, content, ui_size);
                 return;
             }
             Callback::SettingsKey(key) => {
@@ -663,6 +667,19 @@ impl Host {
             });
         } else {
             log::warn!("settings: not opened, host {id} is not running as the app");
+        }
+    }
+
+    /// Applies new Settings rows and any UI size that came with them, so
+    /// the one frame that follows draws both.
+    fn update_settings(&mut self, id: HostId, content: SettingsContent, ui_size: Option<UiSize>) {
+        if ui_size.is_some() {
+            self.set_display(None, ui_size);
+        }
+        if let Some(session) = self.settings_for(id) {
+            let before = focus_of(&session.window);
+            session.window.update(content);
+            log_focus_change(&session.window, before.as_deref());
         }
     }
 
@@ -1033,6 +1050,17 @@ impl Host {
         }
     }
 
+    /// Keeps the saved OLED flag and UI size (either may arrive before the
+    /// tank exists) and applies what changed to the tank.
+    fn set_display(&mut self, oled: Option<bool>, ui_size: Option<UiSize>) {
+        self.oled = oled.unwrap_or(self.oled);
+        self.ui_size = ui_size.unwrap_or(self.ui_size);
+        if let Some(tank) = &mut self.tank {
+            tank.set_oled(self.oled);
+            tank.set_ui_size(self.ui_size);
+        }
+    }
+
     fn set_easy_mode(&mut self, enabled: bool) {
         self.easy_mode = Some(enabled);
         if let Some(tank) = &mut self.tank
@@ -1169,6 +1197,7 @@ impl Host {
         };
         let mut tank = Tank::new(world, TankConfig::default());
         tank.set_oled(self.oled);
+        tank.set_ui_size(self.ui_size);
         if let Some(old) = &mut self.tank {
             // Live scale changes keep the device and surface. Reuse the
             // renderer to resize only grid-dependent textures and avoid
@@ -1720,6 +1749,30 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_setOled<'local>(
     forward(&mut env, id, Callback::Oled(enabled));
 }
 
+/// `Native.setUiSize(id, size)`: the saved UI size step, 0 (small) to 3.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_setUiSize<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    size: jint,
+) {
+    forward(&mut env, id, Callback::UiSize(size));
+}
+
+/// `Native.uiScale(size, base)`: `base` stepped to UI size `size`, so the
+/// shim's menu button grows by the same rule as the HUD.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_uiScale<'local>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    size: jint,
+    base: jint,
+) -> jint {
+    let scaled = settings::ui_size(size).apply(u32::try_from(base).unwrap_or(0));
+    jint::try_from(scaled).unwrap_or(jint::MAX)
+}
+
 /// `Native.setEasyMode(id, enabled)`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_robhannan_desktank_Native_setEasyMode<'local>(
@@ -1803,11 +1856,33 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_updateSettings<'
     id: jlong,
     spec: JString<'local>,
 ) {
+    update_settings(&mut env, id, &spec, None);
+}
+
+/// `Native.updateSettingsWithUiSize(id, rowsSpec, size)`: the new rows and
+/// the UI size they show, applied in one command so one frame draws both.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_updateSettingsWithUiSize<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    spec: JString<'local>,
+    size: jint,
+) {
+    update_settings(&mut env, id, &spec, Some(settings::ui_size(size)));
+}
+
+fn update_settings(
+    env: &mut EnvUnowned<'_>,
+    id: jlong,
+    spec: &JString<'_>,
+    ui_size: Option<UiSize>,
+) {
     env.with_env(|env| -> jni::errors::Result<()> {
-        if let Some(content) = settings_content(env, &spec)? {
+        if let Some(content) = settings_content(env, spec)? {
             post(Command {
                 id,
-                callback: Callback::UpdateSettings(content),
+                callback: Callback::UpdateSettings(content, ui_size),
             });
         }
         Ok(())
