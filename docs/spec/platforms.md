@@ -341,7 +341,13 @@ over the keyguard while charging).
     `closed` or `settings`. A tap on a slot acts as a click on the desktop;
     picking a material or tool closes the palette, while a creature or
     plant keeps it open so its card can be read and a morph picked. A tap on
-    the tank outside it, or Back, closes it without painting. On TV the
+    the tank outside it, or Back, closes it without painting. Inspecting (the
+    Inspect tool, or a long press with any tool) pins the same inspect card
+    as the web and desktop (`Tank::set_inspected`, SPEC §2.5): a tap on the
+    card turns its page, a tap on empty water with Inspect, or Back, removes
+    it, and another tool removes it too. Rust reports `pinned` / `unpinned`
+    on the palette listener so the shim takes Back only while one is up.
+    On TV the
     D-pad moves a ringed focus (`PaletteShape::step`: left/right within a
     row, up/down between rows, stopping at the ends) and OK activates the
     slot; the ring shows after the first key and hides on a touch. The

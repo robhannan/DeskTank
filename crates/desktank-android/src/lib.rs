@@ -24,7 +24,7 @@ mod settings;
 #[cfg(any(target_os = "android", test))]
 mod touch;
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
 mod brush;
 #[cfg(target_os = "android")]
 mod jni_host;
