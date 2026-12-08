@@ -346,8 +346,22 @@ over the keyguard while charging).
     lifted out and a magnifier tap doesn't change its zoom, and any ghost
     goes. A stroke or scoop is held back for 100 ms after the first finger
     lands, so a swipe the system claims with `ACTION_CANCEL` soon after it
-    starts leaves no change; then it presses where it started and catches up
-    with the finger. A tap that lifts sooner still applies on lift.
+    starts leaves no change; then it presses where it started and replays
+    the finger's path in order. The hold ends on the first event (by
+    `MotionEvent` event time) at or past it, or on lift, never on the render
+    thread's clock, so a cancel or a second finger Android sent inside it
+    still counts however late the busy UI thread delivers it. For a finger
+    held still the Activity posts a tick on the UI thread at the down time
+    plus 100 ms, through the same touch path, so it follows every input
+    event delivered before it; only a cancel the system sends after that
+    (or that hasn't reached the app's input channel by then) comes too late.
+    The net isn't held: it catches the creature under the finger as the
+    drag starts, and a cancel lets it go where it is. Nor is a placement
+    tool: its ghost follows from the first touch and nothing changes until
+    the lift. A tap that lifts
+    sooner still applies on lift. The HUD (palette, cards, settings) fits
+    above the bottom gesture band, so none of its slots sits where touches
+    are ignored.
   - The tool in hand shows as its 16×16 palette face (`palette_face`, at the
     UI size) in a badge beside the menu button, inside the safe area; with
     no tool only the menu icon shows. "No tool" (🚫, a red ring with a slash) is the first slot of

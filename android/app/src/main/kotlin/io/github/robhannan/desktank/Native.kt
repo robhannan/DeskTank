@@ -298,7 +298,23 @@ internal object Native {
      */
     @JvmStatic external fun dismissInspect(id: Long)
 
-    /** One pointer sample in surface pixels and milliseconds since boot (uptime). */
+    /**
+     * How long Rust holds a stroke back after the first finger lands (`COMMIT_DELAY` in
+     * `touch.rs`), so the system can claim the swipe with `ACTION_CANCEL` first.
+     */
+    const val TOUCH_HOLD_MS = 100L
+
+    /**
+     * A [touch] action that isn't a pointer: the hold has passed. Posted on the UI thread at the
+     * first finger's down time plus [TOUCH_HOLD_MS], so it reaches Rust after every input event
+     * delivered before it and a finger held still still starts its stroke.
+     */
+    const val TOUCH_HOLD_TICK = 100
+
+    /**
+     * One pointer sample in surface pixels and milliseconds since boot (uptime), or a
+     * [TOUCH_HOLD_TICK].
+     */
     @JvmStatic external fun touch(
         id: Long,
         action: Int,

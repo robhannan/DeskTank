@@ -39,7 +39,7 @@ use crate::persist::{
 };
 use crate::reply::{IntReply, Parked};
 use crate::settings::{self, ModalAction, ModalTouch};
-use crate::touch::{EdgeFilter, Touch, TouchEvent};
+use crate::touch::{EdgeFilter, StrokeStart, Touch, TouchEvent};
 use crate::{
     CellScale, Drawable, Event, Grid, HostId, HostKind, Hosts, ROTATION_GRACE, SEED, TankShape,
     TourPrefs, backend_order, can_draw, log_enabled, log_override, tour_seed,
@@ -564,16 +564,27 @@ impl Host {
     }
 
     fn apply_hud_insets(&mut self, id: HostId, insets: HudInsets, previous: Option<Drawable>) {
-        if !self.hosts.update_hud_insets(id, insets) {
-            return;
+        if self.hosts.update_hud_insets(id, insets) {
+            self.refit_hud(id, previous);
         }
+    }
+
+    /// The area the HUD fits in: the safe area above the bottom band where
+    /// the system takes swipes, so none of its touch targets sit there.
+    fn hud_area(&self, id: HostId) -> HudInsets {
+        crate::touch::hud_area(
+            self.hosts.hud_insets(id),
+            self.gesture_insets.get(&id).copied().unwrap_or_default(),
+        )
+    }
+
+    /// Lays the HUD out again after its area changed.
+    fn refit_hud(&mut self, id: HostId, previous: Option<Drawable>) {
+        let area = self.hud_area(id);
         if let Some(active) = previous.filter(|host| host.id == id)
             && let Some(tank) = &mut self.tank
         {
-            tank.set_hud_viewport(
-                insets,
-                palette_orientation(active, self.settings.television),
-            );
+            tank.set_hud_viewport(area, palette_orientation(active, self.settings.television));
         }
         if let Some(session) = self.settings_for(id) {
             session.touch = ModalTouch::default();
@@ -603,7 +614,7 @@ impl Host {
                 return;
             }
         }
-        let insets = self.hosts.hud_insets(host.id);
+        let insets = self.hud_area(host.id);
         if let Some(session) = self.settings_for(host.id) {
             let scroll = if let TouchEvent::Down { point: (x, y), .. } = event {
                 session.window.fit_in(host.size, insets);
@@ -633,13 +644,15 @@ impl Host {
                 // a bigger scale to read it.
                 tank.set_card_min_scale(card_scale_for(density));
             }
-            let placement = self
+            let start = self
                 .brush
                 .as_ref()
                 .zip(self.tank.as_ref())
-                .is_some_and(|(brush, tank)| brush.tools().places_on_lift(tank.world()));
+                .map_or(StrokeStart::Held, |(brush, tank)| {
+                    brush.stroke_start(tank.world())
+                });
             self.touch_actions(host.size, |touch, emit| {
-                touch.handle(event, at, placement, emit);
+                touch.handle(event, at, start, emit);
             });
         }
     }
@@ -772,7 +785,7 @@ impl Host {
     }
 
     fn settings_key(&mut self, id: HostId, key: SettingsKey, previous: Option<Drawable>) {
-        let insets = self.hosts.hud_insets(id);
+        let insets = self.hud_area(id);
         if let Some(session) = self.settings_for(id) {
             if let Some(active) = previous.filter(|h| h.id == id) {
                 session.window.fit_in(active.size, insets);
@@ -952,7 +965,11 @@ impl Host {
                 }
             }
             Callback::GestureInsets(insets) => {
+                let before = self.hud_area(id);
                 self.gesture_insets.insert(id, insets);
+                if self.hud_area(id) != before {
+                    self.refit_hud(id, previous);
+                }
             }
             Callback::ForgetGestureInsets => {
                 self.gesture_insets.remove(&id);
@@ -1432,7 +1449,7 @@ impl Host {
         };
         self.prepare_active(active);
         let now = self.settings.now();
-        let insets = self.hosts.hud_insets(active.id);
+        let insets = self.hud_area(active.id);
         let settings = if active.kind == HostKind::App {
             if let Some(session) = self.settings_for(active.id) {
                 session.window.frame_in(active.size, insets)
@@ -1487,7 +1504,7 @@ impl Host {
             self.cancel_touch(old.size);
         }
         self.init_tank(active.id, active.size);
-        let insets = self.hosts.hud_insets(active.id);
+        let insets = self.hud_area(active.id);
         let Some(tank) = &mut self.tank else {
             return;
         };
@@ -2198,6 +2215,10 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_settingsKey<'loc
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+/// `Native.TOUCH_HOLD_TICK`: the hold after the first finger's down time
+/// has passed (see [`TouchEvent::Tick`]).
+const TOUCH_HOLD_TICK: jint = 100;
+
 /// `Native.touch(id, action, pointerId, x, y, eventTimeMs, density)`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_robhannan_desktank_Native_touch<'local>(
@@ -2229,6 +2250,7 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_touch<'local>(
             point,
         },
         3 => TouchEvent::Cancel,
+        TOUCH_HOLD_TICK => TouchEvent::Tick,
         _ => return,
     };
     forward(&mut env, id, Callback::Touch(event, millis(event_time_ms)));
