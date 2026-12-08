@@ -54,8 +54,8 @@ pub use camera::{MAX_ZOOM, ViewRect};
 pub use card::{CARD_MAX, Card, CardAnchor, CardLayout, card_scale};
 pub use gpu::{Gpu, GpuError, GpuOptions};
 pub use hud::{
-    BrushPreview, Magnifier, MagnifierLayout, Palette, PaletteDir, PaletteHit, PaletteLayout,
-    PaletteMorphs, PaletteShape,
+    BrushPreview, HudInsets, Magnifier, MagnifierLayout, PALETTE_SLOT_PIXELS, Palette, PaletteDir,
+    PaletteHit, PaletteLayout, PaletteMorphs, PaletteOrientation, PaletteShape,
 };
 pub use inspect::{InspectPage, Inspected, ScreenRect};
 pub use layout::{Layout, even_scale};

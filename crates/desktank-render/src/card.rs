@@ -2,7 +2,7 @@
 //! species (SPEC §2.5), drawn in the canvas on every host.
 //!
 //! Like the palette, the card is a tiny RGBA image built on the CPU when it
-//! changes ([`build`]) and drawn by the tank shader at an integer scale
+//! changes and drawn by the tank shader at an integer scale
 //! from a second region of the HUD texture, below the palette's. It is
 //! opaque where drawn and sits on top of everything, so the shader treats
 //! its pixels as the palette's. Hosts hit-test clicks with [`CardLayout`].
@@ -19,11 +19,11 @@ use desktank_sim::{
     SpeciesTable,
 };
 
-use crate::Layout;
 use crate::font;
 use crate::hud::{self, BACKGROUND, FRAME, ICON_FG, OPEN, PaletteLayout, SELECTED};
 use crate::plant_sprite;
 use crate::ui_size::UiSize;
+use crate::{Layout, PaletteOrientation};
 
 /// A species to show on the card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,20 +53,12 @@ pub const CARD_W: u32 = 144;
 /// Largest card image: its fixed width and the tallest any species needs.
 pub const CARD_MAX: (u32, u32) = (CARD_W, 176);
 
-/// Size of the HUD texture: the palette's region (at the top), the species
-/// card's region below it and the inspect card's below that
-/// ([`crate::inspect::TEXTURE_Y`]).
-pub const HUD_TEXTURE: (u32, u32) = (
-    if hud::MAX_SIZE.0 > CARD_MAX.0 {
-        hud::MAX_SIZE.0
-    } else {
-        CARD_MAX.0
-    },
-    hud::MAX_SIZE.1 + 2 * CARD_MAX.1,
-);
-/// The row of the HUD texture where the card's region starts (its left edge
-/// is column 0).
-pub const TEXTURE_Y: u32 = hud::MAX_SIZE.1;
+/// Size of the HUD texture. The palette starts at (0, 0) and uses the top
+/// in landscape or the left in portrait. Both cards fit in the remaining
+/// space, with the species card above the inspect card.
+pub const HUD_TEXTURE: (u32, u32) = (hud::MAX_SIZE.0, hud::MAX_SIZE.1 + 2 * CARD_MAX.1);
+/// Where the species card's region starts, clear of both palette orientations.
+pub const TEXTURE_ORIGIN: (u32, u32) = (hud::MAX_SIZE.1, hud::MAX_SIZE.1);
 
 /// Pixels between the card's edge and its text.
 pub(crate) const PAD: u32 = 4;
@@ -97,17 +89,28 @@ pub struct CardImage {
 
 /// Draws the card for `card`, or `None` if the species isn't in its table.
 #[must_use]
-pub fn build(
+pub(crate) fn build_with_label(
+    card: Card,
+    materials: &MaterialTable,
+    species: &SpeciesTable,
+    plants: &PlantSpeciesTable,
+    label: Option<&str>,
+) -> Option<CardImage> {
+    draw(card, materials, species, plants, None, label)
+}
+
+/// The unlabelled species card used by the render tests.
+#[cfg(test)]
+pub(crate) fn build(
     card: Card,
     materials: &MaterialTable,
     species: &SpeciesTable,
     plants: &PlantSpeciesTable,
 ) -> Option<CardImage> {
-    build_tagged(card, materials, species, plants, None)
+    build_with_label(card, materials, species, plants, None)
 }
 
-/// [`build`] with `tag` (a page number such as `2/2`) in the top-right
-/// corner, the heading wrapped clear of it.
+/// Draws the card with a page number in the top-right corner.
 pub(crate) fn build_tagged(
     card: Card,
     materials: &MaterialTable,
@@ -115,12 +118,30 @@ pub(crate) fn build_tagged(
     plants: &PlantSpeciesTable,
     tag: Option<&str>,
 ) -> Option<CardImage> {
+    draw(card, materials, species, plants, tag, None)
+}
+
+fn draw(
+    card: Card,
+    materials: &MaterialTable,
+    species: &SpeciesTable,
+    plants: &PlantSpeciesTable,
+    tag: Option<&str>,
+    label: Option<&str>,
+) -> Option<CardImage> {
     let mut page = Page::new(tag);
     match card {
-        Card::Creature(id, morph) => creature(&mut page, species.get(id)?, morph, materials),
+        Card::Creature(id, morph) => creature(&mut page, species.get(id)?, morph, materials, label),
         Card::Plant(id) => plant(&mut page, plants.get(id)?, materials),
     }
     Some(page.finish())
+}
+
+/// Draws a compact name card for a palette slot without species data.
+pub(crate) fn build_label(name: &str) -> CardImage {
+    let mut page = Page::new(None);
+    page.heading(name, "");
+    page.finish()
 }
 
 /// A name from its data id, as the palette and inspect card write it:
@@ -159,8 +180,17 @@ fn creature_sprites(sp: &Species, morph: Option<u8>) -> Vec<Art<'_>> {
 
 /// A creature: its sprites, adult size, diet, behaviour and needs, and
 /// description.
-fn creature(page: &mut Page, sp: &Species, morph: Option<u8>, materials: &MaterialTable) {
+fn creature(
+    page: &mut Page,
+    sp: &Species,
+    morph: Option<u8>,
+    materials: &MaterialTable,
+    label: Option<&str>,
+) {
     page.heading(&display_name(&sp.name), &sp.scientific_name);
+    if let Some(label) = label {
+        page.paragraph(label, LABEL);
+    }
     page.sprites(&creature_sprites(sp, morph));
     page.field("Size:", &sp.describe_size());
     page.field("Diet:", &sp.describe_diet(materials));
@@ -426,8 +456,9 @@ pub struct CardLayout {
 impl CardLayout {
     /// Places a card image of `image` pixels in `target`, at the scale
     /// [`card_scale`] gives for it (`min_scale` is the host's minimum and
-    /// `ui` the UI size, see there). With a palette it sits just below it, left-aligned with it
-    /// (two card pixels under it); with none, it sits in the top-left or,
+    /// `ui` the UI size, see there). It sits two card pixels below a
+    /// horizontal palette or to the right of a vertical palette. With none,
+    /// it sits in the top-left or,
     /// for [`CardAnchor::Bottom`], the bottom-left, two card pixels in from
     /// the edges.
     ///
@@ -472,7 +503,7 @@ impl CardLayout {
 }
 
 /// The card's top-left in `target` at `scale` for a card `height` pixels
-/// tall: below the palette if there is one, else in the top-left or
+/// tall: next to the palette if there is one, else in the top-left or
 /// bottom-left. `None` if it would start off the target.
 fn card_origin(
     target: (u32, u32),
@@ -483,6 +514,10 @@ fn card_origin(
 ) -> Option<(u32, u32)> {
     let margin = i64::from(2 * scale);
     let (x, y) = match (palette, anchor) {
+        (Some(p), _) if p.orientation == PaletteOrientation::Vertical => (
+            i64::from(p.origin.0) + i64::from(p.size().0) + margin,
+            i64::from(p.origin.1),
+        ),
         (Some(p), _) => (
             i64::from(p.origin.0),
             i64::from(p.origin.1) + i64::from(p.size().1) + margin,
@@ -820,10 +855,15 @@ mod tests {
 
     #[test]
     fn the_hud_texture_holds_both_regions() {
-        assert!(HUD_TEXTURE.0 >= hud::MAX_SIZE.0 && HUD_TEXTURE.0 >= CARD_MAX.0);
-        assert_eq!(TEXTURE_Y, hud::MAX_SIZE.1);
-        assert_eq!(crate::inspect::TEXTURE_Y, TEXTURE_Y + CARD_MAX.1);
-        assert_eq!(HUD_TEXTURE.1, crate::inspect::TEXTURE_Y + CARD_MAX.1);
+        let (w, h) = hud::MAX_SIZE;
+        assert!(HUD_TEXTURE.0 >= w && HUD_TEXTURE.1 >= w);
+        assert!(TEXTURE_ORIGIN.0 >= h && TEXTURE_ORIGIN.1 >= h);
+        assert!(HUD_TEXTURE.0 >= TEXTURE_ORIGIN.0 + CARD_MAX.0);
+        assert_eq!(
+            crate::inspect::TEXTURE_ORIGIN,
+            (TEXTURE_ORIGIN.0, TEXTURE_ORIGIN.1 + CARD_MAX.1)
+        );
+        assert_eq!(HUD_TEXTURE.1, crate::inspect::TEXTURE_ORIGIN.1 + CARD_MAX.1);
         // Within WebGL2's minimum 2048 texture side.
         assert!(HUD_TEXTURE.0 <= 2048 && HUD_TEXTURE.1 <= 2048);
     }

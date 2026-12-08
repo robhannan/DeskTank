@@ -16,6 +16,7 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -28,6 +29,8 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
     private val token = Native.nextToken()
     private val television by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) }
     private var orientationRequest = 0
+    private var safeArea = SafeArea()
+    private data class SafeArea(val left: Int = 0, val top: Int = 0, val right: Int = 0, val bottom: Int = 0)
     private lateinit var menuButton: ImageButton
     private lateinit var menuPosition: FrameLayout.LayoutParams
     private var cutoutTop = 0
@@ -59,6 +62,7 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         Native.applyUiSize(this, token)
         Native.applyEasyMode(this, token)
         requestedOrientation = requestTankOrientation(freshIntent?.getStringExtra("tank_shape"))
+        allowCutout()
         attachTankView()
         if (savedInstanceState?.getBoolean(OPEN_SETTINGS) == true ||
             freshIntent?.getBooleanExtra(OPEN_SETTINGS, false) == true
@@ -99,15 +103,21 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         setContentView(FrameLayout(this).apply {
             addView(tank, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             addView(button, position)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                setOnApplyWindowInsetsListener { _, insets ->
-                    val cutout = insets.getInsets(WindowInsets.Type.displayCutout())
-                    cutoutTop = cutout.top
-                    cutoutEnd = if (layoutDirection == View.LAYOUT_DIRECTION_RTL) cutout.left else cutout.right
+            setOnApplyWindowInsetsListener { view, insets ->
+                val safe = readSafeArea(insets)
+                val end = if (view.layoutDirection == View.LAYOUT_DIRECTION_RTL) safe.left else safe.right
+                if (cutoutTop != safe.top || cutoutEnd != end) {
+                    cutoutTop = safe.top
+                    cutoutEnd = end
                     refreshMenuButton()
-                    insets
                 }
+                if (safeArea != safe) {
+                    safeArea = safe
+                    sendSafeArea()
+                }
+                insets
             }
+            requestApplyInsets()
         })
     }
 
@@ -124,6 +134,35 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         menuPosition.marginEnd = margin + cutoutEnd
         menuButton.layoutParams = menuPosition
     }
+
+    private fun allowCutout() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+        }
+    }
+
+    private fun readSafeArea(insets: WindowInsets): SafeArea {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val safe = insets.getInsets(WindowInsets.Type.displayCutout() or WindowInsets.Type.systemBars())
+            return SafeArea(safe.left, safe.top, safe.right, safe.bottom)
+        }
+        // In legacy immersive mode LAYOUT_STABLE reserves bar space even while the bars are hidden.
+        val cutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) insets.displayCutout else null
+        return SafeArea(
+            cutout?.safeInsetLeft ?: 0,
+            cutout?.safeInsetTop ?: 0,
+            cutout?.safeInsetRight ?: 0,
+            cutout?.safeInsetBottom ?: 0,
+        )
+    }
+
+    private fun sendSafeArea() = with(safeArea) { Native.hudInsets(token, left, top, right, bottom) }
 
     private fun openMenu() {
         if (!palette.isOpen && !settings.isOpen) palette.open()
@@ -294,7 +333,11 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) = Native.surfaceCreated(token, holder.surface)
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        Native.surfaceCreated(token, holder.surface)
+        // A recreated surface needs the latest safe area even if Android has not redispatched it.
+        sendSafeArea()
+    }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) =
         Native.surfaceChanged(token, width, height)

@@ -55,8 +55,7 @@ struct View {
     // Species card: top-left in target pixels, target pixels per card pixel,
     // and 1 if shown.
     card: vec4<f32>,
-    // Card image size in card pixels (xy) and the row of the HUD texture
-    // where the card's region starts (z; its left edge is column 0).
+    // Card image size in card pixels (xy) and its HUD texture origin (zw).
     card_size: vec4<f32>,
     // In-tank inspect card: as `card` and `card_size`, for its own region.
     inspect: vec4<f32>,
@@ -323,7 +322,7 @@ fn hud_at(pos: vec2<f32>) -> vec4<f32> {
     if view.card.w > 0.5 {
         let p = floor((pos - view.card.xy) / view.card.z);
         if all(p >= vec2<f32>(0.0)) && all(p < view.card_size.xy) {
-            return textureLoad(hud, vec2<i32>(p) + vec2<i32>(0, i32(view.card_size.z)), 0);
+            return textureLoad(hud, vec2<i32>(p) + vec2<i32>(view.card_size.zw), 0);
         }
     }
     if view.hud.w > 0.5 {
@@ -335,7 +334,7 @@ fn hud_at(pos: vec2<f32>) -> vec4<f32> {
     if view.inspect.w > 0.5 {
         let p = floor((pos - view.inspect.xy) / view.inspect.z);
         if all(p >= vec2<f32>(0.0)) && all(p < view.inspect_size.xy) {
-            return textureLoad(hud, vec2<i32>(p) + vec2<i32>(0, i32(view.inspect_size.z)), 0);
+            return textureLoad(hud, vec2<i32>(p) + vec2<i32>(view.inspect_size.zw), 0);
         }
     }
     return vec4<f32>(0.0);

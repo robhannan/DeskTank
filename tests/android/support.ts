@@ -151,8 +151,8 @@ export async function recordedFatals(since: string): Promise<string[]> {
 }
 
 // Where the tank-tools palette's slots are, from the host's
-// `palette: layout ...` log line, written each time the palette's image is
-// rebuilt: its top-left and the surface pixels per palette pixel, and how many
+// `palette: layout ...` log line, written when the palette is rebuilt or
+// refitted: its top-left, the surface pixels per palette pixel, and how many
 // slots each row has (`tabs` doesn't count the Settings slot after them).
 export interface PaletteLayout {
   x: number;
@@ -162,21 +162,22 @@ export interface PaletteLayout {
   subs: number;
   items: number;
   morphs: number;
+  portrait: boolean;
+  slotSize: number;
 }
 
 export function lastPaletteLayout(log: string): PaletteLayout | undefined {
   const lines = [...log.matchAll(
-    / I DeskTank\s*: palette: layout origin=(\d+),(\d+) scale=(\d+) tabs=(\d+) subs=(\d+) items=(\d+) morphs=(\d+) settings=1/g,
+    / I DeskTank\s*: palette: layout origin=(\d+),(\d+) scale=(\d+) tabs=(\d+) subs=(\d+) items=(\d+) morphs=(\d+) settings=1 portrait=(\d+) slot=(\d+)/g,
   )];
   const m = lines.at(-1);
   if (!m) return undefined;
-  const [x, y, scale, tabs, subs, items, morphs] = m.slice(1).map(Number);
-  return { x, y, scale, tabs, subs, items, morphs };
+  const [x, y, scale, tabs, subs, items, morphs, portrait, slotSize] = m.slice(1).map(Number);
+  return { x, y, scale, tabs, subs, items, morphs, portrait: portrait === 1, slotSize };
 }
 
-// The surface-pixel centre of a palette slot: rows are tabs, then sub-tabs if
-// any, items, then morphs if any. Slots are 10 palette pixels, 11 apart, with
-// a 1-pixel gap in front of each row and column (hud.rs).
+// The surface-pixel centre of a slot. Tabs, sub-tabs, items and morphs
+// form rows in landscape and columns in portrait, with one-pixel gaps (hud.rs).
 export function paletteSlot(
   layout: PaletteLayout,
   row: "tabs" | "subs" | "items" | "morphs",
@@ -185,9 +186,11 @@ export function paletteSlot(
   const rows = ["tabs", ...(layout.subs > 0 ? ["subs"] : []), "items", ...(layout.morphs > 0 ? ["morphs"] : [])];
   const index = rows.indexOf(row);
   if (index < 0) throw new Error(`the palette has no ${row} row: ${JSON.stringify(layout)}`);
+  const [x, y] = layout.portrait ? [index, column] : [column, index];
+  const centre = (slot: number) => 1 + (layout.slotSize + 1) * slot + layout.slotSize / 2;
   return {
-    x: Math.round(layout.x + layout.scale * (1 + 11 * column + 5)),
-    y: Math.round(layout.y + layout.scale * (1 + 11 * index + 5)),
+    x: Math.round(layout.x + layout.scale * centre(x)),
+    y: Math.round(layout.y + layout.scale * centre(y)),
   };
 }
 
@@ -210,9 +213,11 @@ export interface SettingsWindow {
 export function settingsWindow({ width, height, rgba }: Image): SettingsWindow | undefined {
   const center = Math.floor(width / 2);
   const span = Math.floor(width / 8);
-  const matches = (x: number, y: number, r: number, g: number, b: number) => {
+  const matches = (x: number, y: number, r: number, g: number, b: number, tolerance = 0) => {
     const i = (y * width + x) * 4;
-    return rgba[i] === r && rgba[i + 1] === g && rgba[i + 2] === b;
+    return Math.abs(rgba[i] - r) <= tolerance &&
+      Math.abs(rgba[i + 1] - g) <= tolerance &&
+      Math.abs(rgba[i + 2] - b) <= tolerance;
   };
   const frame = (x: number, y: number) => matches(x, y, 0x2a, 0x36, 0x48);
   const edge = (y: number) => frame(center - span, y) && frame(center, y) && frame(center + span, y);
@@ -228,7 +233,8 @@ export function settingsWindow({ width, height, rgba }: Image): SettingsWindow |
   let scale = 0;
   while (left + scale < center && frame(left + scale, middle)) scale++;
   if (scale === 0) return undefined;
-  const gold = (y: number) => matches(left + 3 * scale, y, 0xf4, 0xe9, 0xc8);
+  // Android's screenshot colour conversion can round the focus stripe by a few levels.
+  const gold = (y: number) => matches(left + 3 * scale, y, 0xf4, 0xe9, 0xc8, 4);
   let focus = top;
   while (focus < bottom && !gold(focus)) focus++;
   let end = focus;

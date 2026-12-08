@@ -3,6 +3,7 @@ package io.github.robhannan.desktank
 import android.app.Activity
 import android.os.Handler
 import android.os.Looper
+import android.widget.Toast
 import java.util.function.Consumer
 
 /**
@@ -20,6 +21,7 @@ internal class TankPalette(
 ) {
     private val main = Handler(Looper.getMainLooper())
     private var session: Any? = null
+    private var selectionLabel: Toast? = null
     var isOpen = false
         private set
 
@@ -42,12 +44,16 @@ internal class TankPalette(
     fun pause() {
         session = null
         inspectChanged(false)
+        selectionLabel?.cancel()
+        selectionLabel = null
         // The host's stopped callback closes the palette and clears its listener in Rust.
         if (isOpen) close()
     }
 
     fun open() {
         if (isOpen || session == null) return
+        selectionLabel?.cancel()
+        selectionLabel = null
         isOpen = true
         visibilityChanged(true)
         Native.openPalette(token, activity.resources.displayMetrics.density)
@@ -60,7 +66,12 @@ internal class TankPalette(
 
     private fun handle(event: String) {
         close()
-        if (event == "settings") openSettings()
+        if (event == "settings") {
+            openSettings()
+        } else if (event.startsWith("selected\t")) {
+            selectionLabel = Toast.makeText(activity, event.substringAfter('\t'), Toast.LENGTH_SHORT)
+            selectionLabel?.show()
+        }
     }
 
     private fun close() {

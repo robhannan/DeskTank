@@ -47,9 +47,9 @@ use crate::layout::Layout;
 use crate::needs::{self, NeedBar, Trends};
 use crate::ui_size::UiSize;
 
-/// The row of the HUD texture where the inspect card's region starts (below
-/// the species card's; its left edge is column 0).
-pub const TEXTURE_Y: u32 = card::TEXTURE_Y + CARD_MAX.1;
+/// Where the inspect card's region starts, below the species card.
+pub const TEXTURE_ORIGIN: (u32, u32) =
+    (card::TEXTURE_ORIGIN.0, card::TEXTURE_ORIGIN.1 + CARD_MAX.1);
 
 /// Target pixels between the inspected thing and the card, per card pixel.
 const GAP: u32 = 3;
