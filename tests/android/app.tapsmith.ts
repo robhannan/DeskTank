@@ -107,6 +107,20 @@ test("the Activity draws, pours with touch and saves on Back", async ({ device }
   // Use the surface size for input, since screencap can be at panel resolution.
   const x = (fraction: number) => String(Math.round(width * fraction));
   const y = String(Math.round(height * 0.38));
+  if (!(await isTelevision())) {
+    // A phone starts with no tool in hand: a swipe across the tank does nothing to it.
+    await shell("input", "touchscreen", "swipe", x(0.35), y, x(0.65), y, "350");
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect((await logcat(logStart)).main).not.toMatch(/ I DeskTank\s*: touch: (?:poured|scooped)/);
+    // Take the first substrate from the Build tab to pour with.
+    const palette = await openPalette(device, false);
+    const picked = await logcatTime();
+    await tapAt(paletteSlot(palette, "tabs", 1));
+    await tapAt(paletteSlot(await nextLayout(picked), "items", 0));
+    await expect.poll(async () => (await logcat(picked)).main, { timeout: 15_000 })
+      .toMatch(/ I DeskTank\s*: palette: selected \w+ \(material\)/);
+    await expect(device.getByDescription("Tank menu")).toBeVisible();
+  }
   await shell("input", "touchscreen", "swipe", x(0.35), y, x(0.65), y, "350");
   await expect
     .poll(async () => (await logcat(logStart)).main, { timeout: 10_000 })
@@ -158,14 +172,19 @@ const selectedLog = (name: string) => new RegExp(` I DeskTank\\s*: palette: sele
 
 test("the palette picks a tool by touch or remote and a tap outside closes it without painting", async ({ device }) => {
   const television = await isTelevision();
+  // A new install, so the default tool is in hand whatever an earlier test picked.
+  await shell("am", "force-stop", PACKAGE);
+  expect(await shell("pm", "clear", PACKAGE)).toContain("Success");
   const started = await logcatTime();
   expect(await shell("am", "start", "-W", "-n", ACTIVITY)).toContain("Status: ok");
-  const surface = await waitForFirstFrame("App", started, 30_000);
+  const surface = await waitForFirstFrame("App", started, 120_000);
   const button = device.getByDescription("Tank menu");
 
-  // It opens on the selection: the sand tab (with sub-tabs) and its item.
+  // It opens on the selection: a TV's sand tab (with sub-tabs) and its item, or
+  // a phone's hand ("No tool") on the Tools tab (no sub-tabs).
   let layout = await openPalette(device, television);
-  expect(layout.subs).toBeGreaterThan(0);
+  if (television) expect(layout.subs).toBeGreaterThan(0);
+  else expect([layout.subs, layout.items]).toEqual([0, 6]);
   expect(layout.tabs).toBeGreaterThan(5);
   // Slots are about 44 dp: the smallest scale that reaches it, or smaller
   // only where the next scale up would not fit the surface.
@@ -179,7 +198,8 @@ test("the palette picks a tool by touch or remote and a tap outside closes it wi
   const picked = await logcatTime();
   if (television) {
     // The focus starts on the selected item; up to the tabs, left to the
-    // tools tab, OK opens it, down into it, OK picks the scoop.
+    // tools tab, OK opens it, down into it (on the hand, first), right to
+    // the scoop and OK picks it.
     await key("DPAD_UP", "DPAD_UP", "DPAD_UP");
     const shot = await device.takeScreenshot();
     if (!shot.success) throw new Error(`screenshot failed: ${shot.errorMessage}`);
@@ -187,20 +207,20 @@ test("the palette picks a tool by touch or remote and a tap outside closes it wi
     await key(...Array<string>(12).fill("DPAD_LEFT"));
     await key("DPAD_CENTER");
     await nextLayout(picked);
-    await key("DPAD_DOWN", "DPAD_CENTER");
+    await key("DPAD_DOWN", "DPAD_RIGHT", "DPAD_CENTER");
   } else {
     await tapAt(paletteSlot(layout, "tabs", 0));
     layout = await nextLayout(picked);
-    await tapAt(paletteSlot(layout, "items", 0));
+    await tapAt(paletteSlot(layout, "items", 1));
   }
   await expect.poll(async () => (await logcat(picked)).main, { timeout: 15_000 })
     .toMatch(selectedLog("scoop"));
   // A tool is ready to use: the palette closes.
   await expect(button).toBeVisible();
 
-  // Reopened, it is on the tools tab (no sub-tabs, five tools).
+  // Reopened, it is on the tools tab (no sub-tabs, the hand and five tools).
   layout = await openPalette(device, television, "MENU");
-  expect([layout.subs, layout.items]).toEqual([0, 5]);
+  expect([layout.subs, layout.items]).toEqual([0, 6]);
   const shot = await device.takeScreenshot();
   if (!shot.success) throw new Error(`screenshot failed: ${shot.errorMessage}`);
   await writeFile(`${OUT}/palette-reopened.png`, shot.data);
@@ -216,6 +236,70 @@ test("the palette picks a tool by touch or remote and a tap outside closes it wi
   await expect(button).toBeVisible();
   await new Promise((resolve) => setTimeout(resolve, 1500));
   expect((await logcat(outside)).main).not.toMatch(/ I DeskTank\s*: touch: /);
+  expect(await recordedFatals(logStart)).toEqual([]);
+});
+
+const BADGE = "Put the tool down";
+
+test("the active tool shows beside the menu button, tapping it puts the tool down and the choice is saved", async ({ device }) => {
+  const television = await isTelevision();
+  // A new install: nothing is saved, so the platform's default tool is in hand.
+  await shell("am", "force-stop", PACKAGE);
+  expect(await shell("pm", "clear", PACKAGE)).toContain("Success");
+  let started = await logcatTime();
+  expect(await shell("am", "start", "-W", "-n", ACTIVITY)).toContain("Status: ok");
+  const surface = await waitForFirstFrame("App", started, 120_000);
+  const badge = device.getByDescription(BADGE);
+  const screenshot = async (name: string) => {
+    const shot = await device.takeScreenshot();
+    if (!shot.success) throw new Error(`screenshot failed: ${shot.errorMessage}`);
+    await writeFile(`${OUT}/${name}.png`, shot.data);
+  };
+
+  if (television) {
+    // A TV keeps pouring sand, which its badge shows.
+    await expect(badge).toBeVisible({ timeout: SLOW });
+    await screenshot("badge-tv");
+    expect(await readPrefs()).not.toContain('name="tool"');
+    return;
+  }
+
+  // A phone has no tool in hand: the plain menu icon, and a tap does nothing.
+  await expect(device.getByDescription("Tank menu")).toBeVisible();
+  await expect(badge).not.toBeVisible();
+  await tapAt({ x: Math.round(surface.width / 2), y: Math.round(surface.height * 0.4) });
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  expect((await logcat(started)).main).not.toMatch(/ I DeskTank\s*: touch: (?:poured|scooped)/);
+  expect(await readPrefs()).not.toContain('name="tool"');
+
+  // Pick the scoop: its face shows beside the menu button and is saved.
+  const layout = await openPalette(device, false);
+  const picked = await logcatTime();
+  await tapAt(paletteSlot(layout, "tabs", 0));
+  await tapAt(paletteSlot(await nextLayout(picked), "items", 1));
+  await expect.poll(async () => (await logcat(picked)).main, { timeout: SLOW })
+    .toMatch(selectedLog("scoop"));
+  await expect(badge).toBeVisible({ timeout: SLOW });
+  await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<string name="tool">tool:scoop</string>');
+  await screenshot("badge-scoop");
+
+  // It is still in hand after the app restarts.
+  await shell("am", "force-stop", PACKAGE);
+  started = await logcatTime();
+  expect(await shell("am", "start", "-W", "-n", ACTIVITY)).toContain("Status: ok");
+  await waitForFirstFrame("App", started, 120_000);
+  await expect(badge).toBeVisible({ timeout: SLOW });
+
+  // A tap on the badge puts it down: the plain menu icon returns, a tap on the tank
+  // does nothing and the hand is saved.
+  await badge.tap();
+  await expect(badge).not.toBeVisible({ timeout: SLOW });
+  await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<string name="tool">tool:hand</string>');
+  await screenshot("badge-put-down");
+  const idle = await logcatTime();
+  await tapAt({ x: Math.round(surface.width / 2), y: Math.round(surface.height * 0.4) });
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  expect((await logcat(idle)).main).not.toMatch(/ I DeskTank\s*: touch: (?:poured|scooped)/);
   expect(await recordedFatals(logStart)).toEqual([]);
 });
 
