@@ -19,6 +19,7 @@ class DeskTankDream : DreamService(), SurfaceHolder.Callback {
         super.onCreate()
         Native.initialize(this)
         Native.applyOled(this, token)
+        Native.applyUiSize(this, token)
         Native.applyEasyMode(this, token)
     }
 

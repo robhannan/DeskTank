@@ -49,6 +49,9 @@ internal class TankSettings(
     private val scaleValues = listOf(0, 2, 4, 6, 8)
     private val backendValues = listOf("auto", "vulkan", "gl")
     private val backendLabels = listOf(R.string.auto, R.string.vulkan, R.string.opengl_es)
+    private val uiSizeLabels = listOf(
+        R.string.ui_size_small, R.string.ui_size_normal, R.string.ui_size_large, R.string.ui_size_extra_large,
+    )
     private val scaleListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (isOpen && confirmation == null &&
             (key == Native.SCALE || key == Native.PENDING_SCALE || key == Native.PENDING_PRESET)
@@ -142,6 +145,12 @@ internal class TankSettings(
                         confirmation = if (confirmation == null) NewTank.Orientation(!current) else null
                     }
                     PRESET -> stepPreset(step)
+                    // The HUD only: no new tank, so it applies at once with no confirmation.
+                    Native.UI_SIZE -> if (confirmation == null) {
+                        val next = stepIndex(Native.uiSize(activity), step, Native.UI_SIZE_STEPS)
+                        prefs.edit().putInt(Native.UI_SIZE, next).apply()
+                        Native.applyLivePreference(activity, Native.UI_SIZE)
+                    }
                     Native.BACKEND -> if (confirmation == null) {
                         val next = stepIndex(backendIndex(), step, backendValues.size)
                         prefs.edit().putString(Native.BACKEND, backendValues[next]).apply()
@@ -268,6 +277,7 @@ internal class TankSettings(
         append("title\t").append(activity.getString(R.string.settings))
         row("choice", Native.SCALE, R.string.scale, scaleLabel(requestedScale()))
         if (prefs.contains(Native.PENDING_SCALE)) row("text", "scale_pending", R.string.scale_pending)
+        row("choice", Native.UI_SIZE, R.string.ui_size, activity.getString(uiSizeLabels[Native.uiSize(activity)]))
         if (!television) tankIsTall?.let { orientationRow(it) }
         if (presets.isNotEmpty()) row("button", NEW_TANK, R.string.new_tank)
         row("choice", Native.BACKEND, R.string.backend, activity.getString(backendLabels[backendIndex()]))

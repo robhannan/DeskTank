@@ -35,6 +35,10 @@ internal object Native {
     const val PENDING_PRESET = "pending_preset"
     const val EASY_MODE = "easy_mode"
     const val OLED = "oled"
+    /** The HUD's UI size step: 0 small, 1 normal (the default), 2 large, 3 extra large. */
+    const val UI_SIZE = "ui_size"
+    const val UI_SIZE_NORMAL = 1
+    const val UI_SIZE_STEPS = 4
 
     val presets: List<Preset> by lazy {
         tankPresets().lineSequence().mapNotNull { line ->
@@ -81,6 +85,15 @@ internal object Native {
         setOled(id, prefs.getBoolean(OLED, false))
     }
 
+    /** The saved UI size step; anything out of range reads as normal. */
+    fun uiSize(context: Context): Int =
+        preferences(context).getInt(UI_SIZE, UI_SIZE_NORMAL).takeIf { it in 0 until UI_SIZE_STEPS } ?: UI_SIZE_NORMAL
+
+    /** Passes the saved UI size to Rust, which redraws the HUD once if it changed. */
+    fun applyUiSize(context: Context, id: Long) {
+        setUiSize(id, uiSize(context))
+    }
+
     fun applyEasyMode(context: Context, id: Long) {
         setEasyMode(id, preferences(context).getBoolean(EASY_MODE, false))
     }
@@ -88,7 +101,11 @@ internal object Native {
     /** Appearance and easy mode are shared by all hosts. Settings can open before either one. */
     fun applyLivePreference(context: Context, key: String) {
         if (!initialized) return
-        if (key == OLED) applyOled(context, 0) else applyEasyMode(context, 0)
+        when (key) {
+            OLED -> applyOled(context, 0)
+            UI_SIZE -> applyUiSize(context, 0)
+            else -> applyEasyMode(context, 0)
+        }
     }
 
     /** A drawable host supplies the grid size. Commit the scale once Rust has saved the new tank. */
@@ -150,6 +167,11 @@ internal object Native {
     }
 
     @JvmStatic private external fun setOled(id: Long, enabled: Boolean)
+
+    @JvmStatic private external fun setUiSize(id: Long, size: Int)
+
+    /** [base] stepped to UI size [size] by the rule Rust draws the HUD with. */
+    @JvmStatic external fun uiScale(size: Int, base: Int): Int
 
     @JvmStatic private external fun init(
         path: String,

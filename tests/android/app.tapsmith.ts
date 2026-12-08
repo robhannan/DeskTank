@@ -235,6 +235,7 @@ test("Settings opens from the palette's gear slot and its toggles persist", asyn
   await waitForLog(gear, settingsLine("focus scale"), SLOW, "the settings window opened on Scale");
   const initial = await captureSettings(device, "settings", ({ focusY }) => focusY !== undefined);
   const moved = await logcatTime();
+  await key("DPAD_DOWN"); // UI size
   if (!television) await key("DPAD_DOWN"); // Orientation is available on phones.
   await key("DPAD_DOWN", "DPAD_DOWN", "DPAD_DOWN"); // New tank, Rendering backend, Easy mode
   await waitForLog(moved, settingsLine("focus easy_mode"), SLOW, "the focus on Easy mode");
@@ -262,6 +263,7 @@ test("Settings opens from the palette's gear slot and its toggles persist", asyn
   await waitForLog(reopened, settingsLine("focus scale"), SLOW, "the settings window reopened on Scale");
   await captureSettings(device, "settings-reopened");
   expect(await readPrefs()).toContain('<boolean name="easy_mode" value="true"');
+  await key("DPAD_DOWN"); // UI size
   if (!television) await key("DPAD_DOWN");
   await key("DPAD_DOWN", "DPAD_DOWN", "DPAD_DOWN", "ENTER");
   await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<boolean name="easy_mode" value="false"');
@@ -311,6 +313,7 @@ test("Dream settings opens over the tank and saves scale and backend for the nex
   await expect.poll(() => readPrefs(), { timeout: SLOW }).not.toContain("pending_scale");
 
   await chooseSix();
+  await key("DPAD_DOWN"); // UI size
   if (!television) await key("DPAD_DOWN");
   await key("DPAD_DOWN", "DPAD_DOWN", "DPAD_RIGHT");
   await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<string name="backend">vulkan</string>');
@@ -389,6 +392,35 @@ test("confirming an in-app scale change replaces the tank while the Activity sta
   expect(await recordedFatals(opened)).toEqual([]);
 });
 
+test("Settings UI size steps the HUD at once with no confirmation and is saved", async ({ device }) => {
+  expect(await shell("pm", "clear", PACKAGE)).toContain("Success");
+  const opened = await logcatTime();
+  expect(await shell("am", "start", "-W", "-n", ACTIVITY, "--ez", "open_settings", "true"))
+    .toContain("Status: ok");
+  await waitForFirstFrame("App", opened, 30_000);
+  await waitForLog(opened, settingsLine("focus scale"), SLOW, "the settings window opened on Scale");
+  const list = await captureSettings(device, "ui-size-settings");
+  const isList = (window: SettingsWindow) => windowHeight(window) === windowHeight(list);
+  expect(await readPrefs()).not.toContain("ui_size");
+
+  // The row sits under Scale and a step applies straight away: the list stays
+  // (no "Start a new tank?" view) and the choice is saved.
+  const focused = await logcatTime();
+  await key("DPAD_DOWN");
+  await waitForLog(focused, settingsLine("focus ui_size"), SLOW, "the focus on UI size");
+  await key("DPAD_RIGHT");
+  await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<int name="ui_size" value="2"');
+  await captureSettings(device, "ui-size-large", isList);
+  expect(await readPrefs()).not.toMatch(/name="pending_(?:scale|preset)"/);
+
+  // Left twice reaches Small; once back is the usual size again.
+  await key("DPAD_LEFT", "DPAD_LEFT");
+  await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<int name="ui_size" value="0"');
+  await key("DPAD_RIGHT");
+  await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<int name="ui_size" value="1"');
+  expect(await recordedFatals(opened)).toEqual([]);
+});
+
 test("phone Settings confirms tank rotation and restores the saved orientation", async ({ device }) => {
   test.skip(await isTelevision(), "Orientation is available on phones");
   expect(await shell("pm", "clear", PACKAGE)).toContain("Success");
@@ -405,7 +437,7 @@ test("phone Settings confirms tank rotation and restores the saved orientation",
   const isConfirm = (window: SettingsWindow) => windowHeight(window) < windowHeight(list);
   const isList = (window: SettingsWindow) => windowHeight(window) === windowHeight(list);
   const focused = await logcatTime();
-  await key("DPAD_DOWN");
+  await key("DPAD_DOWN", "DPAD_DOWN"); // UI size, Orientation
   await waitForLog(focused, settingsLine("focus orientation"), SLOW, "the focus on Orientation");
 
   const canceled = await logcatTime();
@@ -416,7 +448,7 @@ test("phone Settings confirms tank rotation and restores the saved orientation",
   expect((await logcat(canceled)).main).not.toMatch(/tank backup: .*before-shape-change/);
 
   // Back reopens the settings list on Scale.
-  await key("DPAD_DOWN", "DPAD_RIGHT");
+  await key("DPAD_DOWN", "DPAD_DOWN", "DPAD_RIGHT");
   await captureSettings(device, "orientation-confirm", isConfirm);
   const portrait = await logcatTime();
   await key("DPAD_DOWN", "DPAD_DOWN", "DPAD_CENTER");
@@ -430,7 +462,7 @@ test("phone Settings confirms tank rotation and restores the saved orientation",
   const restored = await launch(restarted);
   expect(restored.height).toBeGreaterThan(restored.width);
   const portraitList = await captureSettings(device, "orientation-portrait");
-  await key("DPAD_DOWN", "DPAD_LEFT");
+  await key("DPAD_DOWN", "DPAD_DOWN", "DPAD_LEFT");
   await captureSettings(device, "orientation-confirm-wide",
     (window) => windowHeight(window) < windowHeight(portraitList));
   const landscape = await logcatTime();
@@ -476,6 +508,7 @@ async function openNewTankPicker(device: Device): Promise<Picker> {
     list !== undefined && windowHeight(window) < windowHeight(list) && window.focusY !== undefined);
 
   const moved = await logcatTime();
+  await key("DPAD_DOWN"); // UI size
   if (!television) await key("DPAD_DOWN");
   await key("DPAD_DOWN");
   await waitForLog(moved, settingsLine("focus new_tank"), SLOW, "the focus on New tank");
@@ -661,7 +694,7 @@ test("Scale and Orientation confirmations can apply a preset in one replacement"
   if (!television) {
     // Change Orientation to Portrait and step Preset from Starter -> Empty -> Nature -> Iwagumi -> Dutch.
     const orientConfirm = await logcatTime();
-    await key("DPAD_DOWN", "DPAD_RIGHT");
+    await key("DPAD_DOWN", "DPAD_DOWN", "DPAD_RIGHT"); // UI size, Orientation
     await captureSettings(device, "confirm-orient-dutch", isConfirm);
     const orientPreset = await logcatTime();
     await key("DPAD_DOWN");

@@ -362,6 +362,7 @@ impl InspectCard {
 
     /// Where it is drawn in a `target`-pixel surface laid out as `grid`,
     /// or seen through `camera`'s view of it.
+    #[allow(clippy::too_many_arguments)] // the surface and the HUD's scale inputs
     pub(crate) fn layout(
         &self,
         world: &World,
