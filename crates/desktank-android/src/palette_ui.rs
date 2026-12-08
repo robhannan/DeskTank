@@ -10,8 +10,9 @@ use desktank_sim::tools::{PaletteItem, PaletteTab, Tools};
 /// Palette pixels are this many density-independent pixels apart: a slot is
 /// `SLOT_DP` wide at least where the surface has room for it.
 const SLOT_DP: f64 = 44.0;
-/// Palette pixels per slot side.
-const SLOT_PIXELS: f64 = 10.0;
+/// Palette pixels per slot side: the render crate's 16×16 face in a
+/// 1-pixel frame.
+const SLOT_PIXELS: f64 = 18.0;
 
 /// The palette scale (target pixels per palette pixel) that makes a slot
 /// about [`SLOT_DP`] wide at `density` pixels per dp; the render crate
@@ -429,10 +430,11 @@ mod tests {
                 None,
             ]
         );
-        // 44 dp slots: 12× at a phone's 2.625, 9× at 2.0 (a 1080p TV).
-        assert_eq!(preferred_scale(2.625), 12);
-        assert_eq!(preferred_scale(2.0), 9);
-        assert_eq!(preferred_scale(0.0), 5);
+        // 44 dp slots: 7× at a phone's 2.625 (48 dp), 5× at 2.0 (a 1080p
+        // TV, 45 dp).
+        assert_eq!(preferred_scale(2.625), 7);
+        assert_eq!(preferred_scale(2.0), 5);
+        assert_eq!(preferred_scale(0.0), 3);
         assert_eq!(preferred_scale(1e9), 32);
     }
 }

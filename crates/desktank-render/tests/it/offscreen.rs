@@ -2130,8 +2130,8 @@ fn a_focused_palette_with_a_settings_slot_draws_at_the_preferred_scale() {
     tank.set_palette(Some(palette));
     tank.set_card(Some(species));
     let layout = tank.palette_layout(target).unwrap();
-    assert_eq!(layout.scale, 9, "ten tab slots fit 1080 px at 9×");
-    assert_eq!(layout.origin, (18, 18));
+    assert_eq!(layout.scale, 5, "ten tab slots fit 1080 px at 5×");
+    assert_eq!(layout.origin, (10, 10));
     let image = tank.capture(gpu, target).unwrap();
     if std::env::var_os("PALETTE_SHOTS").is_some() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots");
@@ -2145,22 +2145,22 @@ fn a_focused_palette_with_a_settings_slot_draws_at_the_preferred_scale() {
         let y = cy as u32;
         px_at(&image, target.0, x, y)
     };
-    let half = 5.0 * f64::from(layout.scale) + f64::from(layout.scale) / 2.0;
+    let half = 9.0 * f64::from(layout.scale) + f64::from(layout.scale) / 2.0;
     assert_eq!(ring(-half - 1.0), [0xf2, 0xa8, 0x3c], "the ring, left");
     assert_eq!(ring(half + 1.0), [0xf2, 0xa8, 0x3c], "the ring, right");
     let (gx, gy) = layout.centre_of(PaletteHit::Settings).unwrap();
-    let gear = (0..9)
-        .flat_map(|d| (0..9).map(move |e| (d, e)))
+    // The cog's 16×16 face, sampled at each palette pixel's centre, in its
+    // metal shades.
+    let metal = [[0xe6, 0xee, 0xf6], [0xa9, 0xb4, 0xc2], [0x6e, 0x7a, 0x8a]];
+    let gear = (0..16)
+        .flat_map(|d| (0..16).map(move |e| (d, e)))
         .filter(|&(d, e)| {
-            px_at(
-                &image,
-                target.0,
-                gx as u32 + d * layout.scale - 4 * layout.scale,
-                gy as u32 + e * layout.scale - 4 * layout.scale,
-            ) == [0xd8, 0xe4, 0xf0]
+            let at =
+                |c: f64, n: u32| c as u32 + n * layout.scale + layout.scale / 2 - 8 * layout.scale;
+            metal.contains(&px_at(&image, target.0, at(gx, d), at(gy, e)))
         })
         .count();
-    assert!(gear >= 20, "the cog's ink is drawn: {gear}");
+    assert!(gear >= 60, "the cog's metal is drawn: {gear}");
     let card = tank.card_layout(target).unwrap();
     assert!(card.origin.1 >= layout.origin.1 + layout.size().1);
     let _: PaletteLayout = layout;

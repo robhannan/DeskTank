@@ -24,6 +24,7 @@ mod font;
 mod gpu;
 mod grid;
 mod hud;
+mod icons;
 mod inspect;
 mod layout;
 mod needs;
