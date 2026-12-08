@@ -343,8 +343,21 @@ impl Atlas {
                     };
                     [rgb[0], rgb[1], rgb[2], k * pulse]
                 });
+            let (centre, pitch) = world.creature_surface_pose(c).map_or_else(
+                || (c.centre(), c.pitch_degrees()),
+                |pose| {
+                    // Swim pitch follows the nose. Surface pitch follows
+                    // the face, so cancel the draw-time sign change.
+                    let pitch = if c.facing_left() {
+                        -pose.degrees
+                    } else {
+                        pose.degrees
+                    };
+                    (pose.centre(), pitch)
+                },
+            );
             sprites.push(Sprite {
-                centre: c.centre(),
+                centre,
                 // On-screen size in cells: the body (half the frame's
                 // texels for an adult, less while it grows).
                 size: world.creature_size(c),
@@ -353,7 +366,7 @@ impl Atlas {
                 frame: e.size,
                 flip: c.facing_left(),
                 turn: c.turn() % 4,
-                pitch: c.pitch_degrees(),
+                pitch,
                 look: [look, 0.0],
                 depth: c.depth(),
                 band: f32::from(c.band()),
@@ -664,7 +677,7 @@ pub struct Sprite {
     frame: (usize, usize),
     flip: bool,
     turn: u8,
-    /// Swim pitch in whole degrees, negative nose-up.
+    /// Extra rotation in whole degrees, signed for the sprite's facing.
     pitch: i8,
     look: [f32; 2],
     /// Depth in bands from the front glass (D21).
@@ -698,10 +711,22 @@ impl Sprite {
         } else {
             sin
         };
+        let (sin, cos) = if self.pitch == 0 {
+            (sin, cos)
+        } else {
+            // Compose pitch with the quarter turn for the shader's
+            // continuous rotation path.
+            match self.turn {
+                1 => (cos, -sin),
+                2 => (-sin, -cos),
+                3 => (-cos, sin),
+                _ => (sin, cos),
+            }
+        };
         let (w, h) = if self.pitch != 0 {
             (
-                cos * body_w + sin.abs() * body_h,
-                sin.abs() * body_w + cos * body_h,
+                cos.abs() * body_w + sin.abs() * body_h,
+                sin.abs() * body_w + cos.abs() * body_h,
             )
         } else if self.turn % 2 == 1 {
             (body_h, body_w)
@@ -890,6 +915,43 @@ mod tests {
                     .zip([box_w, box_h, cos, sin, width, height])
                 {
                     assert!((actual - expected).abs() < 1e-5);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pitched_instance_composes_each_quarter_turn() {
+        let mut w = world();
+        let nerite = w.species().id("nerite").unwrap();
+        w.add_creature(nerite, 30, 30).unwrap();
+        let atlas = Atlas::build(w.species(), w.device_kinds());
+        let (mut sprites, mut out) = (Vec::new(), Vec::new());
+        atlas.instances(&w, &mut sprites, &mut out);
+        let mut sprite = sprites[0];
+        let (width, height) = (out[2], out[3]);
+        let (s, c) = (0.5_f32, 0.866_025_4_f32);
+        for (turn, cos, sin) in [(0, c, s), (1, -s, c), (2, -c, -s), (3, s, -c)] {
+            sprite.turn = turn;
+            let (box_w, box_h) = (
+                width * cos.abs() + height * sin.abs(),
+                width * sin.abs() + height * cos.abs(),
+            );
+            for flip in [false, true] {
+                sprite.flip = flip;
+                sprite.pitch = if flip { -30 } else { 30 };
+                out.clear();
+                sprite.push(&mut out);
+                let instance = instance_at(&out, sprite.centre);
+                for (actual, expected) in instance[2..4]
+                    .iter()
+                    .chain(&instance[19..21])
+                    .zip([box_w, box_h, cos, sin])
+                {
+                    assert!(
+                        (actual - expected).abs() < 1e-5,
+                        "turn {turn}, mirrored {flip}"
+                    );
                 }
             }
         }

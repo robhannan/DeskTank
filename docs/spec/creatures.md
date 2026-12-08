@@ -550,9 +550,10 @@
     closer, giving the food up where it can't), and grazes as it goes.
     Fed, frightened, asleep or out of food, it lets go and drifts back
     down to the bed;
-  - surface-grazing for snails on glass, rock and plants, turned in
-    quarter turns so the foot rests on the face they hold (walls,
-    overhangs), with the collision box turned too;
+  - surface-grazing for snails on glass, rock and plants (walls and
+    overhangs included), with a collision box turned in quarter turns.
+    On sustained slopes, crawlers draw at a whole-degree angle averaged
+    from the nearby edge in their band, with the foot against the face;
   - pane-crawling for crawlers with pane art (#371; the nerite first): a
     crawler also spends some of its time on the front or back glass.
     For a minute in every two and a half (staggered by creature),
