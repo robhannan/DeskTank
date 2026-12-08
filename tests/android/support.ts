@@ -213,9 +213,11 @@ export interface SettingsWindow {
 export function settingsWindow({ width, height, rgba }: Image): SettingsWindow | undefined {
   const center = Math.floor(width / 2);
   const span = Math.floor(width / 8);
-  const matches = (x: number, y: number, r: number, g: number, b: number) => {
+  const matches = (x: number, y: number, r: number, g: number, b: number, tolerance = 0) => {
     const i = (y * width + x) * 4;
-    return rgba[i] === r && rgba[i + 1] === g && rgba[i + 2] === b;
+    return Math.abs(rgba[i] - r) <= tolerance &&
+      Math.abs(rgba[i + 1] - g) <= tolerance &&
+      Math.abs(rgba[i + 2] - b) <= tolerance;
   };
   const frame = (x: number, y: number) => matches(x, y, 0x2a, 0x36, 0x48);
   const edge = (y: number) => frame(center - span, y) && frame(center, y) && frame(center + span, y);
@@ -231,7 +233,8 @@ export function settingsWindow({ width, height, rgba }: Image): SettingsWindow |
   let scale = 0;
   while (left + scale < center && frame(left + scale, middle)) scale++;
   if (scale === 0) return undefined;
-  const gold = (y: number) => matches(left + 3 * scale, y, 0xf4, 0xe9, 0xc8);
+  // Android's screenshot colour conversion can round the focus stripe by a few levels.
+  const gold = (y: number) => matches(left + 3 * scale, y, 0xf4, 0xe9, 0xc8, 4);
   let focus = top;
   while (focus < bottom && !gold(focus)) focus++;
   let end = focus;
