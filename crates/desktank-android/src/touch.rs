@@ -377,15 +377,15 @@ impl EdgeFilter {
                 let first = self.down.is_empty();
                 self.down.push(id);
                 let band = inside_bands(point, edges, size);
-                let side = inside_sides(point, edges, size);
+                let at_side = inside_sides(point, edges, size);
                 if first {
-                    self.hud_edge = on_hud && side && !band;
-                    self.system_gesture = (side || band) && !self.hud_edge;
+                    self.hud_edge = on_hud && at_side && !band;
+                    self.system_gesture = (at_side || band) && !self.hud_edge;
                     if self.hud_edge {
                         return Admission::TapOnly;
                     }
                 }
-                let ignore = side || band || self.system_gesture;
+                let ignore = at_side || band || self.system_gesture;
                 if ignore {
                     self.ignored.push(id);
                     Admission::Ignored
