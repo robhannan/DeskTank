@@ -189,7 +189,15 @@ internal class TankSettings(
                 }
             }
             is NewTank.Preset -> if (presetId != null) {
-                Native.replaceTank(activity, token, preset = presetId)
+                if (deferScale) {
+                    // No drawable surface here: queue it for the next Activity resume.
+                    prefs.edit()
+                        .putInt(Native.PENDING_SCALE, appliedScale())
+                        .putString(Native.PENDING_PRESET, presetId)
+                        .apply()
+                } else {
+                    Native.replaceTank(activity, token, preset = presetId)
+                }
             }
             null -> Unit
         }
@@ -226,7 +234,10 @@ internal class TankSettings(
         when (val current = confirmation) {
             is NewTank.Preset -> confirmation = current.copy(preset = stepIndex(current.preset, step, presets.size))
             is NewTank.Scale -> confirmation = current.copy(preset = stepPresetOrStarter(current.preset, step))
-            is NewTank.Orientation -> confirmation = current.copy(preset = stepPresetOrStarter(current.preset, step))
+            // Orientation can't be queued, so deferred settings change it without a preset.
+            is NewTank.Orientation -> if (!deferScale) {
+                confirmation = current.copy(preset = stepPresetOrStarter(current.preset, step))
+            }
             null -> Unit
         }
     }

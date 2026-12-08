@@ -411,12 +411,19 @@ over the keyguard while charging).
   (`Empty`, `Nature`, `Iwagumi`, `Dutch`, `Artificial`) at the tank's current
   scale and shape, reusing the saved world's dimensions and settings
   (`easy_mode`, creature cap, time ratio). Confirming warns that the current
-  tank is kept as a backup (`before-preset-change` in a rotation of three),
-  saves the generated world before replacing the live tank, and keeps the
+  tank is kept as a backup (`before-scale-change` or `before-shape-change`
+  when combined with a scale or orientation change, otherwise
+  `before-preset-change`, each in a rotation of three), saves the generated world before replacing the live tank, and keeps the
   prior tank on Back, Cancel, or save failure. Scale and phone Orientation
   confirmations also include a **Preset** choice (`Starter` by default for
   the stocked starter tank, or any of the five presets) so choosing a preset
-  with a scale or orientation change runs as one replacement.
+  with a scale or orientation change runs as one replacement. Settings opened
+  from the system screensaver picker have no drawable surface, so a preset
+  there queues like a scale change (`pending_scale` at the current scale plus
+  `pending_preset`) and applies on the Activity's next resume. Orientation
+  changes there take no preset. A replacement request parked while a host has
+  no surface belongs to that host: it is refused (reply 0) when the host stops
+  and never moves to another.
 - **Tank shape** (#572). The saved grid determines the shape. A grid with
   more rows than columns is tall. A phone's Activity requests
   `sensorPortrait` for tall tanks and `sensorLandscape` for wide tanks

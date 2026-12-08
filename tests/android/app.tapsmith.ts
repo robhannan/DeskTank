@@ -364,7 +364,7 @@ test("confirming an in-app scale change replaces the tank while the Activity sta
   await captureSettings(device, "scale-live-confirm", isConfirm);
   await key("DPAD_DOWN", "DPAD_DOWN", "DPAD_DOWN", "DPAD_CENTER");
   await captureSettings(device, "scale-live-canceled", isList);
-  expect(await readPrefs()).not.toMatch(/name="(?:pending_)?scale"/);
+  expect(await readPrefs()).not.toMatch(/name="(?:pending_(?:scale|preset)|scale)"/);
 
   await key("DPAD_LEFT");
   await captureSettings(device, "scale-live-confirm", isConfirm);
@@ -535,7 +535,7 @@ test("Settings New tank picks a preset at the current scale and shape and persis
   const cells = presetMatch![1];
   expect(await shell("run-as", PACKAGE, "find", "files/tanks", "-name", "*.dtank"))
     .toMatch(/before-preset-change-\d+\.dtank/);
-  expect(await readPrefs()).not.toMatch(/name="(?:pending_)?scale"/);
+  expect(await readPrefs()).not.toMatch(/name="(?:pending_(?:scale|preset)|scale)"/);
 
   await key("BACK");
   await expect(device.getByDescription("Tank menu")).toBeVisible({ timeout: SLOW });

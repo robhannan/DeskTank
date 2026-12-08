@@ -36,6 +36,7 @@ use crate::persist::{
     BEFORE_PRESET_CHANGE, BEFORE_SCALE_CHANGE, BEFORE_SHAPE_CHANGE, Persistence, preset_world,
     start_world,
 };
+use crate::reply::{IntReply, Parked};
 use crate::settings::{self, ModalAction, ModalTouch};
 use crate::touch::{Touch, TouchEvent};
 use crate::{
@@ -126,24 +127,14 @@ struct Replacement {
     preset: Option<TankPreset>,
 }
 
-/// A Java `IntConsumer` retained until the render thread resolves the request.
-struct IntReply {
-    vm: JavaVM,
-    target: Global<JObject<'static>>,
-}
-
-impl IntReply {
-    fn new(env: &mut Env<'_>, target: JObject<'_>) -> jni::errors::Result<Self> {
-        Ok(Self {
-            vm: env.get_java_vm()?,
-            target: env.new_global_ref(target)?,
-        })
-    }
-
-    fn send(self, value: jint) {
-        let result = self.vm.attach_current_thread(|env| {
+/// Builds the reply for a Java `IntConsumer`, retained until the render thread resolves the request.
+fn int_reply(env: &mut Env<'_>, target: JObject<'_>) -> jni::errors::Result<IntReply> {
+    let vm = env.get_java_vm()?;
+    let target = env.new_global_ref(target)?;
+    Ok(IntReply::new(move |value: jint| {
+        let result = vm.attach_current_thread(|env| {
             env.call_method(
-                &self.target,
+                &target,
                 jni_str!("accept"),
                 jni_sig!((int) -> void),
                 &[JValue::Int(value)],
@@ -153,7 +144,7 @@ impl IntReply {
         if let Err(e) = result {
             log::warn!("could not report the tank change: {e}");
         }
-    }
+    }))
 }
 
 /// A Java Consumer<String>; its local event string is scoped to the callback.
@@ -330,7 +321,7 @@ struct Host {
     easy_mode: Option<bool>,
     scale: CellScale,
     /// A replacement requested before a surface has a usable size.
-    pending_tank: Option<(Replacement, IntReply)>,
+    pending_tank: Parked<(Replacement, IntReply)>,
     /// The tour the Dream runs (D29): from the preferences it last started
     /// with, seeded once per start so a resize doesn't restart the tour.
     dream_tour: Option<TourSettings>,
@@ -402,7 +393,7 @@ impl Host {
             oled: false,
             easy_mode: None,
             scale: settings.scale,
-            pending_tank: None,
+            pending_tank: Parked::default(),
             dream_tour: None,
             settings_window: None,
             settings_listeners: HashMap::new(),
@@ -576,6 +567,8 @@ impl Host {
             log::info!("host: {event:?}");
         }
         if event == Event::Stopped {
+            // The request's reply reports 0 as it drops, so nothing parks across hosts.
+            drop(self.pending_tank.take_for(id));
             self.close_settings(id);
             self.settings_listeners.remove(&id);
             self.close_palette(id);
@@ -1015,14 +1008,13 @@ impl Host {
     }
 
     fn request_new_tank(&mut self, id: HostId, request: Replacement, reply: IntReply) {
-        if let Some((_, previous)) = self.pending_tank.take() {
-            previous.send(0);
-        }
+        // A newer request supersedes a parked one, whose reply reports 0 as it drops.
+        drop(self.pending_tank.clear());
         let size = self.hosts.get(id).and_then(crate::Lifecycle::surface_size);
         if let Some(size) = size.filter(|_| self.surfaces.contains_key(&id)) {
             self.apply_new_tank(size, request, reply);
         } else {
-            self.pending_tank = Some((request, reply));
+            self.pending_tank.park(id, (request, reply));
         }
     }
 
@@ -1095,8 +1087,8 @@ impl Host {
         }
     }
 
-    fn init_tank(&mut self, size: (u32, u32)) {
-        if let Some((request, reply)) = self.pending_tank.take() {
+    fn init_tank(&mut self, id: HostId, size: (u32, u32)) {
+        if let Some((request, reply)) = self.pending_tank.take_for(id) {
             self.apply_new_tank(size, request, reply);
         }
         if self.tank.is_some() {
@@ -1245,7 +1237,7 @@ impl Host {
         {
             self.cancel_touch(old.size);
         }
-        self.init_tank(active.size);
+        self.init_tank(active.id, active.size);
         let Some(tank) = &mut self.tank else {
             return;
         };
@@ -1469,7 +1461,7 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_newTank<'local>(
     resolved: JObject<'local>,
 ) {
     env.with_env(|env| -> jni::errors::Result<()> {
-        let reply = IntReply::new(env, resolved)?;
+        let reply = int_reply(env, resolved)?;
         let shape = match shape {
             -1 => None,
             0 | 1 if SETTINGS.get().is_some_and(|settings| !settings.television) => {
@@ -1530,7 +1522,7 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_tankIsTall<'loca
             .transpose()?;
         post(Command {
             id,
-            callback: Callback::TankShape(extra, IntReply::new(env, resolved)?),
+            callback: Callback::TankShape(extra, int_reply(env, resolved)?),
         });
         Ok(TANK_IS_TALL.load(Ordering::Relaxed))
     })

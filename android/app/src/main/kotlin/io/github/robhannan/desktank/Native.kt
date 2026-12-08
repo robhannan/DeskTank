@@ -129,7 +129,10 @@ internal object Native {
         failureMessage: Int = R.string.new_tank_failed,
         onReplaced: () -> Unit = {},
     ) {
-        if (replacingTank) return
+        if (replacingTank) {
+            Toast.makeText(context.applicationContext, R.string.new_tank_busy, Toast.LENGTH_LONG).show()
+            return
+        }
         replacingTank = true
         val app = context.applicationContext
         val main = Handler(Looper.getMainLooper())
@@ -141,6 +144,7 @@ internal object Native {
                 } else {
                     Toast.makeText(app, failureMessage, Toast.LENGTH_LONG).show()
                 }
+                applyPendingScale(app, id)
             }
         })
     }
