@@ -455,7 +455,7 @@ mod tests {
         let first = SHRIMP_FIRST_TRIP * ticks;
         // Moves the clock to the first tick at or after `from` in its window.
         let open_at = |world: &mut World, c: &Creature, from: u64| {
-            world.tick = (from..)
+            world.tick = (from..from + SHRIMP_TRIP_EVERY * ticks)
                 .find(|&t| {
                     world.tick = t;
                     world.pane_time(&k, c)

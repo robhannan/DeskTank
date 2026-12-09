@@ -516,25 +516,30 @@ impl World {
         }
     }
 
+    /// Where a creature's corpse lies, `(x, y, band)`: where it died, a
+    /// burrower left lying on the bed. A shrimp that died on a pane lies
+    /// where its upright body fits (see [`panes`](super::panes)), not across
+    /// what its pane body fitted beside.
+    fn corpse_spot(&self, c: &Creature) -> (i32, i32, u8) {
+        let spot = (c.x, c.y - self.sunk_depth(c), c.band());
+        if c.pane == super::Pane::Off {
+            return spot;
+        }
+        self.grown_kind(c)
+            .and_then(|k| self.off_pane_spot(&k, spot.0, spot.1, spot.2))
+            .unwrap_or(spot)
+    }
+
     /// The corpse a creature leaves, lying where it died.
     pub(super) fn corpse_of(&self, c: &Creature, cause: DeathCause) -> Corpse {
         let (w, h) = self.grown_kind(c).map_or((1, 1), |k| k.side);
         let cells = u16::try_from(w * h).unwrap_or(u16::MAX);
-        // A burrower that dies in the bed is left lying on it.
-        let (mut x, mut y, mut band) = (c.x, c.y - self.sunk_depth(c), c.band());
-        if c.pane != super::Pane::Off
-            && let Some(k) = self.grown_kind(c)
-            && let Some(spot) = self.off_pane_spot(&k, x, y, band)
-        {
-            // Its upright body, not its pane body, lies where it died, so
-            // not across what its edge box would not fit beside.
-            (x, y, band) = spot;
-        }
+        let (at_x, at_y, band) = self.corpse_spot(c);
         Corpse {
             species: c.species,
             cause,
-            x,
-            y,
+            x: at_x,
+            y: at_y,
             w: u8::try_from(w).unwrap_or(1),
             h: u8::try_from(h).unwrap_or(1),
             facing_left: c.facing_left,
