@@ -1044,6 +1044,37 @@ mod tests {
     }
 
     #[test]
+    fn a_fed_fish_shows_eating_through_the_hold() {
+        let mut w = world();
+        let tetra = w.species().id("neon_tetra").unwrap();
+        let id = w.add_creature(tetra, 80, 40).unwrap();
+        // A patch of flakes at its mouth: a new fish is hungry, so it bites.
+        let flake = w.materials().id("flake_food").unwrap();
+        let patch = desktank_sim::Rect {
+            x0: 74,
+            y0: 34,
+            x1: 87,
+            y1: 47,
+        };
+        w.fill_rect(patch, flake, desktank_sim::Brush::Replace)
+            .unwrap();
+        let mut card = InspectCard::default();
+        card.set(&w, Some(Inspected::Creature(id)));
+        assert_ne!(activity_of(&card), "Eating");
+        let mut shown = false;
+        for _ in 0..(5 * TICKS_PER_SECOND) {
+            w.tick();
+            card.refresh(&w, false);
+            if activity_of(&card) == "Eating" {
+                shown = true;
+                break;
+            }
+        }
+        assert!(w.creature(id).unwrap().eaten() > 0, "it never bit a flake");
+        assert!(shown, "a fed fish never showed Eating on its card");
+    }
+
+    #[test]
     fn a_change_of_activity_shows_only_once_it_has_lasted() {
         let mut card = InspectCard::default();
         let tick = 1_000;
