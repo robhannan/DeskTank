@@ -80,9 +80,10 @@
     schoolmates with a travel-distance discount and small seeded variation
     near ties. Satiety reaches food-seeking through an appetite that counts
     the first bite's worth three times as much as the rest, so a fish that
-    has just eaten hangs back with its school for part of the half-minute
-    that bite lasts (#434); with food in reach it still bites. It commits
-    for roughly one second, with an early decision if its opportunity
+    has just eaten hangs back with its school for part of the 7½ minutes of
+    life that bite lasts (#434, #644). It still eats food in reach if
+    another bite fits. It commits for roughly one second, with an early
+    decision if its opportunity
     disappears and an immediate interruption on danger.
     Existing movement and feeding rules still apply.
   - Corydoras, guppies, common goldfish, otocinclus and kuhli loaches weigh
@@ -385,9 +386,10 @@
       fry read a full bar and never court; an elder's is dropped), and a
       new creature starts with none, comfortable like its other needs. While
       it is an adult, healthy (no water stress, at least half its energy
-      reserve, not netted, awake), fed (its appetite no more than 50, which is a satiety above about a
-      sixth), not carrying young and with a mate to be had, the urge builds a point
-      for every hundredth of a quarter of its species' rest between broods,
+      reserve, not netted, awake), fed (its appetite no more than 50, or at
+      least 17% satiety), not carrying young and with a mate to be had, the
+      urge builds a point for every hundredth of a quarter of its species'
+      rest between broods,
       in ticks of life (so it keeps pace with the time ratio and with time
       away): full in 17.5 min for the guppy and cherry shrimp (7 days'
       rest), 35 min for the betta, neon tetra, rasbora, gourami and cory
@@ -675,6 +677,15 @@
     about 300 hours of world time (which only passes while the tank is
     shown, §2.6) and a cherry shrimp about 90. Each creature's own lifespan
     is within ±10% of its species', picked from its id and the seed.
+  - **Hunger and feeding.** A full stomach holds 30 minutes of satiety
+    (36,000 life ticks). Each full bite adds a quarter of that, so after
+    a full meal it takes 7½ minutes of life before another bite fits.
+    The Inspect Hunger bar shows remaining satiety as a percentage. Satiety
+    drains with the life clock while a creature is active, at the tank's
+    time ratio. Newly added creatures and hatchlings start with three
+    bites' worth, with room to eat straight away. Easy mode uses the same
+    satiety rules. Saved satiety is stored in life ticks and capped at
+    36,000 on load, so a save from before the change keeps its remaining ticks.
   - **Energy and growth.** A creature stores up to 8 hours of energy
     (`ENERGY_RESERVE`, in ticks); it burns a tick's worth each tick, each
     bite of food or grazed cell adds 20 minutes, and at zero it starves.

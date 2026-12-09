@@ -31,6 +31,8 @@ diet = ["flake_food", "bloodworm", "brine_shrimp"]
 space_cm = 20
 
 [needs]
+# A flake lowers appetite for part of the 7½ minutes of satiety it adds,
+# so a recent eater is more likely to follow its school.
 hunger = 180
 social = 100
 # Space (20) is the weakest pull of any: a roam by itself is worth at most
