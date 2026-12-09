@@ -2130,17 +2130,44 @@ fn create_atlas(gpu: &Gpu, atlas: &Atlas) -> wgpu::Texture {
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    gpu.queue.write_texture(
-        texture.as_image_copy(),
-        &atlas.image,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(atlas.size.0 * 4),
-            rows_per_image: None,
-        },
-        size,
-    );
+    // In strips, each staged on its own: one big upload faults the Android
+    // emulator's mapped staging buffer (docs/notes/android.md).
+    let row_bytes = atlas.size.0 as usize * 4;
+    for (y0, rows) in upload_strips(atlas.size.1, atlas.size.0 * 4) {
+        let start = y0 as usize * row_bytes;
+        gpu.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: 0, y: y0, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            &atlas.image[start..start + rows as usize * row_bytes],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(atlas.size.0 * 4),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: atlas.size.0,
+                height: rows,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
     texture
+}
+
+/// The most bytes one texture upload stages (docs/notes/android.md).
+const UPLOAD_BYTES: u32 = 512 * 1024;
+
+/// `(first row, rows)` strips of a `height`-row texture, `row_bytes` a
+/// row, each within [`UPLOAD_BYTES`].
+fn upload_strips(height: u32, row_bytes: u32) -> impl Iterator<Item = (u32, u32)> {
+    let step = (UPLOAD_BYTES / row_bytes.max(1)).max(1);
+    (0..height)
+        .step_by(step as usize)
+        .map(move |y0| (y0, step.min(height - y0)))
 }
 
 /// The HUD texture: the palette strip (top), the species card and the
@@ -2431,8 +2458,24 @@ fn side(n: usize) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Layout, cover_source_layout, merge_boxes};
+    use super::{Layout, UPLOAD_BYTES, cover_source_layout, merge_boxes, upload_strips};
     use desktank_sim::Rect;
+
+    /// The atlas uploads in strips that cover it once, each within the
+    /// staging budget that the Android emulator survives.
+    #[test]
+    fn atlas_strips_cover_every_row_within_the_upload_budget() {
+        for height in [1, 255, 256, 257, 1978, 2048] {
+            let strips: Vec<_> = upload_strips(height, 512 * 4).collect();
+            let mut next = 0;
+            for &(y0, rows) in &strips {
+                assert_eq!(y0, next);
+                assert!(rows > 0 && rows * 512 * 4 <= UPLOAD_BYTES);
+                next = y0 + rows;
+            }
+            assert_eq!(next, height, "{strips:?}");
+        }
+    }
 
     #[test]
     fn cover_source_keeps_sprite_texels_and_respects_the_texture_limit() {
