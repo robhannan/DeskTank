@@ -18,10 +18,11 @@
 //!   band where it is, or else hops to the nearest free spot.
 //! - **Depth** (2.5D, D21). The tank is [`DEPTH_BANDS`] bands deep, 0 at
 //!   the front glass. Each plant cell has a band ([`World::plant_band`]);
-//!   rigid bodies span a range, and substrate, glass and air span every
-//!   band. So do food and other loose particles, which a creature eats
-//!   from any band. A creature has a depth in 1/256 band (hashed and
-//!   saved) that eases towards a target band: a new random one in its
+//!   rigid bodies span a range, and substrate spans from its front band
+//!   to the back glass (D31). Glass and air span every band. Food and plant
+//!   debris can carry one band (D32). Creatures still eat from any band
+//!   within their 2D reach (#633). A creature has a depth in 1/256 band
+//!   (hashed and saved) that eases towards a target band: a new random one in its
 //!   species' `bands` with each wander target, or, when a banded obstacle blocks its
 //!   way, the nearest band it can shift to in place where the way is clear
 //!   (front first for even ids, back first for odd), holding still while
