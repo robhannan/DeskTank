@@ -1338,7 +1338,7 @@ fn bottom_and_surface_shoalers_keep_moving() {
 #[test]
 fn shrimp_spend_time_above_a_fed_bed() {
     const TICKS: u32 = 180 * TICKS_PER_SECOND;
-    for name in ["cherry_shrimp", "amano_shrimp"] {
+    let results = ["cherry_shrimp", "amano_shrimp"].map(|name| {
         let mut w = world(120, 80, 9);
         sand_bed(&mut w, 6);
         let rock = id(&w, "rock");
@@ -1360,20 +1360,31 @@ fn shrimp_spend_time_above_a_fed_bed() {
         let shrimp = w.add_creature(species(&w, name), 39, 72).unwrap();
         let floor = w.height() - 6;
         let (mut off_bed, mut on_face) = (0, 0);
+        let (mut eaten, mut film_bites) = (0, 0);
         for _ in 0..TICKS {
             w.tick();
             let c = w.creature(shrimp).unwrap();
             assert_eq!(solid_under(&w, c), None, "{name} in a solid cell");
             let held = c.turn() != 0;
+            let bottom = w.creature_body(c).y1;
             on_face += u32::from(held);
-            off_bed += u32::from(held || w.creature_body(c).y1 + 2 <= floor);
+            off_bed += u32::from(held || bottom + 2 <= floor);
+            // High enough that the detritus on the sand is out of reach.
+            if bottom + 5 <= floor {
+                film_bites += c.eaten() - eaten;
+            }
+            eaten = c.eaten();
         }
-        eprintln!("{name}: off bed {off_bed}/{TICKS}, on face {on_face}");
+        eprintln!("{name}: off bed {off_bed}/{TICKS}, on face {on_face}, film bites {film_bites}");
+        (name, off_bed, on_face, film_bites)
+    });
+    for (name, off_bed, on_face, film_bites) in results {
         assert!(
             off_bed * 10 >= TICKS * 3,
             "{name} off bed {off_bed}/{TICKS}"
         );
         assert!(on_face > 0, "{name} never held a face");
+        assert!(film_bites > 0, "{name} never grazed film above the bed");
     }
 }
 
@@ -1397,15 +1408,20 @@ fn shrimp_swims_from_the_bed_onto_a_rock_top() {
         w.tick();
         let c = w.creature(shrimp).unwrap();
         assert_eq!(solid_under(&w, c), None);
-        assert_eq!(c.turn(), 0, "reached the top by climbing");
+        assert_eq!(c.turn(), 0, "shrimp turned onto a face before landing");
         let b = w.creature_body(c);
-        let supported = (b.x0..b.x1).any(|x| blocks(&w, x, b.y1, c.band()));
-        swimming |= b.y1 < 69 && !supported;
-        if swimming && b.y1 == 64 && supported {
+        if b.y1 == 74 {
+            swimming = false;
+        }
+        swimming |= b.y1 < 69 && !foot_held(&w, c);
+        if swimming
+            && b.y1 == 64
+            && (b.x0..b.x1).any(|x| (50..56).contains(&x) && blocks(&w, x, 64, c.band()))
+        {
             return;
         }
     }
-    panic!("shrimp didn't swim onto the rock top");
+    panic!("shrimp didn't swim onto the coated part of the rock top");
 }
 
 #[test]
