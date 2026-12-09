@@ -295,7 +295,8 @@ impl World {
 
     /// Off the pane where `c` is, upright with its edge box (it takes hold
     /// of the face under or beside it on its next crawl); it holds on if
-    /// that box doesn't fit nearby.
+    /// that box doesn't fit nearby, unless it is a shrimp and another band
+    /// has room for it where it is.
     pub(super) fn step_off(&self, k: &Kind, c: &mut Creature) {
         let ek = k.sized(k.side);
         let band = c.band();
@@ -310,6 +311,39 @@ impl World {
             (c.x, c.y, c.turn, c.pane) = (x, y, 0, Pane::Off);
             (c.vx, c.vy) = (0, 0);
             c.retarget = 0;
+        } else if k.is_bottom_shrimp
+            && let Some((b, x, y)) = self.other_band_fit(&ek, c.x, c.y, band)
+        {
+            // No room to stand upright beside the glass in its band (a gap
+            // too narrow for its edge box): it lets go and drifts to the
+            // nearest band with room for it, rather than clinging there
+            // for good.
+            (c.x, c.y, c.z, c.tz) = (x, y, z_of(b), z_of(b));
+            (c.turn, c.pane) = (0, Pane::Off);
+            (c.vx, c.vy) = (0, 0);
+            c.retarget = 0;
+        }
+    }
+
+    /// The nearest other band (front first) in `k`'s range where its upright
+    /// body fits within [`HOLD_RADIUS`] of `(x, y)`, and where.
+    fn other_band_fit(&self, k: &Kind, x: i32, y: i32, band: u8) -> Option<(u8, i32, i32)> {
+        (1..DEPTH_BANDS)
+            .flat_map(|d| [band.checked_sub(d), band.checked_add(d)])
+            .flatten()
+            .filter(|b| (k.bands.0..=k.bands.1).contains(b))
+            .find_map(|b| {
+                self.nearest_fit_or_here(k, x, y, b)
+                    .map(|(nx, ny)| (b, nx, ny))
+            })
+    }
+
+    /// Where `k`'s upright body fits in `band` at or near `(x, y)`.
+    fn nearest_fit_or_here(&self, k: &Kind, x: i32, y: i32, band: u8) -> Option<(i32, i32)> {
+        if self.fits(k, 0, x, y, band) {
+            Some((x, y))
+        } else {
+            self.nearest_fit(k, 0, x, y, band, HOLD_RADIUS)
         }
     }
 }
@@ -376,7 +410,7 @@ impl Kind {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{MaterialTable, WorldConfig};
+    use crate::{CreatureId, MaterialTable, WorldConfig};
 
     #[test]
     fn a_shrimp_steps_onto_the_pane_from_a_face_and_lets_go_when_frightened() {
@@ -430,5 +464,61 @@ mod tests {
         assert!(world.step_shrimp_panes(&k, &mut c, false, &mut rng));
         assert_eq!((c.pane, c.turn), (Pane::Off, 0));
         assert!(world.fits(&k.sized(k.side), c.turn, c.x, c.y, c.band()));
+    }
+
+    /// A 64x48 tank with the front band walled to a four-cell shaft down to
+    /// the tank floor at x 28..32, and a cherry shrimp on the front glass
+    /// at the bottom of it, heading down.
+    fn shrimp_in_a_shaft() -> (World, CreatureId) {
+        let mut world = World::new(
+            WorldConfig {
+                width: 64,
+                height: 48,
+                seed: 5,
+                water_level: 0.95,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        let cherry = world.species().id("cherry_shrimp").unwrap();
+        let id = world.add_creature(cherry, 10, 25).unwrap();
+        let rock = world.materials().id("rock").unwrap();
+        world.set_build_band(Some(0));
+        for (x0, x1) in [(0, 28), (32, 64)] {
+            let rect = crate::Rect {
+                x0,
+                y0: 10,
+                x1,
+                y1: 48,
+            };
+            world.fill_rect(rect, rock, crate::Brush::Replace).unwrap();
+            let body = world.body_at(x0, 20).unwrap();
+            world.set_anchored(body, true);
+        }
+        let mut c = world.creature(id).unwrap().clone();
+        (c.x, c.y, c.z, c.tz, c.turn, c.pane) = (30 * ONE, 44 * ONE, 0, 0, 1, Pane::Front);
+        let k = world.grown_kind(&c).unwrap();
+        assert!(world.fits(&k, c.turn, c.x, c.y, 0), "{:?}", (k.w, k.h));
+        assert!(!world.fits(&k.sized(k.side), 0, c.x, c.y, 0));
+        *world.creature_mut(id).unwrap() = c;
+        (world, id)
+    }
+
+    #[test]
+    fn a_shrimp_that_cannot_step_off_still_lets_go_of_the_glass() {
+        let (mut world, id) = shrimp_in_a_shaft();
+        // Its trip window is shut until tick 2000, so it is heading down.
+        world.tick = 1_000;
+        for _ in 0..800 {
+            world.tick();
+            if world.creature(id).unwrap().pane == Pane::Off {
+                break;
+            }
+        }
+        let c = world.creature(id).unwrap();
+        assert_eq!((c.pane, c.turn), (Pane::Off, 0), "it let go of the glass");
+        assert!(c.band() > 0, "in a band where its body fits");
+        let k = world.grown_kind(c).unwrap();
+        assert!(world.fits(&k, c.turn, c.x, c.y, c.band()));
     }
 }
