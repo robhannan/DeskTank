@@ -1,0 +1,118 @@
+# Shrimp on the front and back panes (#619): red cherry shrimp (males,
+# females and berried females) and Amano shrimp over a sand bed. Each
+# crawls the glass in its own trip window, the female drawn larger than the
+# male and the berried one with eggs, from below on the front pane and
+# from above on the back pane. A shrimp's window opens 81 ticks later per
+# creature id, and none opens in a tank's first minute. Creatures 3 to 7
+# (the two Amanos, then a male, a female and a berried female) take theirs
+# between ticks 2243 and 2805, so the capture at tick 2620 has several
+# partway through, on both panes.
+ticks = 2620
+
+[world]
+water_level = 0.92
+
+[[pour]]
+repeat = 42
+x = 0
+y = 98
+dx = 4
+radius = 15
+material = "sand"
+brush = "replace"
+
+[[creature]]
+species = "cherry_shrimp"
+x = 10
+y = 94
+sex = "male"
+morph = "red"
+
+[[creature]]
+species = "cherry_shrimp"
+x = 40
+y = 94
+sex = "female"
+morph = "red"
+
+[[creature]]
+species = "cherry_shrimp"
+x = 70
+y = 94
+sex = "female"
+morph = "red"
+carrying_days = 20.0
+
+[[creature]]
+species = "amano_shrimp"
+x = 100
+y = 94
+
+[[creature]]
+species = "amano_shrimp"
+x = 109
+y = 94
+
+[[creature]]
+species = "cherry_shrimp"
+x = 18
+y = 94
+sex = "male"
+morph = "red"
+
+[[creature]]
+species = "cherry_shrimp"
+x = 48
+y = 94
+sex = "female"
+morph = "red"
+
+[[creature]]
+species = "cherry_shrimp"
+x = 78
+y = 94
+sex = "female"
+morph = "red"
+carrying_days = 20.0
+
+[[creature]]
+species = "cherry_shrimp"
+x = 26
+y = 94
+sex = "male"
+morph = "red"
+
+[[creature]]
+species = "cherry_shrimp"
+x = 56
+y = 94
+sex = "female"
+morph = "red"
+
+[[creature]]
+species = "cherry_shrimp"
+x = 86
+y = 94
+sex = "female"
+morph = "red"
+carrying_days = 20.0
+
+[[creature]]
+species = "amano_shrimp"
+x = 118
+y = 94
+
+[[creature]]
+species = "amano_shrimp"
+x = 127
+y = 94
+
+[[creature]]
+species = "amano_shrimp"
+x = 136
+y = 94
+
+[[creature]]
+species = "amano_shrimp"
+x = 145
+y = 94

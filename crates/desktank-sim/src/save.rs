@@ -252,6 +252,7 @@ pub fn decode(bytes: &[u8], materials: MaterialTable) -> Result<World, SaveError
         world.migrate_algae();
     }
     world.adopt_legacy_bubblers();
+    world.settle_loaded_shrimp_panes();
     Ok(world)
 }
 

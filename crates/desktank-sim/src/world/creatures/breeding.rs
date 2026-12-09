@@ -359,8 +359,10 @@ impl World {
         let Some(c) = self.creature_mut(id) else {
             return false;
         };
+        let new_look = c.carrying == 0;
         c.carrying = ticks;
         c.sire = c.alleles;
+        self.creatures.version += u64::from(new_look);
         true
     }
 

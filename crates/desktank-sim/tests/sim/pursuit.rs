@@ -8,7 +8,7 @@
 
 use desktank_sim::pursuit::{DRIVE_TICKS, SENSE_EVERY};
 use desktank_sim::{
-    Brush, CreatureId, MaterialTable, Rect, SpeciesId, TICKS_PER_SECOND, World, WorldConfig,
+    Brush, CreatureId, MaterialTable, Pane, Rect, SpeciesId, TICKS_PER_SECOND, World, WorldConfig,
 };
 
 fn world(width: usize, height: usize, seed: u64) -> World {
@@ -77,9 +77,15 @@ fn a_hungry_predator_hunts_down_prey_that_wandering_never_meets() {
         let mut closest = usize::MAX;
         for _ in 0..minutes {
             calm.tick();
-            closest = closest.min(gap(&calm, betta, shrimp));
             assert!(calm.creature(betta).unwrap().quarry().is_none());
-            assert_eq!(calm.creature(shrimp).unwrap().fear(), 0);
+            // A shrimp on a pane trip, or drifting back down from one, is
+            // out of its zone (#619) and may pass the betta: the premise is
+            // about wandering in zone.
+            let prey = calm.creature(shrimp).unwrap();
+            assert_eq!(prey.fear(), 0, "seed {seed}: the shrimp was frightened");
+            if prey.pane() == Pane::Off && calm.in_zone(prey) {
+                closest = closest.min(gap(&calm, betta, shrimp));
+            }
         }
         assert!(closest > 4, "seed {seed}: wandered within {closest} cells");
         assert!(calm.creature(shrimp).is_some());

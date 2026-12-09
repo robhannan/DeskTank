@@ -378,6 +378,20 @@ fn breeding_scene_matches_reference_at_scale_4() {
     check_named("breeding", "breeding_x4", None, SIZE_X4);
 }
 
+/// Shrimp on the front and back panes (#619): a male, a female and a
+/// berried female cherry shrimp and Amano shrimp, drawn from below and
+/// from above in their own pane art.
+#[test]
+fn shrimp_panes_scene_matches_reference() {
+    check("shrimp_panes");
+}
+
+/// The shrimp panes scene at scale 4, from the fine pane frames.
+#[test]
+fn shrimp_panes_scene_matches_reference_at_scale_4() {
+    check_named("shrimp_panes", "shrimp_panes_x4", None, SIZE_X4);
+}
+
 /// 2.5D depth, part 2 (D21): fish swimming through a dense planted stand
 /// at scale 4. Plant cells nearer the glass hide the fish behind them,
 /// through the gaps their shapes leave; fish further back fade towards the

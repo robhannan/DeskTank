@@ -377,6 +377,10 @@ impl World {
     pub(super) fn grown_kind(&self, c: &Creature) -> Option<Kind> {
         let mut k = *self.kind(c.species)?;
         (k.w, k.h) = k.size_of(c.female);
+        if c.female {
+            // Carrying art is validated to the same size as female art.
+            k.pane = k.female_pane;
+        }
         if c.growth < k.maturity {
             let percent = grown_percent(c.growth, k.maturity);
             k.w = grown_side(k.w, percent);
@@ -512,22 +516,34 @@ impl World {
         }
     }
 
+    /// Where a creature's corpse lies, `(x, y, band)`: where it died, a
+    /// burrower left lying on the bed. A shrimp that died on a pane lies
+    /// where its upright body fits (see [`panes`](super::panes)), not across
+    /// what its pane body fitted beside.
+    fn corpse_spot(&self, c: &Creature) -> (i32, i32, u8) {
+        let spot = (c.x, c.y - self.sunk_depth(c), c.band());
+        if c.pane == super::Pane::Off {
+            return spot;
+        }
+        self.grown_kind(c)
+            .and_then(|k| self.off_pane_spot(&k, spot.0, spot.1, spot.2))
+            .unwrap_or(spot)
+    }
+
     /// The corpse a creature leaves, lying where it died.
     pub(super) fn corpse_of(&self, c: &Creature, cause: DeathCause) -> Corpse {
-        let (w, h) = self
-            .grown_kind(c)
-            .map_or((1, 1), |k| (k.w.clamp(1, 255), k.h.clamp(1, 255)));
+        let (w, h) = self.grown_kind(c).map_or((1, 1), |k| k.side);
         let cells = u16::try_from(w * h).unwrap_or(u16::MAX);
+        let (at_x, at_y, band) = self.corpse_spot(c);
         Corpse {
             species: c.species,
             cause,
-            // A burrower that dies in the bed is left lying on it.
-            x: c.x,
-            y: c.y - self.sunk_depth(c),
+            x: at_x,
+            y: at_y,
             w: u8::try_from(w).unwrap_or(1),
             h: u8::try_from(h).unwrap_or(1),
             facing_left: c.facing_left,
-            band: c.band(),
+            band,
             died: self.tick,
             released: 0,
             total: cells.div_ceil(3).max(1),

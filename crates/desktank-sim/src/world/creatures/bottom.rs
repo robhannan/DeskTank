@@ -658,11 +658,13 @@ mod tests {
         for _ in 0..ticks {
             w.tick();
             for (i, &(_, id)) in swimmers.iter().enumerate() {
-                let crawler =
-                    w.kind(w.creature(id).unwrap().species).unwrap().zone == Zone::Surfaces;
-                // A crawler can climb the glass: count it off when it holds
-                // nothing; a walker when nothing solid is under it (more
-                // than a hop's height above the bed or a heap).
+                let c = w.creature(id).unwrap();
+                if c.pane != super::super::Pane::Off {
+                    continue;
+                }
+                let crawler = w.kind(c.species).unwrap().zone == Zone::Surfaces;
+                // A crawler swims when it holds nothing; a walker swims
+                // when it rises more than a hop above the bed or a heap.
                 let up = lift(&w, id);
                 if (crawler && !on_surface(&w, id)) || (!crawler && clear_below(&w, id, 3)) {
                     off[i] += 1;

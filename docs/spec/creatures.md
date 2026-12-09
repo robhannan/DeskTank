@@ -32,7 +32,7 @@
   air-breather like the betta), guppy (*Poecilia reticulata*, the
   livebearer, with female frames since T9 part 2), harlequin rasbora
   (*Trigonostigma heteromorpha*, a second schooler) and otocinclus (a
-  sucker-mouth catfish that crawls surfaces like the nerite). Common goldfish, fancy goldfish, angelfish, pea puffer and flowerhorn are also available. Bettas have heritable red, royal blue and copper colours. Bristlenose plecos and both mystery and ramshorn snails graze submerged surfaces. Kuhli loaches and axolotls forage on the bed; axolotls have heritable wild, leucistic and golden albino colours. African dwarf frogs cross the water column to breathe, while common frogs stay near the surface. Ten species keys extend the list above: `reach`
+  sucker-mouth catfish that crawls surfaces like the nerite). Common goldfish, fancy goldfish, angelfish, pea puffer and flowerhorn are also available. Bettas have heritable red, royal blue and copper colours. Bristlenose plecos and both mystery and ramshorn snails graze submerged surfaces. Kuhli loaches and axolotls forage on the bed; axolotls have heritable wild, leucistic and golden albino colours. African dwarf frogs cross the water column to breathe, while common frogs stay near the surface. Species keys extend the list above: `reach`
   (cells past the body it eats from, default 1; the crab's filter-feeding
   fans reach 2), `hop_every` (seconds between a bottom walker's short
   hops off the substrate, for shrimp), `swim_every` (seconds between a
@@ -42,9 +42,15 @@
   burrow into loose substrate, never rock: the kuhli loach; digging
   moves the grains it displaces onto spoil heaps beside it and draws them
   back over its body, conserving the substrate), `top_frames` and
-  `under_frames` (with their fine frames: a crawler's look from above on
-  the back pane and from below on the front pane, #371), `bands` (the depth bands it
-  keeps to, front and back, D21; every band by default), `rests` (where
+  `under_frames` (with `top_fine_frames` and `under_fine_frames`) give
+  a pane crawler's look from above on the back glass and from below on
+  the front glass (#371). The same four fields with `female_` and
+  `carrying_` prefixes provide alternate pane art, each with the base
+  sprite's pose count. Each pair of views shares a size. Female pane art
+  can have its own size, and carrying pane art requires female pane art
+  of that size. `bands` gives the depth bands it
+  keeps to (front and back, D21; every band by default). Other keys are
+  `rests` (where
   it rests at night, *Night* below), `shy` (seeks cover and startles
   easily, false by default), `curious` (investigates the cursor and
   nearby pours, false by default), and `skittish` (tail-flips away from
@@ -554,18 +560,28 @@
     overhangs included), with a collision box turned in quarter turns.
     On sustained slopes, crawlers draw at a whole-degree angle averaged
     from the nearby edge in their band, with the foot against the face;
-  - pane-crawling for crawlers with pane art (#371; the nerite first): a
-    crawler also spends some of its time on the front or back glass.
-    For a minute in every two and a half (staggered by creature),
-    upright on the bed or a top face, it shifts to the nearer pane's band
-    (the front band or the back band) and takes hold of the pane. There it
-    wanders the water in four headings (quarter turns of its pane sprite,
-    which faces right like every sprite; diagonals are #194), grazing as it
-    goes. Its trip over, or frightened, it heads down and steps off onto
-    whatever stops it. On the front pane it is drawn from below (its
-    `under_frames`), on the back pane from above (its `top_frames`), at its
-    pane size (both views share one, head right). The net lifts it off;
-    asleep it holds the pane;
+  - pane-crawling for surface crawlers and bottom shrimp with pane art
+    (#371, #619; the nerite, and the cherry and Amano shrimp): they shift
+    to the nearer pane's band and take hold from the bed or a top face.
+    Shrimp can also move onto the glass from a face they are climbing,
+    and set off for the glass only where their footing lets them cross
+    into the next band (a stepped bed may not). Surface crawlers have a
+    minute in every two and a half for a trip. Shrimp have 20 seconds in
+    every 100 (about a quarter of their time on glass, counting the way
+    there and back), between other browses. No shrimp sets off in a
+    tank's first minute; after it each keeps its own window. Hungry
+    shrimp finish a meal they have found, or forage elsewhere if the
+    glass is bare and other food is available. The windows are staggered
+    by creature. On the pane they wander in
+    four headings (quarter turns of the right-facing sprite) and graze
+    the glass. When the window ends they head down and step off upright
+    onto whatever stops them. A frightened shrimp lets go and drifts
+    down. The front pane shows the under view, including the eggs of a
+    berried shrimp, and the back pane shows the top view. The body box
+    follows the creature's own pane look: a female's pane art (and her
+    berried look) can be larger than the male's, and the Amano's pane box
+    (9 by 4 cells) is taller than its side box. The net lifts it off, and
+    a sleeping creature holds the pane;
   - surfacing for frogs;
   - finding and eating food cells, and grazing algae and detritus (the
     clean-up crew);
