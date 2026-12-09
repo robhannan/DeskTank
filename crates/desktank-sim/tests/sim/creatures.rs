@@ -1025,7 +1025,7 @@ fn a_berried_shrimp_keeps_her_pane_body_through_a_save() {
     while w.creature(id).unwrap().pane() == Pane::Off {
         w.tick();
         assert!(
-            w.tick_count() < 100 * u64::from(TICKS_PER_SECOND),
+            w.tick_count() < 250 * u64::from(TICKS_PER_SECOND),
             "no pane trip"
         );
     }

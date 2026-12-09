@@ -568,10 +568,11 @@
     into the next band (a stepped bed may not). Surface crawlers have a
     minute in every two and a half for a trip. Shrimp have 20 seconds in
     every 100 (about a quarter of their time on glass, counting the way
-    there and back), between other browses, the first a minute into a
-    tank at the earliest. Hungry shrimp finish a meal they have found, or
-    forage elsewhere if the glass is bare and other food is available.
-    The windows are staggered by creature. On the pane they wander in
+    there and back), between other browses. No shrimp sets off in a
+    tank's first minute; after it each keeps its own window. Hungry
+    shrimp finish a meal they have found, or forage elsewhere if the
+    glass is bare and other food is available. The windows are staggered
+    by creature. On the pane they wander in
     four headings (quarter turns of the right-facing sprite) and graze
     the glass. When the window ends they head down and step off upright
     onto whatever stops them. A frightened shrimp lets go and drifts

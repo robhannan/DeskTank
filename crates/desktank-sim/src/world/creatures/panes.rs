@@ -27,8 +27,9 @@ const TRIP_SECONDS: u64 = 60;
 /// Shrimp make shorter, more frequent trips between their other browses.
 const SHRIMP_TRIP_EVERY: u64 = 100;
 const SHRIMP_TRIP_SECONDS: u64 = 20;
-/// Seconds into a tank before a shrimp whose id is 0 first sets off, so one
-/// added to a new tank settles on the bed before its first trip.
+/// Seconds into a tank before any shrimp sets off for a pane, so one in a
+/// new tank settles on the bed first. After it, each shrimp keeps its own
+/// (id-staggered) trip window.
 const SHRIMP_FIRST_TRIP: u64 = 60;
 /// Cells a crawler taking hold of a pane may shift to fit its pane box.
 const HOLD_RADIUS: i32 = 3;
@@ -99,17 +100,13 @@ fn heading(dx: i32, dy: i32) -> (u8, bool) {
 impl World {
     /// Whether `c`'s pane trip window is open, staggered by its id.
     fn pane_time(&self, k: &Kind, c: &Creature) -> bool {
-        let (every, seconds, first) = if k.is_bottom_shrimp {
-            (
-                SHRIMP_TRIP_EVERY,
-                SHRIMP_TRIP_SECONDS,
-                SHRIMP_TRIP_EVERY - SHRIMP_FIRST_TRIP,
-            )
+        let (every, seconds) = if k.is_bottom_shrimp {
+            (SHRIMP_TRIP_EVERY, SHRIMP_TRIP_SECONDS)
         } else {
-            (TRIP_EVERY, TRIP_SECONDS, 0)
+            (TRIP_EVERY, TRIP_SECONDS)
         };
         let ticks = u64::from(TICKS_PER_SECOND);
-        (self.tick + u64::from(c.id.0) * 7_919 + first * ticks) % (every * ticks) < seconds * ticks
+        (self.tick + u64::from(c.id.0) * 7_919) % (every * ticks) < seconds * ticks
     }
 
     /// A crawler in its trip window heads for the nearer pane and takes
@@ -120,6 +117,10 @@ impl World {
             return false;
         };
         if c.fear > 0 || !self.pane_time(k, c) {
+            return false;
+        }
+        // No shrimp sets off for a pane in a tank's first minute.
+        if k.is_bottom_shrimp && self.tick < SHRIMP_FIRST_TRIP * u64::from(TICKS_PER_SECOND) {
             return false;
         }
         let has_footing = if k.is_bottom_shrimp && c.turn != 0 {
@@ -397,11 +398,30 @@ mod tests {
         (c.x, c.z, c.tz, c.turn) = (k.h * ONE / 2, 0, 0, 1);
         assert!(world.fits(&k, c.turn, c.x, c.y, c.band()));
         assert!(world.on_surface(&k, c.turn, c.x, c.y, c.band()));
-        let period = SHRIMP_TRIP_EVERY * u64::from(TICKS_PER_SECOND);
-        let phase = u64::from(id.0) * 7_919
-            + (SHRIMP_TRIP_EVERY - SHRIMP_FIRST_TRIP) * u64::from(TICKS_PER_SECOND);
-        world.tick = period - phase % period;
-        assert!(world.seek_pane(&k, &mut c));
+        // A trip window is open at some tick of every period, wherever the
+        // shrimp's phase puts it. Before the first minute it still stays put;
+        // from the first window after that it sets off.
+        let ticks = u64::from(TICKS_PER_SECOND);
+        let first = SHRIMP_FIRST_TRIP * ticks;
+        // Moves the clock to the first tick at or after `from` in its window.
+        let open_at = |world: &mut World, c: &Creature, from: u64| {
+            world.tick = (from..)
+                .find(|&t| {
+                    world.tick = t;
+                    world.pane_time(&k, c)
+                })
+                .unwrap();
+            world.tick
+        };
+        assert!(
+            open_at(&mut world, &c, 0) < first,
+            "it opens in the first minute"
+        );
+        let mut held = c.clone();
+        assert!(!world.seek_pane(&k, &mut held), "no trip before the floor");
+        assert_eq!(held.pane, Pane::Off);
+        open_at(&mut world, &c, first);
+        assert!(world.seek_pane(&k, &mut c), "a trip once the floor passes");
         assert_eq!(c.pane, Pane::Front);
 
         c.fear = 10;
