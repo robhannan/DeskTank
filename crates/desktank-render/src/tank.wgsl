@@ -432,11 +432,9 @@ fn grid_source(grid_pos: vec2<f32>, at: vec2<i32>, texel: vec4<f32>, quarter: ve
 // Allow neighbouring plant art over a banded particle by looking for its
 // source as if the destination were water. The split ground passes still
 // use grid_source directly: the powder is their background either way.
-fn plant_grid_source(grid_pos: vec2<f32>, at: vec2<i32>, texel: vec4<f32>, quarter: vec2<i32>, band_r: f32) -> GridSource {
-    var destination = texel;
+fn plant_destination(texel: vec4<f32>, band_r: f32) -> vec4<f32> {
     let powder = band_r * 255.0 > POWDER_BAND_TAG - 0.5;
-    destination.r = select(texel.r, view.plant_parts.w / 255.0, powder);
-    return grid_source(grid_pos, at, destination, quarter);
+    return vec4<f32>(select(texel.r, view.plant_parts.w / 255.0, powder), texel.gba);
 }
 
 // What every grid colour gets last: the time of day, the field overlay and
@@ -519,21 +517,21 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let quarter = quarter_of(grid_pos, cell);
     var rgb = vec3<f32>(0.0);
     var alpha = 1.0;
-    var ground_texel = texel;
-    // The cell `ground_texel` is from (its band tells how advanced building
-    // fades the terrain there).
     var ground_at = at;
+    var open_behind = false;
     var water_behind = false;
     var need_ground = true;
     var plant_rgb = vec3<f32>(0.0);
     var plant_alpha = 0.0;
-    let plain = plant_grid_source(grid_pos, at, texel, quarter, textureLoad(bands, at, 0).r);
+    let packed = textureLoad(bands, at, 0);
+    let plain = grid_source(grid_pos, at, plant_destination(texel, packed.r), quarter);
     let art = epiphyte_art(grid_pos, plain);
     var src = art.src;
     var band = 0.0;
     if src.part >= 0 {
         band = art_band(art);
-        if src.from_sway && powder_hides_plant(at, quarter, band) {
+        if src.from_sway && powder_in_front_of(round(packed.r * 255.0), band)
+            && powder_covers(at, texel, quarter) {
             src.part = -1;
         }
     }
@@ -551,9 +549,8 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                 // fades over what is behind it.
                 let behind = building_behind_source(plain, at, quarter);
                 if behind.x < 0 {
-                    ground_texel = open_texel(at);
+                    open_behind = true;
                 } else {
-                    ground_texel = textureLoad(cells, behind, 0);
                     ground_at = behind;
                 }
             } else if art.cover.x >= 0 && src.from_sway {
@@ -564,17 +561,20 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                 if behind.x < 0 {
                     water_behind = true;
                 } else {
-                    ground_texel = textureLoad(cells, behind, 0);
                     ground_at = behind;
                 }
                 if plain.part == PART_RHIZOME {
                     // The rhizome under the blade, which the split grid's
                     // stem pass draws before the epiphyte pass.
                     let rband = band_at(plain.at);
-                    var under = stem_texel(plain.at, plain.texel, plain.part, plain.quarter, rband);
+                    let plant = plant_of(plain.texel);
+                    let cover = rhizome_art_cover(plain.at, plain.texel, plain.quarter, plant);
+                    var under = plant_colour(plant, PART_RHIZOME, cover, rband);
+                    // The rhizome's own cell is also the fallback when
+                    // behind_source finds no neighbouring ground.
                     if under.a < 0.999 && !overlay_enabled() && !plain.from_sway && !plain.swayed_away
-                        && behind_cell(at, quarter).x < 0 && !stem_leaf_cell(plain.texel, plain.part) {
-                        under = vec4<f32>(mix(plant_shadow_of(plain.texel, plain.part, rband), under.rgb, under.a), 1.0);
+                        && all(behind == at) && packed.a == 0.0 {
+                        under = vec4<f32>(mix(plant_shadow_of(plain.texel, PART_RHIZOME, rband), under.rgb, under.a), 1.0);
                     }
                     let total = pt.a + under.a * (1.0 - pt.a);
                     plant_rgb = (pt.rgb * pt.a + under.rgb * under.a * (1.0 - pt.a)) / max(total, 1e-5);
@@ -583,7 +583,6 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             } else if !src.from_sway {
                 let nbr = behind_cell(at, quarter);
                 if nbr.x >= 0 {
-                    ground_texel = textureLoad(cells, nbr, 0);
                     ground_at = nbr;
                 } else if overlay_enabled() || src.swayed_away || stem_leaf_cell(src.texel, src.part) {
                     water_behind = true;
@@ -598,7 +597,6 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         // The swaying leaf moved away from `at`, revealing what is behind.
         let nbr = behind_cell(at, quarter);
         if nbr.x >= 0 {
-            ground_texel = textureLoad(cells, nbr, 0);
             ground_at = nbr;
         } else {
             water_behind = true;
@@ -606,15 +604,23 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     if need_ground {
         var bg: vec4<f32>;
+        var ground_texel = texel;
         var depth = 0.0;
         var buried = false;
         if water_behind {
             bg = vec4<f32>(water_bg(at, quarter, fine_scale()), water_opacity());
         } else {
-            let packed = textureLoad(bands, ground_at, 0);
-            buried = packed.a > 0.0;
-            depth = visual_ground_depth(packed);
-            ground_texel = visual_ground_texel(ground_texel, packed);
+            // All plant paths choose the source first, then fetch it here.
+            var ground_packed = packed;
+            if open_behind {
+                ground_texel = open_texel(at);
+            } else if any(ground_at != at) {
+                ground_texel = textureLoad(cells, ground_at, 0);
+                ground_packed = textureLoad(bands, ground_at, 0);
+            }
+            buried = ground_packed.a > 0.0;
+            depth = visual_ground_depth(ground_packed);
+            ground_texel = visual_ground_texel(ground_texel, ground_packed);
             let style = style_of(ground_texel);
             if view.scale >= 2.0 && is_stone_variety(style) {
                 bg = stone_variety(at, ground_texel, quarter, style);
@@ -918,7 +924,8 @@ fn grid_plant_source(grid_pos: vec2<f32>) -> GridSource {
         return no_plant_source();
     }
     let at = vec2<i32>(cell);
-    return plant_grid_source(grid_pos, at, textureLoad(cells, at, 0), quarter_of(grid_pos, cell), textureLoad(bands, at, 0).r);
+    let destination = plant_destination(textureLoad(cells, at, 0), textureLoad(bands, at, 0).r);
+    return grid_source(grid_pos, at, destination, quarter_of(grid_pos, cell));
 }
 
 fn leaf_art(pos: vec2<f32>) -> PlantArt {
@@ -935,7 +942,9 @@ fn leaf_art(pos: vec2<f32>) -> PlantArt {
 fn plant_pass_colour(pos: vec2<f32>, src: GridSource, pt: vec4<f32>, band: f32) -> vec4<f32> {
     let grid_pos = (pos - view.offset) / view.scale;
     let cell = floor(grid_pos);
-    if src.from_sway && powder_hides_plant(vec2<i32>(cell), quarter_of(grid_pos, cell), band) {
+    let at = vec2<i32>(cell);
+    if src.from_sway && powder_in_front_of(band_at(at), band)
+        && powder_covers(at, textureLoad(cells, at, 0), quarter_of(grid_pos, cell)) {
         discard;
     }
     var rgb = pt.rgb;
@@ -2688,13 +2697,12 @@ fn occludes(band: f32, depth: f32) -> bool {
 
 // Plant art from another cell can extend over loose powder, just as it
 // extends over water. A nearer, opaque grain covers the overlapping art.
-fn powder_hides_plant(at: vec2<i32>, quarter: vec2<i32>, plant_band: f32) -> bool {
-    let tag = band_at(at);
-    if tag < POWDER_BAND_TAG || !occludes(tag - POWDER_BAND_TAG, plant_band) {
-        return false;
-    }
-    let t = textureLoad(cells, at, 0);
-    return powder_drawn(at, i32(round(t.r * 255.0)), style_of(t), quarter);
+fn powder_in_front_of(tag: f32, plant_band: f32) -> bool {
+    return tag >= POWDER_BAND_TAG && occludes(tag - POWDER_BAND_TAG, plant_band);
+}
+
+fn powder_covers(at: vec2<i32>, texel: vec4<f32>, quarter: vec2<i32>) -> bool {
+    return powder_drawn(at, i32(round(texel.r * 255.0)), style_of(texel), quarter);
 }
 
 // The band of the plant art `art` shows: epiphyte blades drawn behind the
@@ -3640,11 +3648,15 @@ fn rhizome_cover(at: vec2<i32>, me: vec4<f32>, quarter: vec2<i32>, thick: bool) 
     return vec2<i32>(i32(covered), step);
 }
 
+fn rhizome_art_cover(at: vec2<i32>, me: vec4<f32>, quarter: vec2<i32>, plant: vec4<f32>) -> vec2<i32> {
+    let species = i32(round(plant.a * 255.0));
+    let thick = plant_shapes(species).y == STEM_THICK;
+    return rhizome_cover(at, me, quarter, thick);
+}
+
 fn stem_art_cover(at: vec2<i32>, me: vec4<f32>, part: i32, quarter: vec2<i32>, plant: vec4<f32>) -> vec2<i32> {
     if part == PART_RHIZOME {
-        let species = i32(round(plant.a * 255.0));
-        let thick = plant_shapes(species).y == STEM_THICK;
-        return rhizome_cover(at, me, quarter, thick);
+        return rhizome_art_cover(at, me, quarter, plant);
     }
     return stem_cover(at, me, part, quarter, plant);
 }
@@ -4578,7 +4590,7 @@ fn epiphyte_sprite_pixel(grid_pos: vec2<f32>, src: GridSource) -> bool {
     return epiphyte_gap_pixel(src);
 }
 
-// plant_grid_source has already substituted water at a banded particle.
+// plant_destination has already substituted water at a banded particle.
 fn epiphyte_gap_pixel(src: GridSource) -> bool {
     return src.part < 0 && (src.swayed_away || round(src.texel.r * 255.0) == view.plant_parts.w);
 }
@@ -5017,7 +5029,7 @@ fn sprite_plant_source(grid_pos: vec2<f32>, at: vec2<i32>, quarter: vec2<i32>, w
     if !within {
         return no_plant_source();
     }
-    return plant_grid_source(grid_pos, at, texel, quarter, band_r);
+    return grid_source(grid_pos, at, plant_destination(texel, band_r), quarter);
 }
 
 // One cell of a placement ghost: see-through over everything and red where

@@ -17,7 +17,8 @@ pub struct GpuOptions {
     /// blends over the ground on an sRGB target. `None` (default) chooses
     /// automatically: split on DX12 and software renderers, one-pass
     /// elsewhere; `Some(true)` forces split and `Some(false)` forces
-    /// one-pass (except DX12, where FXC miscompiles one-pass).
+    /// one-pass (except DX12, where FXC miscompiles one-pass, and Apple's
+    /// paravirtual Metal GPU in a virtual machine, which draws it black).
     pub split_grid: Option<bool>,
     /// Render the camera source at up to two pixels per tank cell.
     pub compact_camera: bool,
@@ -46,7 +47,9 @@ pub struct Gpu {
     pub queue: wgpu::Queue,
     /// [`GpuOptions::split_grid`], or a DX12 adapter: wgpu's default DX12
     /// compiler there, FXC, miscompiles the one-pass grid shader (plants
-    /// lose their leaves, the water stripes), but not the split passes.
+    /// lose their leaves, the water stripes), but not the split passes. Or
+    /// Apple's paravirtual Metal GPU (a macOS virtual machine such as
+    /// GitHub's `macos-latest` runner), which drew the one-pass grid black.
     pub split_grid: bool,
     pub(crate) compact_camera: bool,
 }
@@ -89,7 +92,7 @@ impl Gpu {
             })
             .await?;
         let info = adapter.get_info();
-        let split_grid = info.backend == wgpu::Backend::Dx12
+        let split_grid = needs_split_grid(info.backend, &info.name)
             || options
                 .split_grid
                 .unwrap_or_else(|| is_software_adapter(&info));
@@ -111,6 +114,13 @@ impl Gpu {
     }
 }
 
+/// Adapters whose compilers draw the one-pass grid wrongly, whatever
+/// [`GpuOptions::split_grid`] says (see [`Gpu::split_grid`]).
+fn needs_split_grid(backend: wgpu::Backend, name: &str) -> bool {
+    backend == wgpu::Backend::Dx12
+        || (backend == wgpu::Backend::Metal && name.to_ascii_lowercase().contains("paravirtual"))
+}
+
 /// Whether `info` describes a CPU/software rasteriser. On WebGL2 this relies
 /// on `WEBGL_debug_renderer_info` exposing `SwiftShader` in `info.name`; on
 /// native Vulkan/Android emulators software ICDs report `DeviceType::Cpu`.
@@ -118,4 +128,23 @@ fn is_software_adapter(info: &wgpu::AdapterInfo) -> bool {
     info.device_type == wgpu::DeviceType::Cpu
         || info.name.contains("SwiftShader")
         || info.name.contains("llvmpipe")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::needs_split_grid;
+
+    #[test]
+    fn split_grid_is_forced_on_dx12_and_the_paravirtual_metal_gpu() {
+        assert!(needs_split_grid(wgpu::Backend::Dx12, "NVIDIA GeForce"));
+        assert!(needs_split_grid(
+            wgpu::Backend::Metal,
+            "Apple Paravirtual device"
+        ));
+        assert!(!needs_split_grid(wgpu::Backend::Metal, "Apple M2"));
+        assert!(!needs_split_grid(
+            wgpu::Backend::Vulkan,
+            "Apple Paravirtual device"
+        ));
+    }
 }
