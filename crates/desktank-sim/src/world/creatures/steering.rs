@@ -403,17 +403,24 @@ impl World {
         true
     }
 
-    /// Take hold of a plant the shrimp has swum to or side glass with
-    /// edible film above it. Both checks stay within reach of its body.
-    fn start_surface_browse(&self, k: &Kind, c: &mut Creature) -> bool {
+    /// Take hold of a plant the shrimp has swum to or approach nearby
+    /// side glass with edible film above it.
+    fn browse_nearby_surface(&self, k: &Kind, c: &mut Creature, surface_food: bool) -> bool {
         let Some(body) = body(k, 0, c.x, c.y, self.width, self.height) else {
             return false;
         };
-        let left = body.x0.checked_sub(1);
-        let right = (body.x1 < self.width).then_some(body.x1);
+        let sides = [
+            (body.x0.checked_sub(1), body.x0, -1, 0),
+            (
+                (body.x1 < self.width).then_some(body.x1),
+                self.width - body.x1,
+                1,
+                1,
+            ),
+        ];
         let band = c.band();
-        for (column, face, side) in [(left, -1, 0), (right, 1, 1)] {
-            let browsable = if let Some(x) = column {
+        for (column, gap, face, side) in sides {
+            let plant = column.is_some_and(|x| {
                 self.plant_count() != 0
                     && (body.y0..body.y1).any(|y| {
                         let i = y * self.width + x;
@@ -421,19 +428,35 @@ impl World {
                             && self.blocks(i, Some(band))
                     })
                     && self.fits(k, 0, c.x, c.y + ONE, band)
-            } else {
-                self.side_glass_algae()
+            });
+            let glass = gap <= 4
+                && (!surface_food || gap == 0)
+                && self.side_glass_algae()
                     [body.y0.saturating_sub(12) / FIELD_SCALE..body.y0 / FIELD_SCALE]
                     .iter()
-                    .any(|coat| coat[side] != 0 && k.graze[usize::from(coat[side] >> 4)] > 0)
+                    .any(|coat| coat[side] != 0 && k.graze[usize::from(coat[side] >> 4)] > 0);
+            if !(plant || glass) {
+                continue;
+            }
+            self.attach(k, c, (face, 0));
+            if c.turn != 0 {
+                (c.vx, c.vy) = (0, -k.cruise);
+                c.face_along(0, -1);
+                return true;
+            }
+            let half_width = k.w * ONE / 2;
+            let wall_x = if face < 0 {
+                half_width
+            } else {
+                i32::try_from(self.width).unwrap_or(0) * ONE - half_width
             };
-            if browsable {
-                self.attach(k, c, (face, 0));
-                if c.turn != 0 {
-                    (c.vx, c.vy) = (0, -k.cruise);
-                    c.face_along(0, -1);
-                    return true;
-                }
+            if glass
+                && self.step_toward(k, c, (wall_x, c.y, k.cruise), true, false)
+                    == super::Move::Moved
+            {
+                c.pitch = 0;
+                c.face_along(c.vx, 0);
+                return true;
             }
         }
         false
@@ -525,10 +548,13 @@ impl World {
             if surface_food && self.swim_to_film(k, c) {
                 return true;
             }
-            let attached = ((hungry || surface_food) && self.start_climb(k, c))
-                || (browsing && self.start_surface_browse(k, c));
-            if !attached {
+            let started_browsing = ((hungry || surface_food) && self.start_climb(k, c))
+                || (browsing && self.browse_nearby_surface(k, c, surface_food));
+            if !started_browsing {
                 return surface_food && self.approach_film(k, c);
+            }
+            if c.turn == 0 {
+                return true;
             }
         }
         c.pitch = 0;

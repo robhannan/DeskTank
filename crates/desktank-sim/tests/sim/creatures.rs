@@ -5,9 +5,9 @@
 
 use desktank_sim::tools::{Button, Inspection, Outcome, PaletteItem, Tool, Tools};
 use desktank_sim::{
-    BAND_REACH, Brush, Creature, DEFAULT_CREATURE_CAP, DEPTH_BANDS, LIFE_DAY_TICKS, MaterialId,
-    MaterialTable, MovementClass, Pane, Rect, Script, SpeciesId, TICKS_PER_SECOND, Traits, World,
-    WorldConfig, WorldError,
+    BAND_REACH, Brush, Creature, DEFAULT_CREATURE_CAP, DEPTH_BANDS, GlassPane, LIFE_DAY_TICKS,
+    MaterialId, MaterialTable, MovementClass, Pane, Rect, Script, SpeciesId, TICKS_PER_SECOND,
+    Traits, World, WorldConfig, WorldError,
 };
 
 fn world(width: usize, height: usize, seed: u64) -> World {
@@ -1406,6 +1406,26 @@ fn shrimp_swims_from_the_bed_onto_a_rock_top() {
         }
     }
     panic!("shrimp didn't swim onto the rock top");
+}
+
+#[test]
+fn shrimp_approaches_and_grazes_side_glass() {
+    let mut w = world(96, 80, 2);
+    sand_bed(&mut w, 6);
+    let shrimp = w.add_creature(species(&w, "cherry_shrimp"), 5, 72).unwrap();
+    assert!(w.creature_body(w.creature(shrimp).unwrap()).x0 > 0);
+    for row in 5..9 {
+        assert!(w.set_algae_glass(GlassPane::Left, 0, row, 1, 15));
+    }
+    for _ in 0..60 * TICKS_PER_SECOND {
+        w.tick();
+        let c = w.creature(shrimp).unwrap();
+        assert_eq!(solid_under(&w, c), None);
+        if c.turn() == 1 && c.eaten() > 0 && w.creature_body(c).y1 < 70 {
+            return;
+        }
+    }
+    panic!("shrimp didn't climb and graze the glass");
 }
 
 #[test]
