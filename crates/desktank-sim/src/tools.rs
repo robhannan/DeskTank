@@ -844,16 +844,23 @@ impl Tools {
                 s.action,
                 Action::Pour | Action::Plant | Action::Scoop | Action::Glue(_)
             ),
-            None => match self.tool {
-                Tool::Pour | Tool::Scoop | Tool::Glue => true,
-                // Only seeds pour with the brush; a placed piece or whole
-                // plant has none.
-                Tool::Plant(_) => self.plant_propagule(world) == Some(Propagule::Seeds),
-                _ => false,
-            },
+            None => self.paints_with_brush(world),
         };
         let (x, y) = self.pointer?;
         painting.then_some((x, y, self.radius))
+    }
+
+    /// Whether the selected tool paints with the brush disc: pour, scoop,
+    /// glue and seeds. A plant slot placing a piece or whole plant doesn't.
+    #[must_use]
+    pub fn paints_with_brush(&self, world: &World) -> bool {
+        match self.tool {
+            Tool::Pour | Tool::Scoop | Tool::Glue => true,
+            // Only seeds pour with the brush; a placed piece or whole
+            // plant has none.
+            Tool::Plant(_) => self.plant_propagule(world) == Some(Propagule::Seeds),
+            _ => false,
+        }
     }
 
     /// Selects a palette item. Ends any stroke in progress.

@@ -473,13 +473,16 @@ struct EdgeTouch {
 impl EdgeTouch {
     fn track(&mut self, point: Point, at: Duration) {
         let (dx, dy) = (point.0 - self.start.0, point.1 - self.start.1);
-        if dx.hypot(dy) >= TOUCH_SLOP * self.density {
-            self.slop_at.get_or_insert(at);
+        // Android decides whether a drag is its own as it first crosses the
+        // slop, so only that first direction marks a navigation shape: a
+        // drag that starts along a side and then turns keeps its outline.
+        if self.slop_at.is_none() && dx.hypot(dy) >= TOUCH_SLOP * self.density {
+            self.slop_at = Some(at);
             if self.edges.bottom
                 || (self.edges.side && dx.abs() >= dy.abs())
                 || (self.edges.top && dy >= dx.abs())
             {
-                self.navigation_at.get_or_insert(at);
+                self.navigation_at = Some(at);
             }
         }
     }

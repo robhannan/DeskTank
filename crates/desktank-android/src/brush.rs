@@ -107,12 +107,7 @@ impl Brush {
                 self.tools.moved(tank.world_mut(), cell)
             }
             TouchAction::PreviewStroke(button, p) => {
-                if button == Button::Secondary
-                    || matches!(
-                        self.tools.tool(),
-                        Tool::Pour | Tool::Scoop | Tool::Glue | Tool::Plant(_)
-                    )
-                {
+                if button == Button::Secondary || self.tools.paints_with_brush(tank.world()) {
                     tank.set_cursor(Some(BrushPreview {
                         cell: self.cell(tank, size, p),
                         radius: self.tools.radius(),
