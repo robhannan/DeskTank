@@ -133,6 +133,8 @@ impl World {
                 .find(|&(x, y)| self.cells[y * self.width + x].material == water);
             if let Some((x, y)) = spot {
                 self.write_cell(x, y, food, &mut None);
+                let i = y * self.width + x;
+                self.band_fish_food(i, self.poured_band(i));
             }
         }
     }

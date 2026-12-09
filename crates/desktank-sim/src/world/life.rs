@@ -1042,7 +1042,7 @@ impl World {
         if let Some(d) = decay {
             let age = cell.state.saturating_add(self.decay_step(m, k));
             if age >= d.after_ticks {
-                self.write_cell(x, y, d.into, &mut None);
+                self.decay_cell(i, d.into);
                 self.release(d.release, x, y);
                 return;
             }
@@ -1096,6 +1096,14 @@ impl World {
             }
             self.release(rule.release, x, y);
             return;
+        }
+    }
+
+    fn decay_cell(&mut self, i: usize, into: MaterialId) {
+        let band = self.powder_band(i).filter(|_| self.can_band_powder(into));
+        self.write_cell(i % self.width, i / self.width, into, &mut None);
+        if let Some(band) = band {
+            self.powder_bands.insert(i, band);
         }
     }
 

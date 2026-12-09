@@ -26,7 +26,7 @@
 //! `save::v17::Save` for 17, `save::v18::Save` for 18,
 //! `save::v19::Save` for 19, `save::v20::Save` for 20, `save::v21::Save`
 //! for 21, `save::v22::Save` for 22, `save::v23::Save` for 23,
-//! `save::v24::Save` for 24, `save::v25::Save` for 25).
+//! `save::v24::Save` for 24, `save::v25::Save` for 25, `save::v26::Save` for 26).
 //! The grid inside it is stored
 //! as planes: material and state run-length encoded, colour noise as its
 //! difference from the noise a fresh tank has there (mostly zero runs for
@@ -70,6 +70,8 @@
 //! from versions 20–23 the shared observation goes to the applicable need.
 //! Version 25 stores swim pitch in whole degrees. Pitch from versions 18–24
 //! converts at 45 degrees per eighth turn.
+//! Version 26 stores loose powder bands. Loose powder in earlier saves
+//! load unbanded.
 //! Random streams are derived from `(seed, tick, stream)` (SPEC
 //! §2.1), so no generator state is stored. Lookups built from the material,
 //! species and reaction tables are rebuilt on load; the tables come from
@@ -137,6 +139,7 @@ pub(crate) mod v22;
 pub(crate) mod v23;
 pub(crate) mod v24;
 pub(crate) mod v25;
+pub(crate) mod v26;
 pub(crate) mod v3;
 pub(crate) mod v4;
 pub(crate) mod v5;
@@ -148,7 +151,7 @@ pub(crate) mod v9;
 /// The first eight bytes of every save.
 pub const MAGIC: [u8; 8] = *b"DeskTank";
 /// The format version [`encode`] writes.
-pub const FORMAT_VERSION: u16 = 25;
+pub const FORMAT_VERSION: u16 = 26;
 /// Envelope header size in bytes.
 pub const HEADER_LEN: usize = 20;
 /// Largest uncompressed payload a save may declare (256 MiB): bounds the
@@ -195,7 +198,7 @@ pub enum SaveError {
 /// Encodes `world` as a save file of the current [`FORMAT_VERSION`].
 #[must_use]
 pub fn encode(world: &World) -> Vec<u8> {
-    let snapshot = world.to_v25();
+    let snapshot = world.to_v26();
     // Serialising plain data to a Vec can't fail.
     let raw = postcard::to_allocvec(&snapshot).unwrap_or_default();
     wrap(FORMAT_VERSION, &raw)
@@ -226,6 +229,7 @@ fn wrap(version: u16, raw: &[u8]) -> Vec<u8> {
 pub fn decode(bytes: &[u8], materials: MaterialTable) -> Result<World, SaveError> {
     let (version, payload) = open(bytes)?;
     let mut world = match version {
+        26 => World::from_v26(decode_snapshot(payload)?, materials)?,
         25 => World::from_v25(decode_snapshot(payload)?, materials)?,
         24 => World::from_v24(decode_snapshot(payload)?, materials)?,
         23 => World::from_v23(decode_snapshot(payload)?, materials)?,
@@ -432,6 +436,46 @@ pub(crate) fn unrun<T: Copy>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v25_food_loads_unbanded() {
+        let materials = MaterialTable::builtin().unwrap();
+        let mut world = World::new(crate::WorldConfig::default(), materials.clone()).unwrap();
+        let food = materials.id("sinking_pellet").unwrap();
+        world.set_build_band(Some(4));
+        world.set_cell(8, 0, food).unwrap();
+        let old = wrap(25, &postcard::to_allocvec(&world.to_v25()).unwrap());
+        let loaded = decode(&old, materials).unwrap();
+        assert_eq!(loaded.cells(), world.cells());
+        assert_eq!(loaded.powder_band(8), None);
+        assert_ne!(loaded.state_hash(), world.state_hash());
+    }
+
+    #[test]
+    fn v26_rejects_invalid_powder_band_entries() {
+        let materials = MaterialTable::builtin().unwrap();
+        let mut world = World::new(crate::WorldConfig::default(), materials.clone()).unwrap();
+        let food = materials.id("sinking_pellet").unwrap();
+        let sand = materials.id("sand").unwrap();
+        world.set_cell(1, 0, food).unwrap();
+        world.set_cell(2, 0, sand).unwrap();
+        let snapshot = world.to_v26();
+        for bands in [
+            vec![(0, 1)],
+            vec![(1, crate::DEPTH_BANDS)],
+            vec![(1, 0), (1, 1)],
+            vec![(2, 1)],
+            vec![(u32::MAX, 1)],
+        ] {
+            let mut invalid = snapshot.clone();
+            invalid.powder_bands = bands;
+            let bytes = wrap(26, &postcard::to_allocvec(&invalid).unwrap());
+            assert!(matches!(
+                decode(&bytes, materials.clone()),
+                Err(SaveError::Invalid(_))
+            ));
+        }
+    }
 
     #[test]
     fn v23_need_observations_migrate_to_the_species_slot() {
@@ -690,7 +734,7 @@ mod tests {
     }
 
     #[test]
-    fn v24_pitch_upgrades_and_v25_round_trips_whole_degrees() {
+    fn v24_pitch_migrates_and_whole_degrees_round_trip() {
         let materials = MaterialTable::builtin().unwrap();
         let mut world = World::new(crate::WorldConfig::default(), materials.clone()).unwrap();
         for (name, x) in [("neon_tetra", 32), ("betta", 48), ("nerite", 64)] {
@@ -712,7 +756,7 @@ mod tests {
         let mut posed = World::from_v25(saved.clone(), materials.clone()).unwrap();
         assert_ne!(posed.state_hash(), migrated.state_hash());
         let bytes = encode(&posed);
-        assert_eq!(check(&bytes), Ok(25));
+        assert_eq!(check(&bytes), Ok(FORMAT_VERSION));
         let mut loaded = decode(&bytes, materials.clone()).unwrap();
         assert_eq!(loaded.creatures()[0].pitch_degrees(), -90);
         assert_eq!(loaded.creatures()[1].pitch_degrees(), 20);

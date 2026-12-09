@@ -581,10 +581,14 @@ impl World {
                 let to = ty * self.width + tx;
                 let cell = self.cells[from];
                 let band = self.substrate_front_band(from).unwrap_or(0);
+                let powder = self.powder_band(from);
                 self.write_cell(tx, ty, cell.material, &mut None);
                 self.cells[to] = cell;
                 if band != 0 {
                     self.mark_banded_substrate(to, band);
+                }
+                if let Some(powder) = powder {
+                    self.powder_bands.insert(to, powder);
                 }
             }
         }

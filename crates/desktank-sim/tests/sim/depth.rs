@@ -90,6 +90,23 @@ fn lodged(w: &World, food: MaterialId) -> Vec<(usize, usize)> {
 fn lodged_food_eaten(seed: u64, plant: &str, limit: u32) -> Result<f64, String> {
     let mut w = thicket(seed, plant);
     let (worm, water) = (id(&w, "bloodworm"), id(&w, "water"));
+    // Food falls past plants in other bands and rolls off leaves (#613), so
+    // little lodges in the canopy itself. A ledge catches it between the
+    // stems above the bed, which is the reach this test checks.
+    let rock = id(&w, "rock");
+    let ledge = 60;
+    w.fill_rect(
+        Rect {
+            x0: 44,
+            x1: 76,
+            y0: ledge,
+            y1: ledge + 1,
+        },
+        rock,
+        Brush::Replace,
+    )
+    .unwrap();
+    assert!(w.set_anchored(w.body_at(60, ledge).unwrap(), true));
     for x in (46..=74).step_by(7) {
         w.paint(x, 20, 1, worm, Brush::Pour).unwrap();
     }
@@ -97,6 +114,7 @@ fn lodged_food_eaten(seed: u64, plant: &str, limit: u32) -> Result<f64, String> 
     // The deepest eight, so four tetras (four bites each fill one) stay
     // hungry until the last.
     let mut stuck = lodged(&w, worm);
+    stuck.retain(|&(_, y)| y < ledge);
     stuck.sort_by_key(|&(x, y)| (core::cmp::Reverse(y), x));
     stuck.truncate(8);
     if stuck.is_empty() {
@@ -117,19 +135,23 @@ fn lodged_food_eaten(seed: u64, plant: &str, limit: u32) -> Result<f64, String> 
     w.set_time_ratio(desktank_sim::MAX_TIME_RATIO);
     run(&mut w, 18);
     w.set_time_ratio(1.0);
-    for t in 18..limit {
-        if !stuck
+    // Every worm left is one of the lodged ones (the rest were cleared):
+    // done when none is left, wherever a lodged one may have slipped to.
+    let left = |w: &World| -> Vec<(usize, usize)> {
+        w.cells()
             .iter()
-            .any(|&(x, y)| w.cell(x, y).unwrap().material == worm)
-        {
+            .enumerate()
+            .filter(|&(_, cell)| cell.material == worm)
+            .map(|(i, _)| (i % w.width(), i / w.width()))
+            .collect()
+    };
+    for t in 18..limit {
+        if left(&w).is_empty() {
             return Ok(f64::from(t) / f64::from(TICKS_PER_SECOND));
         }
         w.tick();
     }
-    let left: Vec<_> = stuck
-        .into_iter()
-        .filter(|&(x, y)| w.cell(x, y).unwrap().material == worm)
-        .collect();
+    let left = left(&w);
     Err(format!("{plant}: food left at {left:?}"))
 }
 

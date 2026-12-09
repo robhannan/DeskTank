@@ -149,6 +149,10 @@
     individual grains using the surrounding bed's materials and depth tint.
     This cover is visual and the underlying cells keep their physical materials
     and depth bands.
+  - Plant debris and poured food can carry one depth band (D32). A banded
+    particle can fall past rear grains, rear particles and short runs of
+    plant cells in other bands. When blocked, it can hop to an adjacent
+    band if it can immediately fall there.
   - Liquids that are blocked below spread sideways.
     - <a id="liquid-levelling"></a>*T1:* after down and the two
       diagonals, a liquid looks sideways along a free path up to

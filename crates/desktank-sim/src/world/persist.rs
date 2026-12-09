@@ -9,7 +9,7 @@ use crate::material::{MaterialId, MaterialTable};
 use crate::plants::PlantSpeciesId;
 use crate::save::{
     SaveError, runs, unrun, v1, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21,
-    v22, v23, v24, v25,
+    v22, v23, v24, v25, v26,
 };
 use crate::species::SpeciesId;
 
@@ -327,6 +327,33 @@ impl World {
     pub(crate) fn from_v25(s: v25::Save, materials: MaterialTable) -> Result<Self, SaveError> {
         let mut world = Self::from_v24(s.base, materials)?;
         world.load_pitch_degrees(&s.pitch_degrees)?;
+        Ok(world)
+    }
+
+    pub(crate) fn to_v26(&self) -> v26::Save {
+        v26::Save {
+            base: self.to_v25(),
+            powder_bands: self
+                .powder_bands
+                .iter()
+                .map(|(&i, &band)| (u32::try_from(i).unwrap_or_default(), band))
+                .collect(),
+        }
+    }
+
+    pub(crate) fn from_v26(s: v26::Save, materials: MaterialTable) -> Result<Self, SaveError> {
+        let mut world = Self::from_v25(s.base, materials)?;
+        for (index, band) in s.powder_bands {
+            let i = world.cell_index(index, "powder band")?;
+            if band >= DEPTH_BANDS
+                || !world.can_band_powder(world.cells[i].material)
+                || world.powder_bands.insert(i, band).is_some()
+            {
+                return Err(SaveError::Invalid(format!(
+                    "invalid stored powder band at {i}"
+                )));
+            }
+        }
         Ok(world)
     }
 

@@ -496,6 +496,8 @@ and bubblers rest on the bed.
     - each creature's swim pitch in whole degrees (version 25, #532).
       Versions 18–24 stored eighth turns (#98) and convert at 45 degrees
       per eighth turn. Saves before version 18 start with level swim poses;
+    - the sparse depth bands of loose particles (version 26, D32).
+      Older saves load their loose particles unbanded.
     - the time ratio (version 19, #74). Older saves load at real time;
     - the last social satisfaction reading and action commitment of each
       creature (version 20, #433). Older saves start undecided with no

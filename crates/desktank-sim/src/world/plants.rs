@@ -1615,7 +1615,13 @@ impl World {
         for &i in cells {
             self.write_coat(i, 0);
             if !self.restore_covered_substrate(i) {
-                self.cells[i] = Cell::new(dead, variant(self.seed, self.tick, i));
+                let band = self.plant_band_at(i);
+                self.replace_cell(i, Cell::new(dead, variant(self.seed, self.tick, i)));
+                if let Some(band) = band
+                    && self.can_band_powder(dead)
+                {
+                    self.powder_bands.insert(i, band);
+                }
             }
             self.mark_changed(i % self.width, i / self.width);
         }
@@ -1745,9 +1751,10 @@ impl World {
         };
         if unanchored {
             if self.life.chance(1.0 - powu(self.plants.keep_falling, k))
-                && let Some(dead) = self.plants.dead
+                && self.plants.dead.is_some()
             {
-                self.write_cell(x, y, dead, &mut None);
+                self.make_dead(&[i]);
+                self.plant_removed(cell.state);
             }
             return;
         }
@@ -3010,7 +3017,11 @@ impl World {
             };
             let m = self.cells[above].material;
             let buried = matches!(self.plants.part(m), None | Some(Part::Root | Part::Runner));
-            if self.is_fluid(m) || !buried || self.substrate_behind(above, band) {
+            if self.is_fluid(m)
+                || !buried
+                || self.substrate_behind(above, band)
+                || self.powder_band(above).is_some_and(|b| b != band)
+            {
                 break;
             }
             depth += 1;
@@ -3027,6 +3038,7 @@ impl World {
                 self.is_fluid(self.cells[k].material)
                     || self.plants.part(self.cells[k].material).is_some()
                     || self.substrate_behind(k, band)
+                    || self.powder_band(k).is_some_and(|b| b != band)
             })
         };
         if open(self.at(x, y, 0, -1)) {
@@ -3407,13 +3419,14 @@ impl World {
 
     /// Plant `id` dies: every cell becomes dead plant matter.
     fn kill_plant(&mut self, id: u16) {
-        let Some(p) = self.plants.table.remove(&id) else {
+        let Some(p) = self.plants.table.get(&id) else {
             return;
         };
-        self.plants.rafts.remove(&id);
-        self.plants.version += 1;
         let cells = self.plant_members(id, self.clip_to_grid(p.bounds));
         self.make_dead(&cells);
+        self.plants.table.remove(&id);
+        self.plants.rafts.remove(&id);
+        self.plants.version += 1;
     }
 
     /// The cells of a disc of `radius` centred on `(cx, cy)`, clipped to
@@ -3714,6 +3727,90 @@ mod tests {
             assert_eq!(world.plants.table.len(), usize::from(front == band));
         }
         assert_eq!(world.plant_band(30, 36), Some(band));
+    }
+
+    #[test]
+    fn dead_plant_cells_settle_in_their_band() {
+        let mut world = World::new(
+            WorldConfig {
+                width: 5,
+                height: 12,
+                water_level: 1.0,
+                ..WorldConfig::default()
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        let at = |x: usize, y: usize| y * 5 + x;
+        let stem = world.materials().id("stem").unwrap();
+        let rock = world.materials().id("rock").unwrap();
+        let dead = world.materials().id("dead_plant").unwrap();
+        let water = world.materials().id("water").unwrap();
+        let species = world.plant_species().id("hygrophila").unwrap();
+        // Two narrow columns isolate the depth rule from sideways sliding.
+        for x in [0, 2, 4] {
+            world
+                .fill_rect(
+                    Rect {
+                        x0: x,
+                        x1: x + 1,
+                        y0: 0,
+                        y1: 12,
+                    },
+                    rock,
+                    crate::Brush::Replace,
+                )
+                .unwrap();
+        }
+        world.set_build_band(Some(3));
+        world.set_cell(1, 11, stem).unwrap();
+        world.set_build_band(Some(6));
+        world.set_cell(3, 8, stem).unwrap();
+        let dying = world.new_plant_in(species, at(1, 3), None, Some(3));
+        for x in [1, 3] {
+            world.put_part(at(x, 3), Part::Stem, dying, 0);
+        }
+        world.put_part(at(1, 2), Part::Leaf, dying, 0);
+        let leaf_band = world.plant_band(1, 2);
+        world.kill_plant(dying);
+        assert_eq!(world.powder_band(at(1, 2)), leaf_band);
+        for x in [1, 3] {
+            assert_eq!(world.powder_band(at(x, 3)), Some(3));
+        }
+        // Isolate the two stems' debris from the extra leaf particle.
+        world.set_cell(1, 2, water).unwrap();
+        assert_eq!(world.powder_band(at(1, 2)), None);
+        for _ in 0..12 {
+            world.tick();
+        }
+        assert_eq!(world.cells[at(1, 10)].material, dead);
+        assert_eq!(world.powder_band(at(1, 10)), Some(3));
+        assert_eq!(world.cells[at(3, 7)].material, water);
+        assert_eq!(world.cells[at(3, 11)].material, dead);
+        assert_eq!(world.powder_band(at(3, 11)), Some(3));
+    }
+
+    #[test]
+    fn only_powder_in_the_plant_band_covers_the_bed() {
+        let mut world = World::new(
+            WorldConfig {
+                width: 1,
+                height: 4,
+                water_level: 1.0,
+                ..WorldConfig::default()
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        let sand = world.materials().id("sand").unwrap();
+        let food = world.materials().id("sinking_pellet").unwrap();
+        world.set_cell(0, 3, sand).unwrap();
+        world.set_build_band(Some(4));
+        world.set_cell(0, 2, food).unwrap();
+        assert_eq!(world.top_layer(3, 4), 2);
+        assert_eq!(world.depth_in_bed(3, 4, 4), 1);
+        assert_eq!(world.top_layer(3, 3), 1);
+        assert_eq!(world.depth_in_bed(3, 4, 3), 0);
     }
 
     #[test]

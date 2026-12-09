@@ -628,8 +628,9 @@
   can pass in front of or behind a body wherever its band is free.
   Substrate spans its front band through to the back glass (D31). A
   creature can pass in front of a deeper bed, and a burrower digs and
-  backfills only grains that cover its band. Glass, air, food and other
-  loose particles span every band, so a creature eats from any band.
+  backfills only grains that cover its band. Glass and air span every band.
+  Food and plant debris can carry one band (D32). A creature can eat from
+  any band within its 2D reach ([#633](https://github.com/robhannan/DeskTank/issues/633)).
   Blocked by a banded obstacle, a swimmer can shift band to slip past
   before it turns away. Species may keep to a range of
   bands (`bands`, every band by default). Creatures and corpses are drawn

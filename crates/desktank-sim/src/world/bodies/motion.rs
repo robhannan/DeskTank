@@ -744,6 +744,15 @@ impl World {
             }
         }
         let displaced: Vec<_> = entered.iter().map(|&e| self.cells[e]).collect();
+        // A displaced particle keeps its depth band where it lands.
+        let bands: Vec<_> = if self.powder_bands.is_empty() {
+            Vec::new()
+        } else {
+            entered
+                .iter()
+                .map(|e| self.powder_bands.remove(e))
+                .collect()
+        };
         for &(k, cell, coat) in &new {
             self.write_coat(k, coat);
             if self.cells[k] != cell {
@@ -752,10 +761,13 @@ impl World {
                 self.mark_changed(k % self.width, k / self.width);
             }
         }
-        for (&k, &c) in left.iter().zip(&displaced) {
+        for (n, (&k, &c)) in left.iter().zip(&displaced).enumerate() {
             self.write_coat(k, 0);
             if !self.restore_covered_substrate(k) {
                 self.cells[k] = c;
+                if let Some(&Some(band)) = bands.get(n) {
+                    self.powder_bands.insert(k, band);
+                }
             }
             self.moved[k] = self.stamp;
             self.mark_changed(k % self.width, k / self.width);
