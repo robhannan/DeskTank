@@ -118,7 +118,7 @@ export async function choose(page: Page, name: string) {
 // finger down after the event.
 export async function touchscreen(page: Page) {
   const cdp = await page.context().newCDPSession(page);
-  const send = (type: "touchStart" | "touchMove" | "touchEnd", fingers: Point[]) =>
+  const send = (type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel", fingers: Point[]) =>
     cdp.send("Input.dispatchTouchEvent", {
       type,
       touchPoints: fingers.map((p, id) => ({ x: p.x, y: p.y, id, radiusX: 1, radiusY: 1, force: 1 })),
@@ -127,6 +127,7 @@ export async function touchscreen(page: Page) {
     start: (fingers: Point[]) => send("touchStart", fingers),
     move: (fingers: Point[]) => send("touchMove", fingers),
     end: (fingers: Point[] = []) => send("touchEnd", fingers),
+    cancel: () => send("touchCancel", []),
     // Moves every finger from `from` to `to` in `steps` touchMoves.
     async drag(from: Point[], to: Point[], steps = 10) {
       await send("touchStart", from);

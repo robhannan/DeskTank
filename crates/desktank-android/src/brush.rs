@@ -37,9 +37,12 @@ impl Brush {
     /// it takes the creature under the finger rather than wherever that
     /// creature has swum by the end of the hold; a cancel that follows only
     /// lets it go where it is ([`TouchAction::Leave`]), so the tank keeps
-    /// nothing from a swipe the system claims. Every other tool is held back.
-    pub fn stroke_start(&self) -> StrokeStart {
-        if self.tools.tool() == Tool::Net {
+    /// nothing from a swipe the system claims. A placement tool shows its
+    /// ghost at once and places on lift. Every other tool is held back.
+    pub fn stroke_start(&self, world: &World) -> StrokeStart {
+        if self.tools.places_on_lift(world) {
+            StrokeStart::Placement
+        } else if self.tools.tool() == Tool::Net {
             StrokeStart::Immediate
         } else {
             StrokeStart::Held
@@ -79,6 +82,20 @@ impl Brush {
         let tapped = matches!(action, TouchAction::Press(Button::Primary, _))
             && self.tools.is_selected(PaletteItem::Tool(Tool::Inspect));
         let outcome = match action {
+            TouchAction::BeginPlacement(p) => {
+                self.stroke_cells = 0;
+                if let Some(cell) = self.placement_cell(tank, size, p) {
+                    self.tools.begin_placement(tank.world(), cell);
+                }
+                Outcome::None
+            }
+            TouchAction::MovePlacement(p) => {
+                let cell = self.placement_cell(tank, size, p);
+                if self.tools.move_placement(tank.world_mut(), cell) {
+                    self.sync_cursor(tank);
+                }
+                return false;
+            }
             TouchAction::Press(button, p) => {
                 self.stroke_cells = 0;
                 self.dismissed = false;
@@ -91,9 +108,10 @@ impl Brush {
             }
             TouchAction::Release(button) => {
                 self.dismissed = false;
-                // The hand's taps aren't strokes: nothing to report.
+                // Only ordinary strokes contribute to the paint log.
                 if !(button == Button::Primary
-                    && self.tools.is_selected(PaletteItem::Tool(Tool::Hand)))
+                    && (self.tools.is_selected(PaletteItem::Tool(Tool::Hand))
+                        || self.tools.places_on_lift(tank.world())))
                 {
                     let verb = match button {
                         Button::Primary => "poured",
@@ -110,6 +128,9 @@ impl Brush {
                 Outcome::None
             }
             TouchAction::InspectAt(p) => {
+                if self.tools.places_on_lift(tank.world()) {
+                    return false;
+                }
                 let cell = self.cell(tank, size, p);
                 // Inspect without changing the active tool or brush cursor.
                 let mut inspect = self.tools.clone();
@@ -144,14 +165,16 @@ impl Brush {
                 .is_some_and(|card| card.contains(p.0, p.1))
         };
         match action {
-            TouchAction::Press(Button::Primary, p) if over_card(p) => {
+            TouchAction::Press(Button::Primary, p) | TouchAction::BeginPlacement(p)
+                if over_card(p) =>
+            {
                 let page = tank.inspect_page().turned();
                 tank.set_inspect_page(page);
                 self.on_card = true;
                 true
             }
             TouchAction::InspectAt(p) => over_card(p),
-            TouchAction::Move(_) => self.on_card,
+            TouchAction::Move(_) | TouchAction::MovePlacement(_) => self.on_card,
             TouchAction::Release(Button::Primary) if self.on_card => {
                 self.on_card = false;
                 true
@@ -183,6 +206,11 @@ impl Brush {
         }
         self.stroke_cells = self.stroke_cells.saturating_add(changed);
         changed > 0
+    }
+
+    fn placement_cell(&self, tank: &Tank, size: (u32, u32), p: (f64, f64)) -> Option<(i64, i64)> {
+        ((0.0..f64::from(size.0)).contains(&p.0) && (0.0..f64::from(size.1)).contains(&p.1))
+            .then(|| self.cell(tank, size, p))
     }
 
     fn cell(&self, tank: &Tank, size: (u32, u32), p: (f64, f64)) -> (i64, i64) {
@@ -226,9 +254,11 @@ impl Brush {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::touch::{Touch, TouchEvent};
     use TouchAction::{InspectAt, Leave, Move, Press, Release};
     use desktank_render::{InspectPage, TankConfig};
-    use desktank_sim::{MaterialTable, WorldConfig};
+    use desktank_sim::{MaterialTable, Placeable, WorldConfig};
+    use std::time::Duration;
 
     const SIZE: (u32, u32) = (640, 480);
     const FISH: (usize, usize) = (16, 20);
@@ -306,7 +336,7 @@ mod tests {
     }
 
     #[test]
-    fn a_long_press_pins_the_card_with_any_tool() {
+    fn a_long_press_pins_the_card_with_the_pour_tool() {
         let (mut tank, mut brush, fish) = tank();
         // The pour tool stays selected, and nothing is poured.
         let before = tank.world().cell(FISH.0, FISH.1).unwrap().material;
@@ -422,7 +452,7 @@ mod tests {
         assert_eq!(tank.inspected(), None);
         assert_eq!(brush.tools().preview(tank.world()), None);
 
-        // The long press inspects as with any tool, and keeps the hand.
+        // The long press inspects and keeps the hand.
         brush.apply(InspectAt(at(&tank, FISH)), &mut tank, SIZE);
         assert_eq!(tank.inspected(), Some(Inspected::Creature(fish)));
         assert_eq!(brush.selected(), PaletteItem::Tool(Tool::Hand));
@@ -468,6 +498,23 @@ mod tests {
         assert_eq!(tank.world().state_hash(), after);
     }
 
+    fn down(id: i32, point: (f64, f64)) -> TouchEvent {
+        TouchEvent::Down {
+            id,
+            point,
+            density: 1.0,
+        }
+    }
+
+    fn send(touch: &mut Touch, brush: &mut Brush, tank: &mut Tank, event: TouchEvent) -> bool {
+        let mut edited = false;
+        let start = brush.stroke_start(tank.world());
+        touch.handle(event, Duration::ZERO, start, |action| {
+            edited |= brush.apply(action, tank, SIZE);
+        });
+        edited
+    }
+
     /// Sends `event` at `ms` through a [`Touch`] that starts drags as the
     /// brush says, applying what it emits.
     fn drive(
@@ -477,7 +524,7 @@ mod tests {
         event: crate::touch::TouchEvent,
         ms: u64,
     ) {
-        let start = brush.stroke_start();
+        let start = brush.stroke_start(tank.world());
         touch.handle(event, std::time::Duration::from_millis(ms), start, |a| {
             brush.apply(a, tank, SIZE);
         });
@@ -485,7 +532,6 @@ mod tests {
 
     #[test]
     fn the_net_catches_the_creature_under_the_finger_as_the_drag_starts() {
-        use crate::touch::{Touch, TouchEvent};
         for net in [true, false] {
             let (mut tank, mut brush, fish) = tank();
             if net {
@@ -523,16 +569,154 @@ mod tests {
     }
 
     #[test]
-    fn leaving_drops_the_ghost() {
+    fn device_follows_the_finger_and_places_once_at_lift() {
         let (mut tank, mut brush, _) = tank();
-        let heater = desktank_sim::Placeable::ALL
-            .into_iter()
-            .find(|p| p.device().is_some())
-            .unwrap();
-        brush.select(PaletteItem::Tool(Tool::Place(heater)), &mut tank);
-        brush.apply(Press(Button::Primary, at(&tank, WATER)), &mut tank, SIZE);
-        brush.apply(Leave, &mut tank, SIZE);
-        assert_eq!(brush.tools().pointer(), None);
+        let mut touch = Touch::default();
+        brush.select(
+            PaletteItem::Tool(Tool::Place(Placeable::Bubbler)),
+            &mut tank,
+        );
+        let start = at(&tank, (12, 30));
+        let next = at(&tank, (32, 30));
+        let end = at(&tank, WATER);
+        assert!(!send(&mut touch, &mut brush, &mut tank, down(1, start)));
+        let (first, fits) = brush.tools().ghost(tank.world()).unwrap();
+        assert!(fits);
+        assert!(!send(
+            &mut touch,
+            &mut brush,
+            &mut tank,
+            TouchEvent::Move { id: 1, point: next },
+        ));
+        let (moved, fits) = brush.tools().ghost(tank.world()).unwrap();
+        assert!(fits);
+        assert_ne!(first.x, moved.x);
+        assert_eq!(tank.world().devices().count(), 0);
+
+        assert!(send(
+            &mut touch,
+            &mut brush,
+            &mut tank,
+            TouchEvent::Up { id: 1, point: end },
+        ));
+        let mut devices = tank.world().devices();
+        assert!(devices.next().unwrap().x > moved.x);
+        assert!(devices.next().is_none());
         assert!(brush.tools().ghost(tank.world()).is_none());
+    }
+
+    #[test]
+    fn a_starter_piece_previews_its_shape_and_only_places_where_it_fits() {
+        let (mut tank, mut brush, _) = tank();
+        let mut touch = Touch::default();
+        let species = tank.world().plant_species().id("hygrophila").unwrap();
+        brush.select(PaletteItem::Tool(Tool::Plant(species)), &mut tank);
+        let air = at(&tank, (50, 2));
+        let water = at(&tank, WATER);
+        let before = tank.world().state_hash();
+        assert!(!send(&mut touch, &mut brush, &mut tank, down(1, air)));
+        let ghost = brush.tools().plant_ghost(tank.world()).unwrap();
+        assert!(!ghost.fits);
+        assert_ne!(ghost.cells, []);
+        assert!(!send(
+            &mut touch,
+            &mut brush,
+            &mut tank,
+            TouchEvent::Up { id: 1, point: air },
+        ));
+        assert_eq!(tank.world().state_hash(), before);
+        assert!(brush.tools().plant_ghost(tank.world()).is_none());
+
+        send(&mut touch, &mut brush, &mut tank, down(1, air));
+        send(
+            &mut touch,
+            &mut brush,
+            &mut tank,
+            TouchEvent::Move {
+                id: 1,
+                point: water,
+            },
+        );
+        let ghost = brush.tools().plant_ghost(tank.world()).unwrap();
+        assert!(ghost.fits);
+        assert_eq!(tank.world().state_hash(), before);
+        assert!(send(
+            &mut touch,
+            &mut brush,
+            &mut tank,
+            TouchEvent::Up {
+                id: 1,
+                point: water
+            },
+        ));
+        let plant = tank.world().plant_at(ghost.base.0, ghost.base.1).unwrap();
+        for cell in ghost.cells {
+            assert_eq!(tank.world().plant_at(cell.x, cell.y), Some(plant));
+        }
+    }
+
+    #[test]
+    fn cancellation_a_second_finger_and_leaving_the_tank_abandon_placement() {
+        let (mut tank, mut brush, _) = tank();
+        let mut touch = Touch::default();
+        brush.select(
+            PaletteItem::Tool(Tool::Place(Placeable::VolcanoBubbler)),
+            &mut tank,
+        );
+        let point = at(&tank, WATER);
+        let other = at(&tank, FISH);
+        let before = tank.world().state_hash();
+        for event in [
+            TouchEvent::Cancel,
+            down(2, other),
+            TouchEvent::Move {
+                id: 1,
+                point: (-1.0, point.1),
+            },
+        ] {
+            send(&mut touch, &mut brush, &mut tank, down(1, point));
+            assert!(brush.tools().ornament_ghost(tank.world()).is_some());
+            assert!(!send(&mut touch, &mut brush, &mut tank, event));
+            assert!(brush.tools().ornament_ghost(tank.world()).is_none());
+            assert!(!send(
+                &mut touch,
+                &mut brush,
+                &mut tank,
+                TouchEvent::Move {
+                    id: 1,
+                    point: other
+                },
+            ));
+            assert!(brush.tools().ornament_ghost(tank.world()).is_none());
+            for id in [2, 1] {
+                assert!(!send(
+                    &mut touch,
+                    &mut brush,
+                    &mut tank,
+                    TouchEvent::Up { id, point: other },
+                ));
+            }
+            assert_eq!(tank.world().state_hash(), before);
+        }
+    }
+
+    #[test]
+    fn holding_a_placement_ghost_never_schedules_an_inspection() {
+        let (mut tank, mut brush, _) = tank();
+        let mut touch = Touch::default();
+        brush.select(
+            PaletteItem::Tool(Tool::Place(Placeable::Bubbler)),
+            &mut tank,
+        );
+        let point = at(&tank, FISH);
+        send(&mut touch, &mut brush, &mut tank, down(1, point));
+        let ghost = brush.tools().ghost(tank.world()).unwrap();
+        assert_eq!(touch.deadline(), None);
+        touch.advance(Duration::from_secs(1), |action| {
+            brush.apply(action, &mut tank, SIZE);
+        });
+        assert_eq!(tank.inspected(), None);
+        assert_eq!(brush.tools().ghost(tank.world()), Some(ghost));
+        assert_eq!(tank.world().devices().count(), 0);
     }
 }

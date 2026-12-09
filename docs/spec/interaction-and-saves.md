@@ -84,6 +84,19 @@
     `desktank_sim::tools::Tools::palette_tree` gives every host the same
     tree.
 
+    On Android touch and web touch or pen, pressing with a device,
+    ornament or plant placement tool shows its ghost immediately.
+    Dragging moves the ghost, and lifting places it where it fits.
+    The ghost turns red at an invalid spot. Leaving the tank, entering
+    an Android system gesture margin, adding a second finger or cancelling
+    the gesture discards the preview. A second finger only cancels the
+    placement: it does not start a two-finger scoop, so a stray finger
+    never scoops by accident (lift and press again with two fingers to
+    scoop). Holding the ghost in place does not
+    open the inspect card. With other tools, a long touch still inspects,
+    including with Inspect and Android's No tool. Plant seeds use the
+    pour gesture. A mouse previews on hover and places on click.
+
     Selecting a creature with multiple colour morphs shows a picker
     below the palette items. Each species keeps its pick across selection
     changes and tank resets. Species that cycle through colours when

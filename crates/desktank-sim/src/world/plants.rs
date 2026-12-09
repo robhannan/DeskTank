@@ -73,8 +73,9 @@ use crate::hash::Fnv64;
 use crate::material::{MaterialId, MaterialTable};
 use crate::plants::{
     BallForm, COUNTED_PARTS, EpiphyteForm, Factor, FloaterForm, Form, LEAF_UPPER, Limit, Part,
-    PlantSpecies, PlantSpeciesId, PlantSpeciesTable, Propagule, RosetteForm, SHOOT_LEAN, StemForm,
-    plant_position, plant_variant, propagule_age, propagule_species, propagule_state,
+    PlantSpecies, PlantSpeciesId, PlantSpeciesTable, PlantStart, Propagule, RosetteForm,
+    SHOOT_LEAN, StemForm, plant_position, plant_variant, propagule_age, propagule_species,
+    propagule_state,
 };
 use crate::rng::splitmix64;
 use crate::save::{SaveError, v1, v8};
@@ -850,19 +851,13 @@ impl World {
         let piece = starter_piece(&s.form, propagule);
         let mut at = Vec::with_capacity(piece.len());
         for c in &piece {
-            let spot = cx
-                .checked_add(c.dx)
-                .zip(cy.checked_add(c.dy))
-                .and_then(|(x, y)| Some((usize::try_from(x).ok()?, usize::try_from(y).ok()?)))
-                .filter(|&(x, y)| x < self.width && y < self.height)
-                .map(|(x, y)| y * self.width + x)
-                .filter(|&i| {
-                    Some(self.cells[i].material) == self.plants.water
-                        && self.plants.material(c.part).is_some()
-                });
-            let Some(i) = spot else {
+            let Some((x, y)) = c.spot(self, cx, cy) else {
                 return Ok(None);
             };
+            let i = y * self.width + x;
+            if !c.fits_at(self, i) {
+                return Ok(None);
+            }
             at.push(i);
         }
         let id = self.new_plant(species, at[0], None);
@@ -881,6 +876,45 @@ impl World {
             }
         }
         Ok(Some(PlantId(id)))
+    }
+
+    /// The starter piece a touch would put down at `(cx, cy)`.
+    pub(crate) fn propagule_placement(
+        &self,
+        species: PlantSpeciesId,
+        propagule: Propagule,
+        cx: i64,
+        cy: i64,
+    ) -> Option<PlantGhost> {
+        let s = self.plants.species.get(species)?;
+        if propagule == Propagule::Seeds || !s.grows_from(propagule) {
+            return None;
+        }
+        let piece = starter_piece(&s.form, propagule);
+        let mut cells = Vec::with_capacity(piece.len());
+        let mut fits = self.plants.table.len() < self.plants.cap.min(usize::from(u16::MAX));
+        for c in &piece {
+            if let Some((x, y)) = c.spot(self, cx, cy) {
+                let i = y * self.width + x;
+                fits &= c.fits_at(self, i);
+                cells.push(PlantGhostCell {
+                    x,
+                    y,
+                    part: c.part,
+                    variant: plant_variant(self.ghost_noise(species, i), c.position),
+                });
+            } else {
+                fits = false;
+            }
+        }
+        let base = cells.first().map(|c| (c.x, c.y))?;
+        Some(PlantGhost {
+            species,
+            start: PlantStart::Propagule(propagule),
+            base,
+            cells,
+            fits,
+        })
     }
 
     /// Whether plant `id` is an unrooted piece: one of a species that
@@ -3505,6 +3539,17 @@ impl Starter {
             part,
             position,
         }
+    }
+
+    fn spot(&self, world: &World, cx: i64, cy: i64) -> Option<(usize, usize)> {
+        let x = usize::try_from(cx.checked_add(self.dx)?).ok()?;
+        let y = usize::try_from(cy.checked_add(self.dy)?).ok()?;
+        (x < world.width && y < world.height).then_some((x, y))
+    }
+
+    fn fits_at(&self, world: &World, i: usize) -> bool {
+        Some(world.cells[i].material) == world.plants.water
+            && world.plants.material(self.part).is_some()
     }
 }
 

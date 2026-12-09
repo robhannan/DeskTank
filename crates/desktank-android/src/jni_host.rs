@@ -614,6 +614,9 @@ impl Host {
                 .get(&host.id)
                 .copied()
                 .unwrap_or_default();
+            if event.in_system_edge(edges, host.size) {
+                self.touch_actions(host.size, |touch, emit| touch.cancel_placement(emit));
+            }
             let on_hud = if let TouchEvent::Down { point, .. } = event {
                 self.on_hud(host, point)
             } else {
@@ -660,7 +663,10 @@ impl Host {
             let start = self
                 .brush
                 .as_ref()
-                .map_or(StrokeStart::Held, Brush::stroke_start);
+                .zip(self.tank.as_ref())
+                .map_or(StrokeStart::Held, |(brush, tank)| {
+                    brush.stroke_start(tank.world())
+                });
             self.touch_actions(host.size, |touch, emit| {
                 touch.handle(event, at, start, emit);
             });

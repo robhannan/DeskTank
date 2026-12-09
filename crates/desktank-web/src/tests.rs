@@ -554,6 +554,87 @@ fn devices_are_placed_once_per_click() {
     assert_eq!(t.material_count("unobtainium"), 0);
 }
 
+fn bubbler_cells(t: &WebTank) -> u32 {
+    let kind = t
+        .tank()
+        .world()
+        .device_kinds()
+        .get(desktank_sim::DeviceKind::Bubbler);
+    u32::try_from(kind.cells).unwrap()
+}
+
+fn place_down(t: &mut WebTank, x: i32, y: i32) {
+    let (px, py) = px(t, x, y);
+    t.placement_down(px, py);
+}
+
+fn place_move(t: &mut WebTank, x: i32, y: i32) {
+    let (px, py) = px(t, x, y);
+    t.placement_move(px, py);
+}
+
+#[test]
+fn a_touch_placement_previews_and_commits_once_where_it_lifts() {
+    let mut t = paused();
+    t.select(slot(&t, "device bubbler"));
+    assert!(t.places_on_lift());
+    place_down(&mut t, 64, 60);
+    // Only a ghost until the lift.
+    assert_eq!(t.material_count("device"), 0);
+    let (start, _) = t
+        .tools
+        .ghost(t.tank().world())
+        .expect("a ghost at the finger");
+    place_move(&mut t, 80, 60);
+    let (moved, fits) = t.tools.ghost(t.tank().world()).expect("the ghost follows");
+    assert!(fits);
+    assert!(moved.x > start.x, "{} -> {}", start.x, moved.x);
+    assert_eq!(t.material_count("device"), 0);
+    assert_eq!(t.pointer_up(PRIMARY), bubbler_cells(&t));
+    assert_eq!(t.material_count("device"), bubbler_cells(&t));
+    let placed = t.tank().world().devices().next().unwrap();
+    assert_eq!((placed.x, placed.y), (moved.x, moved.y));
+    // The lift ended it: a second release places nothing more.
+    assert_eq!(t.pointer_up(PRIMARY), 0);
+    assert_eq!(t.tank().world().devices().count(), 1);
+}
+
+#[test]
+fn a_touch_placement_that_does_not_fit_commits_nothing() {
+    let mut t = paused();
+    t.select(slot(&t, "ornament stone_castle"));
+    place_down(&mut t, 60, 33);
+    let placed = t.pointer_up(PRIMARY);
+    assert!(placed > 100);
+    // Lifting over the first castle: the ghost shows it won't fit.
+    place_down(&mut t, 60, 33);
+    assert!(!t.tools.ornament_ghost(t.tank().world()).unwrap().fits);
+    assert_eq!(t.pointer_up(PRIMARY), 0);
+    assert_eq!(t.material_count("stone_castle"), placed);
+    assert_eq!(t.tank().world().bodies().count(), 1);
+}
+
+#[test]
+fn a_touch_placement_dragged_off_the_canvas_is_abandoned() {
+    let mut t = paused();
+    t.select(slot(&t, "device bubbler"));
+    place_down(&mut t, 64, 60);
+    assert!(t.tools.placement_active());
+    t.placement_move(-10.0, 100.0);
+    assert!(!t.tools.placement_active());
+    assert!(t.tools.ghost(t.tank().world()).is_none());
+    // Coming back doesn't revive it, and the lift places nothing.
+    place_move(&mut t, 64, 60);
+    assert!(t.tools.ghost(t.tank().world()).is_none());
+    assert_eq!(t.pointer_up(PRIMARY), 0);
+    assert_eq!(t.tank().world().devices().count(), 0);
+    // A placement that starts off the canvas never begins.
+    t.placement_down(-10.0, 100.0);
+    assert!(!t.tools.placement_active());
+    assert_eq!(t.pointer_up(PRIMARY), 0);
+    assert_eq!(t.tank().world().devices().count(), 0);
+}
+
 #[test]
 fn ornaments_place_once_and_secondary_click_scoops_the_whole_ornament() {
     for name in ["volcano_bubbler", "stone_castle", "pastel_castle"] {

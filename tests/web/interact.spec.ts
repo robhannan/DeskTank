@@ -428,6 +428,90 @@ test.describe("touch", () => {
     expect(errors).toEqual([]);
   });
 
+  // The first placement draw can compile a shader on the software GPU.
+  test("touch previews a device while held and places it once on lift", async ({ page }) => {
+    await openPaused(page);
+    await choose(page, "Internal filter");
+    const touch = await touchscreen(page);
+    const [w, h] = await gridSize(page);
+    const y = Math.round(h / 2);
+    const start = await cellPoint(page, Math.round(w * 0.25), y);
+    const end = await cellPoint(page, Math.round(w * 0.75), y);
+    const before = await framesDrawn(page);
+
+    await touch.start([start]);
+    await expect.poll(() => framesDrawn(page), { timeout: 20_000 }).toBeGreaterThan(before);
+    expect(await cellCount(page, "device")).toBe(0);
+
+    const held = await framesDrawn(page);
+    await page.waitForTimeout(750);
+    expect(await framesDrawn(page)).toBe(held);
+    expect(await callTank(page, "inspectPage")).toBe(0);
+
+    await touch.move([end]);
+    await expect.poll(() => framesDrawn(page), { timeout: 20_000 }).toBeGreaterThan(held);
+    expect(await cellCount(page, "device")).toBe(0);
+    await touch.end();
+    expect(await cellCount(page, "device")).toBeGreaterThan(300);
+    expect(await materialAt(page, 4, y)).toBe("water");
+    expect(await materialAt(page, w - 5, y)).toBe("device");
+  });
+
+  test("touch drops an invalid or interrupted placement without editing the tank", async ({ page }) => {
+    await openPaused(page);
+    const beforeSelection = await framesDrawn(page);
+    await choose(page, "Hygrophila");
+    await expect.poll(() => framesDrawn(page), { timeout: 20_000 }).toBeGreaterThan(beforeSelection);
+    const touch = await touchscreen(page);
+    const [w, h] = await gridSize(page);
+    const x = Math.round(w * 0.7);
+    const air = await cellPoint(page, x, 2);
+    const water = await cellPoint(page, x, Math.round(h / 2));
+    const other = await cellPoint(page, Math.round(w * 0.3), Math.round(h / 2));
+    const hash = await stateHash(page);
+    const redraws = async (input: () => Promise<unknown>) => {
+      const before = await framesDrawn(page);
+      await input();
+      await expect.poll(() => framesDrawn(page), { timeout: 20_000 }).toBeGreaterThan(before);
+      expect(await stateHash(page)).toBe(hash);
+    };
+
+    await redraws(() => touch.start([air]));
+    await redraws(() => touch.end());
+
+    await redraws(() => touch.start([water]));
+    await redraws(() => touch.cancel());
+
+    await redraws(() => touch.start([water]));
+    await redraws(() => touch.start([water, other]));
+    await touch.end();
+
+    const area = await boxOf(page.locator("#tank"));
+    await redraws(() => touch.start([water]));
+    await redraws(() => touch.move([{ x: water.x, y: area.y + area.height + 10 }]));
+    await touch.move([water]);
+    await touch.end();
+    expect(await stateHash(page)).toBe(hash);
+  });
+
+  test("pen placement previews on contact and commits on lift", async ({ page }) => {
+    await openPaused(page);
+    await choose(page, "Internal filter");
+    const [w, h] = await gridSize(page);
+    const p = await cellPoint(page, Math.round(w * 0.75), Math.round(h / 2));
+    const cdp = await page.context().newCDPSession(page);
+    const before = await framesDrawn(page);
+    await cdp.send("Input.dispatchMouseEvent", {
+      type: "mousePressed", pointerType: "pen", button: "left", buttons: 1, clickCount: 1, ...p,
+    });
+    await expect.poll(() => framesDrawn(page), { timeout: 20_000 }).toBeGreaterThan(before);
+    expect(await cellCount(page, "device")).toBe(0);
+    await cdp.send("Input.dispatchMouseEvent", {
+      type: "mouseReleased", pointerType: "pen", button: "left", buttons: 0, clickCount: 1, ...p,
+    });
+    expect(await cellCount(page, "device")).toBeGreaterThan(300);
+  });
+
   test("a tap on the inspect card's Name row focuses the name input", async ({ page }) => {
     const errors = watchErrors(page);
     await openPaused(page);

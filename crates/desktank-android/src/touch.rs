@@ -39,10 +39,23 @@ pub enum TouchEvent {
     Tick,
 }
 
+impl TouchEvent {
+    pub fn in_system_edge(self, edges: HudInsets, size: (u32, u32)) -> bool {
+        match self {
+            Self::Down { point, .. } | Self::Move { point, .. } | Self::Up { point, .. } => {
+                inside_edges(point, edges, size)
+            }
+            Self::Cancel | Self::Tick => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TouchAction {
     Press(Button, Point),
     Move(Point),
+    BeginPlacement(Point),
+    MovePlacement(Point),
     Release(Button),
     Leave,
     InspectAt(Point),
@@ -58,6 +71,10 @@ pub enum StrokeStart {
     /// Pressed as soon as it crosses the slop, against the tank as it is
     /// then (the net, so it catches the creature under the finger).
     Immediate,
+    /// A placement tool: its ghost follows the finger from the first touch
+    /// and it places on lift. It needs no hold, since nothing changes
+    /// before the lift and a cancel only drops the ghost.
+    Placement,
 }
 
 #[derive(Debug, Default)]
@@ -75,6 +92,7 @@ enum Mode {
         start: Point,
         path: Vec<Point>,
     },
+    Placement,
     Stroke,
     Scoop,
     #[default]
@@ -163,7 +181,7 @@ impl Touch {
                 self.down(id, point, density, at, start, emit);
             }
             TouchEvent::Move { id, point } => self.moved(id, point, at, emit),
-            TouchEvent::Up { id, .. } => self.up(id, emit),
+            TouchEvent::Up { id, point } => self.up(id, point, emit),
             TouchEvent::Cancel | TouchEvent::Tick => {}
         }
     }
@@ -182,6 +200,11 @@ impl Touch {
         }
         self.fingers.push((id, point));
         match self.fingers.as_slice() {
+            [_] if start == StrokeStart::Placement => {
+                self.start = start;
+                self.mode = Mode::Placement;
+                emit(TouchAction::BeginPlacement(point));
+            }
             [_] => {
                 self.commit_at = at + COMMIT_DELAY;
                 self.start = start;
@@ -214,10 +237,10 @@ impl Touch {
                         self.mode = Mode::Scoop;
                         emit(TouchAction::Press(Button::Secondary, centre));
                     }
-                    _ => {}
+                    _ => self.cancel_placement(&mut emit),
                 }
             }
-            _ => {}
+            _ => self.cancel_placement(emit),
         }
     }
 
@@ -251,6 +274,7 @@ impl Touch {
             _ => None,
         };
         match &mut self.mode {
+            Mode::Placement => emit(TouchAction::MovePlacement(point)),
             Mode::Held { button, path, .. } => {
                 let sample = match *button {
                     Button::Primary => Some(point),
@@ -272,18 +296,30 @@ impl Touch {
         }
     }
 
-    fn up(&mut self, id: PointerId, mut emit: impl FnMut(TouchAction)) {
+    fn up(&mut self, id: PointerId, point: Point, mut emit: impl FnMut(TouchAction)) {
         let Some(index) = self.fingers.iter().position(|&(finger, _)| finger == id) else {
             return;
         };
         self.fingers.remove(index);
-        if let Mode::Pending { start, .. } = self.mode {
-            emit(TouchAction::Press(Button::Primary, start));
-            emit(TouchAction::Release(Button::Primary));
-        } else {
-            // The system didn't claim a quick flick before it lifted: it's the tank's.
-            self.commit(&mut emit);
-            self.end_stroke(&mut emit);
+        match self.mode {
+            Mode::Pending { start, .. } => {
+                emit(TouchAction::Press(Button::Primary, start));
+                emit(TouchAction::Release(Button::Primary));
+            }
+            Mode::Placement => {
+                emit(TouchAction::MovePlacement(point));
+                emit(TouchAction::Release(Button::Primary));
+            }
+            Mode::Held { .. } | Mode::Stroke | Mode::Scoop => {
+                // The system didn't claim a quick flick before it lifted: it's the tank's.
+                self.commit(&mut emit);
+                match self.mode {
+                    Mode::Stroke => emit(TouchAction::Release(Button::Primary)),
+                    Mode::Scoop => emit(TouchAction::Release(Button::Secondary)),
+                    _ => {}
+                }
+            }
+            Mode::Done => {}
         }
         self.mode = Mode::Done;
         if self.fingers.is_empty() {
@@ -305,11 +341,12 @@ impl Touch {
         }
     }
 
-    fn end_stroke(&self, mut emit: impl FnMut(TouchAction)) {
-        match self.mode {
-            Mode::Stroke => emit(TouchAction::Release(Button::Primary)),
-            Mode::Scoop => emit(TouchAction::Release(Button::Secondary)),
-            _ => {}
+    /// An extra finger or a system margin abandons the placement. Keep
+    /// tracking the contacts until they lift so the gesture cannot restart.
+    pub fn cancel_placement(&mut self, emit: impl FnOnce(TouchAction)) {
+        if matches!(self.mode, Mode::Placement) {
+            self.mode = Mode::Done;
+            emit(TouchAction::Leave);
         }
     }
 }
@@ -449,6 +486,10 @@ pub fn hud_area(safe: HudInsets, gestures: HudInsets) -> HudInsets {
         bottom: safe.bottom.max(gestures.bottom),
         ..safe
     }
+}
+
+fn inside_edges(point: Point, edges: HudInsets, size: (u32, u32)) -> bool {
+    inside_sides(point, edges, size) || inside_bands(point, edges, size)
 }
 
 /// Inside the left or right margin, where the system takes the back gesture.
@@ -992,7 +1033,9 @@ mod tests {
     fn a_finger_that_starts_clear_may_wander_into_an_edge_and_a_cancel_forgets_the_rest() {
         let mut filter = EdgeFilter::default();
         assert!(admits(&mut filter, down(1, (500.0, 500.0))));
-        assert!(admits(&mut filter, moved(1, (5.0, 500.0))));
+        let edge_move = moved(1, (5.0, 500.0));
+        assert!(edge_move.in_system_edge(EDGES, SURFACE));
+        assert!(admits(&mut filter, edge_move));
         assert!(admits(
             &mut filter,
             TouchEvent::Up {

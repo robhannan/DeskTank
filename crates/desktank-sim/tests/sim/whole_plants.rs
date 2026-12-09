@@ -674,7 +674,7 @@ fn clicking_places_a_whole_plant_with_a_ghost_and_a_flip() {
     assert_eq!(t.preview(&w), None, "no brush ring");
     let shown = t.plant_ghost(&w).unwrap();
     assert!(shown.fits);
-    assert_eq!(shown.stage, PlantStage::Mature);
+    assert_eq!(shown.start, PlantStart::Mature);
     assert_eq!(
         shown,
         ghost(&w, "rotala", PlantStage::Mature, 60, 30, false)
