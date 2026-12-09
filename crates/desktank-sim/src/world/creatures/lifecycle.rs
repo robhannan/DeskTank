@@ -366,6 +366,14 @@ impl World {
             .is_some()
     }
 
+    /// Sets a creature's satiety in life ticks, capped at a full stomach.
+    /// Returns whether it exists.
+    pub fn set_creature_satiety(&mut self, id: CreatureId, satiety: u16) -> bool {
+        self.creature_mut(id)
+            .map(|c| c.satiety = satiety.min(super::FULL))
+            .is_some()
+    }
+
     /// Sets a creature's age in ticks (its growth is left as it is), as a
     /// host's debug tools or tests do. Returns whether it exists.
     pub fn set_creature_age(&mut self, id: CreatureId, age: u32) -> bool {

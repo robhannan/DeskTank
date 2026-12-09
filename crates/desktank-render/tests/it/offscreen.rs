@@ -1957,9 +1957,11 @@ fn the_inspect_card_shows_need_meters_in_two_columns_or_one() {
     tank.set_saver_mode(true);
     tank.set_inspected(Some(desktank_render::Inspected::Creature(ids[0])));
     // Let the initial satiety drain so a single bite shows a critical bar.
+    tank.world_mut().set_time_ratio(15.0);
     for _ in 0..90 * desktank_sim::TICKS_PER_SECOND {
         tank.step();
     }
+    tank.world_mut().set_time_ratio(1.0);
     let (x, y) = tank.world().creature(ids[0]).unwrap().centre();
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     tank.world_mut()

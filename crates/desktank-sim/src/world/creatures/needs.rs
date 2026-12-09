@@ -280,7 +280,8 @@ const GAVE_UP_COURT_BIT: u8 = 8;
 /// fills in 35 minutes) and a female that is ready again is also eager.
 const URGE_REST_SHARE: u32 = 4;
 /// The most a fed creature may want to eat, in the units of
-/// [`appetite`], and still have a mind to breed.
+/// [`appetite`], and still have a mind to breed. This needs at least 17%
+/// satiety, so a full fish stays fed for nearly 25 minutes of life.
 const COURT_FED: u64 = 50;
 /// How close a courting creature must keep to its mate to count as
 /// courting, in body lengths of its own (at least [`COURT_MIN_REACH`] cells).
@@ -954,8 +955,8 @@ fn satiety_percent(c: &Creature) -> u8 {
 /// Satiety is a stock, but a flake is a small meal. The first bite's worth
 /// of satiety counts three times as much towards feeling fed as the rest, so
 /// a fish that has just eaten one flake gives the next little attention and
-/// recovers its appetite over the half-minute the bite lasts. It reads only
-/// the stored satiety, so a repeated feeding needs no extra saved state.
+/// recovers its appetite over the 7½ minutes of life the bite lasts. The
+/// stored satiety is enough to track this across repeated feedings.
 fn appetite(c: &Creature) -> u64 {
     const {
         assert!(BITE as u64 * 4 == FULL as u64);
@@ -1030,9 +1031,8 @@ impl World {
         .collect()
     }
 
-    /// Whether `c` is fit to breed: healthy and well fed (the conditions a
-    /// female needs to conceive, and that it isn't hungry), free, and awake.
-    /// Maturity and rest are asked separately.
+    /// Whether `c` is healthy, well fed, free and awake enough to court.
+    /// Maturity and rest are checked separately.
     pub(super) fn fit_to_breed(&self, c: &Creature) -> bool {
         c.stress == 0
             && c.energy >= ENERGY_RESERVE / 2
@@ -2331,6 +2331,7 @@ mod tests {
         };
         for seed in [1, 2, 3, 7] {
             let (mut world, fish) = oto_ledge_tank(seed, &[slab], (128, 39), (99, 77));
+            world.creature_mut(fish).unwrap().satiety = 0;
             // Within a bounded time it drops the food and stops foraging.
             let gave_up = (0..FORAGE_GIVE_UP + 600).find(|_| {
                 world.tick();
@@ -2814,7 +2815,7 @@ mod tests {
     }
 
     #[test]
-    fn a_flake_takes_the_edge_off_a_starving_fish_for_about_half_a_minute() {
+    fn a_flake_takes_the_edge_off_a_starving_fish() {
         let (world, ids) = tank(&[(40, 160)]);
         let c = world.creature(ids[0]).unwrap();
         let at = |satiety| {
@@ -2829,6 +2830,51 @@ mod tests {
         assert!(at(BITE / 2) > at(BITE) && at(BITE / 2) < at(0));
         assert!(at(BITE) - at(BITE + BITE / 2) < at(BITE / 2) - at(BITE));
         assert!((0..=FULL).step_by(7).map(at).is_sorted_by(|a, b| a >= b));
+    }
+
+    #[test]
+    fn a_full_meal_wears_off_over_thirty_minutes_of_life() {
+        let (mut world, ids) = tank(&[(40, 160)]);
+        let id = ids[0];
+        let fish = world.creature_mut(id).unwrap();
+        fish.satiety = 0;
+        for _ in 0..4 {
+            World::feed_bite(fish, 100);
+        }
+        assert_eq!(readings(&world, id)[0], 100);
+        assert!(!world.creature(id).unwrap().hungry());
+
+        // Use the normal life clock at 10×. Each second simulated here
+        // counts for ten seconds of satiety.
+        world.set_time_ratio(10.0);
+        let mut advance = |from, to| {
+            for _ in from..to {
+                world.tick();
+            }
+            let fish = world.creature(id).unwrap();
+            (
+                readings(&world, id)[0],
+                fish.hungry(),
+                world.fit_to_breed(fish),
+            )
+        };
+        assert_eq!(advance(0, 240), (93, false, true)); // 2 minutes
+        assert_eq!(advance(240, 899), (75, false, true)); // Just before 7½ minutes
+        assert_eq!(advance(899, 900), (75, true, true)); // One bite now fits.
+        assert_eq!(advance(900, 2640), (26, true, true)); // 22 minutes
+        assert_eq!(advance(2640, 3600), (0, true, false)); // 30 minutes
+    }
+
+    #[test]
+    fn satiety_round_trips_up_to_a_full_stomach() {
+        let (mut world, ids) = tank(&[(40, 160)]);
+        let id = ids[0];
+        for (saved, expected) in [(2400, 2400), (FULL, FULL), (u16::MAX, FULL)] {
+            world.creature_mut(id).unwrap().satiety = saved;
+            let bytes = save::encode(&world);
+            let loaded = save::decode(&bytes, MaterialTable::builtin().unwrap()).unwrap();
+            assert_eq!(loaded.creature(id).unwrap().satiety, expected);
+        }
     }
 
     #[test]
@@ -2848,7 +2894,7 @@ mod tests {
         for seed in 1..64 {
             assert_eq!(choose(0, seed), Action::Forage, "hungry, seed {seed}");
             assert_eq!(choose(BITE, seed), Action::School, "fed, seed {seed}");
-            // A little over twenty seconds later the bite has worn off and
+            // Six minutes of life later most of the bite has worn off and
             // food that is still there draws it again.
             assert_eq!(choose(BITE / 5, seed), Action::Forage, "later, seed {seed}");
         }
@@ -2874,7 +2920,7 @@ mod tests {
 
         let before = readings(&loaded, ids[0]);
         let position = loaded.creature_body(loaded.creature(ids[0]).unwrap());
-        loaded.catch_up(10);
+        loaded.catch_up(30);
         let after = readings(&loaded, ids[0]);
         assert!(after[0] < before[0]);
         assert_eq!(before[1], after[1]);

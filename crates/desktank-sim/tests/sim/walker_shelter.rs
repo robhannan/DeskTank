@@ -232,7 +232,8 @@ fn fed_walkers_that_climb_back_to_their_terrace_stay_there() {
     let (all, back) = tally
         .iter()
         .fold((0, 0), |(a, b), (_, climbs, back)| (a + climbs, b + back));
-    assert!(all >= 100, "only {all} climbs: {tally:?}");
+    // Longer satiety means fewer food trips down and fewer climbs back up.
+    assert!(all >= 90, "only {all} climbs: {tally:?}");
     assert!(
         10 * back < all,
         "{back} of {all} climbs came back: {tally:?}"

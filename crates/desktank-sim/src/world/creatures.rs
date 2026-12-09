@@ -133,20 +133,20 @@ pub const MAX_CREATURE_CAP: usize = 128;
 
 /// One cell in fixed point.
 const ONE: i32 = 256;
-/// Satiety a full creature has, in ticks (2 minutes).
-#[allow(clippy::cast_possible_truncation)] // 2400
-const FULL: u16 = 120 * TICKS_PER_SECOND as u16;
-/// Satiety one food cell gives, in ticks (30 seconds). A creature is hungry
+/// Satiety a full creature has, in life ticks (30 minutes at ratio 1).
+#[allow(clippy::cast_possible_truncation)] // 20 ticks/s, 36,000 ticks total
+const FULL: u16 = 30 * 60 * TICKS_PER_SECOND as u16;
+/// Satiety one food cell gives, in life ticks (7½ minutes). A creature is hungry
 /// while another bite fits.
-#[allow(clippy::cast_possible_truncation)] // 600
-const BITE: u16 = 30 * TICKS_PER_SECOND as u16;
+const BITE: u16 = FULL / 4;
 /// A hungry creature looks for closer food every this many ticks.
 const SEARCH_EVERY: u64 = 10;
 /// The most rows a bottom walker climbs onto the bed of the band behind its
 /// own: the step of a layered bank is a band's rows of grain, 10 to 13 in
 /// the default tank.
 const BAND_CLIMB: i32 = 16;
-/// Slower searches for food behind obstacles after giving up on a meal.
+/// World ticks between searches for food behind obstacles after giving up
+/// on a meal.
 const FOOD_RETRY_EVERY: u64 = 5 * TICKS_PER_SECOND as u64;
 /// How far a creature notices food, in cells.
 const FOOD_SENSE: i64 = 160;
@@ -193,9 +193,9 @@ const DODGE_TICKS: u16 = TICKS_PER_SECOND as u16;
 /// Ticks a crawler foraging for food may go without getting any closer to
 /// it before it may take its scheduled swim there (10 s).
 const FORAGE_SWIM_AFTER: u32 = 10 * TICKS_PER_SECOND;
-/// Ticks without getting closer before a foraging crawler gives that food up
-/// and goes back to grazing (60 s: longer than the way round a tall rock,
-/// which only gets closer on the far side).
+/// World ticks without getting closer before a foraging crawler gives that
+/// food up and goes back to grazing. A minute gives it time to go around a
+/// tall rock, where it only gets closer on the far side.
 const FORAGE_GIVE_UP: u32 = 60 * TICKS_PER_SECOND;
 
 /// What [`World::try_move`] did.
@@ -309,8 +309,8 @@ pub struct Creature {
     eaten: u32,
     /// Ticks lived (T9).
     age: u32,
-    /// Ticks of growth towards maturity: a tick a tick while well fed,
-    /// slower or not at all while hungry; at most the species' maturity.
+    /// Ticks of growth towards maturity, at most the species' maturity.
+    /// Growth slows or stops when the energy reserve is low.
     growth: u32,
     /// Stored energy in ticks, at most [`ENERGY_RESERVE`]; it starves at 0.
     energy: u32,
@@ -1526,7 +1526,7 @@ impl World {
                 dodging: c.dodging,
                 stray,
                 retarget: c.retarget,
-                satiety: c.satiety,
+                satiety: c.satiety.min(FULL),
                 food: c.food,
                 ignore: c.ignore,
                 facing_left: c.facing_left,

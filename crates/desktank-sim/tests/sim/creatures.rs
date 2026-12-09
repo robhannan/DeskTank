@@ -358,7 +358,7 @@ fn creatures_eat_until_full_and_only_their_diet() {
     let mut w = world(96, 64, 3);
     sand_bed(&mut w, 6);
     let tetra = w.add_creature(species(&w, "neon_tetra"), 48, 40).unwrap();
-    w.catch_up(90);
+    assert!(w.set_creature_satiety(tetra, 0));
     // Wafers sink past the tetra, which doesn't eat them.
     let wafer = id(&w, "algae_wafer");
     w.paint(48, 30, 2, wafer, Brush::Pour).unwrap();
@@ -373,7 +373,8 @@ fn creatures_eat_until_full_and_only_their_diet() {
     let c = w.creature(tetra).unwrap();
     assert_eq!(c.eaten(), 4);
     assert!(!c.hungry());
-    // 30 s later another bite fits.
+    // Advance the life clock at 15× so another bite fits after at most 30 s.
+    w.set_time_ratio(15.0);
     run(&mut w, 30 * TICKS_PER_SECOND + 200);
     assert_eq!(w.creature(tetra).unwrap().eaten(), 5);
 }
@@ -969,6 +970,8 @@ fn shrimp_graze_a_pane_and_return_to_the_bed() {
             }
         }
         let shrimp = w.add_creature(species(&w, name), 43, 56).unwrap();
+        // Let it digest between scheduled pane trips.
+        w.set_time_ratio(15.0);
         let mut on_pane = 0;
         let mut nibbles = 0;
         let mut departures = 0;
@@ -1193,9 +1196,7 @@ fn grazing_removes_food_or_coat_and_updates_the_ecosystem() {
             let mut w = world(128, 64, 7);
             sand_bed(&mut w, 6);
             let grazer = w.add_creature(species(&w, name), 40, 54).unwrap();
-            w.set_time_ratio(desktank_sim::MAX_TIME_RATIO);
-            w.catch_up(1);
-            w.set_time_ratio(1.0);
+            assert!(w.set_creature_satiety(grazer, 0));
             if meal == "algae" {
                 for x in 34..46 {
                     assert!(w.set_algae_coat(x, 58, 4));
@@ -1518,6 +1519,8 @@ fn shrimp_spend_time_above_a_fed_bed() {
         w.fill_rect(rect(81, 73, 100, 74), food, Brush::Replace)
             .unwrap();
         let shrimp = w.add_creature(species(&w, name), 39, 72).unwrap();
+        // Fit repeated feeding and foraging cycles into the observation.
+        w.set_time_ratio(15.0);
         let floor = w.height() - 6;
         let (mut off_bed, mut on_face, mut off_pane) = (0, 0, 0);
         let (mut eaten, mut film_bites) = (0, 0);
@@ -1629,6 +1632,7 @@ fn hungry_shrimp_climb_a_rock_face_to_algae_and_drift_back_down() {
             assert!(w.set_algae_coat(70, y, 4));
         }
         let shrimp = w.add_creature(species(&w, name), 40, 72).unwrap();
+        w.set_time_ratio(15.0);
         let floor = w.height() - 6;
         let (mut held, mut high_bites, mut eaten, mut landed) = (0, 0, 0, false);
         for _ in 0..120 * TICKS_PER_SECOND {
@@ -1665,7 +1669,7 @@ fn otocinclus_crawls_to_an_algae_film_on_a_rock_and_grazes_it() {
         .unwrap();
     w.set_anchored(w.body_at(76, 60).unwrap(), true);
     let oto = w.add_creature(species(&w, "otocinclus"), 20, 72).unwrap();
-    w.catch_up(90);
+    assert!(w.set_creature_satiety(oto, 0));
     // Diatoms (variety 2, which it grazes in full bites) on the rock's left
     // face and top, about 45 cells from the start.
     for y in 50..66 {
