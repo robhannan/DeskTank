@@ -10,13 +10,14 @@
 //! then at what its needs chose (`needs::Action`), and falls back on how it
 //! moves (a swimmer swims, a crawler crawls, one that isn't moving rests)
 //! for species without needs and for a creature whose needs chose nothing.
-//! Each air label follows the branch of steering that takes effect (see
-//! `breathing`): going up only with a gap to rise through, breathing at the
-//! surface only with its body at it.
+//! The air, chase and skim labels follow the branch of steering that
+//! actually set the creature's target this tick, not a guess from the timers
+//! (a frog held off the surface by the cursor isn't going up for air).
 //!
 //! What it can't read it is told: a creature keeps a [`Doing`], the tick of
-//! its last bite and whether it is in the bed, which the update sets and
-//! nothing in the simulation reads (it is neither saved nor hashed).
+//! its last bite, whether it is in the bed and which branch of steering set
+//! its target, which the update sets and nothing in the simulation reads
+//! (it is neither saved, hashed nor compared).
 
 use super::needs::Action;
 use super::{Creature, Kind, TICKS_PER_SECOND, World, Zone};
@@ -34,14 +35,47 @@ pub(super) enum Bite {
     Graze,
 }
 
-/// What a creature last did, only to word its Activity.
+/// The branch of steering that set a creature's target this tick, for the
+/// branches that change what it is doing; everything else is `Other`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Steer {
+    /// Steering didn't set a target (yet) this tick.
+    #[default]
+    None,
+    /// Steering away from the cursor.
+    Cursor,
+    /// Swimming to a gap in the surface for a breath.
+    Rise,
+    /// Skimming the surface for floating food after a breath.
+    Skim,
+    /// Heading for a quarry (prey or an intruder).
+    Chase,
+    /// Any other branch.
+    Other,
+}
+
+/// What a creature last did, only to word its Activity. It is display-only:
+/// nothing in the simulation reads it, it is not saved or hashed, and two
+/// creatures are equal whatever they were doing.
+#[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Doing {
     /// The tick of its last bite, and how it took it.
-    bite: Option<(u64, Bite)>,
-    /// In the bed (see `bottom`), as of its last update.
-    pub(super) buried: bool,
+    pub(super) bite: Option<(u64, Bite)>,
+    /// In the bed (see `bottom`), as of its last update; `None` when not
+    /// known (new, loaded or carried by the net), when the card works it
+    /// out from the creature's place.
+    pub(super) buried: Option<bool>,
+    /// Which branch of steering set its target this tick.
+    pub(super) steer: Steer,
 }
+
+impl PartialEq for Doing {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Doing {}
 
 impl Doing {
     /// Notes a bite taken at `tick`.
@@ -157,9 +191,9 @@ struct Facts {
     asleep: bool,
     afraid: bool,
     chase: Option<Chase>,
-    /// Steering to the surface for a breath, with a gap to rise through.
+    /// Steering took it to a gap in the surface for a breath.
     rising: bool,
-    /// Within its skim of the surface, with its body at it.
+    /// Steering has it skimming the surface, with its body at it.
     skimming: bool,
     /// Its last bite, if lately.
     bite: Option<Bite>,
@@ -201,13 +235,15 @@ fn resolve(f: Facts) -> Activity {
         Some(Chase::Rival) => return Activity::ChasingRival,
         None => {}
     }
-    if f.skimming {
-        return Activity::BreathingAtSurface;
-    }
+    // A bite outranks the optional skim: a fish that took a flake at the
+    // surface is eating, not just breathing.
     match f.bite {
         Some(Bite::Eat) => return Activity::Eating,
         Some(Bite::Graze) => return Activity::Grazing,
         None => {}
+    }
+    if f.skimming {
+        return Activity::BreathingAtSurface;
     }
     match f.action {
         Action::Surface => Activity::GoingUpForAir,
@@ -273,26 +309,31 @@ impl World {
         // 0 means free (not held up to the first tick).
         let held = c.held_until != 0 && c.held_until >= self.tick;
         let suffocating = self.out_of_air(k, c);
-        let (burrowed, asleep, afraid) = (c.doing.buried, c.asleep, c.fear > 0);
+        let burrowed = k.burrow_every > 0
+            && c.doing
+                .buried
+                .unwrap_or_else(|| self.covered(k, c) == Some(true));
+        let (asleep, afraid) = (c.asleep, c.fear > 0);
         // What outranks the rest is settled first: the rest isn't worked out
         // for a creature that one of these decides.
         let overridden = held || suffocating || burrowed || asleep || afraid;
+        let steer = c.doing.steer;
         Facts {
             held,
             suffocating,
             burrowed,
             asleep,
             afraid,
-            // Steering takes a due breath before a chase, but only a species
-            // that breathes air at the surface and has somewhere to rise.
-            rising: !overridden && self.rising_for_air(k, c),
-            chase: if overridden {
+            // What steering did this tick: it takes a due breath before a
+            // chase, and the cursor before either.
+            rising: !overridden && steer == Steer::Rise,
+            chase: if overridden || steer != Steer::Chase {
                 None
             } else {
                 self.chasing_prey(k, c)
                     .map(|prey| if prey { Chase::Prey } else { Chase::Rival })
             },
-            skimming: !overridden && self.skimming(k, c) && self.at_air(c),
+            skimming: !overridden && steer == Steer::Skim && self.at_air(c),
             bite: c
                 .doing
                 .bite
@@ -309,21 +350,6 @@ impl World {
             gait,
             moving: (c.vx, c.vy) != (0, 0),
         }
-    }
-
-    /// Whether `c` is steering to the surface for a breath that is due: it
-    /// breathes air, must go up now (see [`World::must_surface`]; a fish
-    /// with air to spare is sent by its needs instead), is in a search
-    /// window and not yet at the air, and the water has a gap to rise
-    /// through. `air_target` in steering takes it on those terms.
-    fn rising_for_air(&self, k: &Kind, c: &Creature) -> bool {
-        k.breathes_air
-            && !k.gulps_air
-            && self.tick >= c.next_breath
-            && self.must_surface(k, c)
-            && self.seeking_air(k, c)
-            && !self.creatures.gaps.is_empty()
-            && !self.at_air(c)
     }
 }
 
@@ -471,13 +497,14 @@ mod tests {
             (|f| f.burrowed = false, Activity::Sleeping),
             (|f| f.asleep = false, Activity::Fleeing),
             // An urgent rise for air overrides a chase (steering leaves its
-            // quarry set), which outranks a skim and a bite.
+            // quarry set), which outranks a bite, which outranks the
+            // optional skim.
             (|f| f.afraid = false, Activity::GoingUpForAir),
             (|f| f.rising = false, Activity::Hunting),
             (|f| f.chase = Some(Chase::Rival), Activity::ChasingRival),
-            (|f| f.chase = None, Activity::BreathingAtSurface),
-            (|f| f.skimming = false, Activity::Eating),
-            (|f| f.bite = None, Activity::LookingForFood),
+            (|f| f.chase = None, Activity::Eating),
+            (|f| f.bite = None, Activity::BreathingAtSurface),
+            (|f| f.skimming = false, Activity::LookingForFood),
         ];
         let mut facts = CALM;
         busy(&mut facts);
@@ -524,7 +551,7 @@ mod tests {
 
     mod in_a_world {
         use super::super::super::breathing::URGENT;
-        use super::super::super::{CreatureId, Creatures, FULL};
+        use super::super::super::{CreatureId, Creatures, FULL, ONE};
         use super::*;
         use crate::grid::Rect;
         use crate::{MaterialTable, SpeciesTable, WorldConfig};
@@ -623,12 +650,15 @@ mod tests {
         fn a_breather_skims_with_its_body_at_the_surface_goes_up_when_overdue_and_suffocates() {
             let mut world = tank(&[]);
             let id = add(&mut world, "betta", 100, 6);
-            // A new air-breather has just breathed, and its body is at the air.
+            // A new air-breather has just breathed, and its body is at the air
+            // (steering has it skimming from its first tick).
+            world.tick();
             assert!(world.at_air(world.creature(id).unwrap()));
             assert_eq!(activity(&world, id), Activity::BreathingAtSurface);
             // Well after its skim, with its breath not yet due.
             let later = world.tick + 100;
             edit(&mut world, id, |c| c.next_breath = later);
+            world.tick();
             assert!(matches!(
                 activity(&world, id),
                 Activity::Swimming | Activity::Resting
@@ -692,10 +722,67 @@ mod tests {
             overdue(&mut world, id, URGENT);
             edit(&mut world, id, |c| c.quarry = Some(rival));
             assert_eq!(activity(&world, id), Activity::GoingUpForAir);
-            // With its breath not due, the same chase is a chase.
+            // With its breath not due, steering takes the chase instead.
             let later = world.tick + 100;
-            edit(&mut world, id, |c| c.next_breath = later);
+            edit(&mut world, id, |c| {
+                c.next_breath = later;
+                c.doing.steer = Steer::Chase;
+            });
             assert_eq!(activity(&world, id), Activity::ChasingRival);
+        }
+
+        #[test]
+        fn an_overdue_frog_the_cursor_holds_off_is_not_going_up_for_air() {
+            let mut world = tank(&[]);
+            let id = add(&mut world, "african_dwarf_frog", 100, 90);
+            overdue(&mut world, id, URGENT);
+            assert_eq!(activity(&world, id), Activity::GoingUpForAir);
+            // The cursor held just above it: steering avoids it before it
+            // surfaces, so the frog stays on the floor.
+            let (x, y) = {
+                let c = world.creature(id).unwrap();
+                (c.x, c.y)
+            };
+            world.creatures.cursor = Some((x, y - 4 * ONE));
+            for _ in 0..40 {
+                world.tick();
+                assert_ne!(activity(&world, id), Activity::GoingUpForAir);
+                assert_ne!(activity(&world, id), Activity::BreathingAtSurface);
+            }
+            assert!(world.creature(id).unwrap().y >= y - 6 * crate::world::creatures::ONE);
+            // Once the cursor is gone it goes up again.
+            world.creatures.cursor = None;
+            world.tick();
+            assert_eq!(activity(&world, id), Activity::GoingUpForAir);
+        }
+
+        #[test]
+        fn a_bite_at_the_surface_is_eating_not_just_breathing() {
+            let mut world = tank(&[]);
+            let id = add(&mut world, "betta", 100, 6);
+            world.tick();
+            assert_eq!(activity(&world, id), Activity::BreathingAtSurface);
+            let now = world.tick;
+            edit(&mut world, id, |c| c.doing.bitten(now, Bite::Eat));
+            assert_eq!(activity(&world, id), Activity::Eating);
+            // Once the bite is over, the skim shows again.
+            let tick = world.tick + BITE_WINDOW + 1;
+            world.tick = tick;
+            let later = tick + 100;
+            edit(&mut world, id, |c| c.next_breath = later);
+            assert_ne!(activity(&world, id), Activity::Eating);
+        }
+
+        #[test]
+        fn a_creature_carried_out_of_the_bed_is_no_longer_burrowing() {
+            let mut world = tank(&[]);
+            let id = add(&mut world, "kuhli_loach", 100, 90);
+            edit(&mut world, id, |c| c.doing.buried = Some(true));
+            assert_eq!(activity(&world, id), Activity::Burrowing);
+            assert!(world.hold_creature(id));
+            assert!(world.move_creature(id, 100, 40));
+            world.release_creature(id);
+            assert_ne!(activity(&world, id), Activity::Burrowing);
         }
 
         #[test]
@@ -814,9 +901,9 @@ mod tests {
         fn a_burrower_in_the_bed_is_burrowing_and_one_out_of_it_is_not() {
             let mut world = tank(&[]);
             let id = add(&mut world, "kuhli_loach", 100, 90);
-            edit(&mut world, id, |c| c.doing.buried = true);
+            edit(&mut world, id, |c| c.doing.buried = Some(true));
             assert_eq!(activity(&world, id), Activity::Burrowing);
-            edit(&mut world, id, |c| c.doing.buried = false);
+            edit(&mut world, id, |c| c.doing.buried = Some(false));
             assert_ne!(activity(&world, id), Activity::Burrowing);
         }
 

@@ -389,7 +389,7 @@ impl World {
     /// Whether loose substrate overlaps `c`'s body (`Some(false)`: nothing
     /// does). `None` if anything else it can't swim through does, or it
     /// sticks out of the grid.
-    fn covered(&self, k: &Kind, c: &Creature) -> Option<bool> {
+    pub(super) fn covered(&self, k: &Kind, c: &Creature) -> Option<bool> {
         let b = super::body(k, c.turn, c.x, c.y, self.width, self.height)?;
         let mut covered = false;
         for row in b.y0..b.y1 {
@@ -890,7 +890,7 @@ mod tests {
             // The card words a dig-in from the flag the update keeps, with
             // no scan of the bed.
             if w.sunk_depth(c) >= ONE {
-                assert!(c.doing.buried, "buried loach at tick {}", w.tick);
+                assert!(c.doing.buried == Some(true), "buried loach at tick {}", w.tick);
                 assert_eq!(w.creature_activity(c), crate::Activity::Burrowing);
             }
             changed |= cells(&w) != before;

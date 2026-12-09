@@ -1256,6 +1256,9 @@ impl World {
             // Carried, not swum: its roaming extent goes with it.
             c.needs.carry_extent((c.x, c.y), (fx, fy), limits);
             (c.x, c.y, c.vx, c.vy) = (fx, fy, 0, 0);
+            // Carried out of the bed (or into it): not known until the next
+            // update, so the card works it out from where it is.
+            c.doing.buried = None;
             c.held_until = c.held_until.max(tick + HOLD_TICKS);
         }
         self.creatures.version += 1;
@@ -1928,12 +1931,17 @@ impl World {
         if c.held_until >= self.tick {
             return false;
         }
+        // Steering sets this again if it runs (display only, see `activity`).
+        c.doing.steer = activity::Steer::None;
         // A burrower in the bed digs, holds or digs out, and does nothing
-        // else (see `bottom`).
+        // else (see `bottom`). Whether it is in the bed is copied to `doing`
+        // only for display; the simulation reads the local.
+        let mut buried = false;
         if k.burrow_every > 0 {
-            c.doing.buried = self.burrow(&k, c, c.hungry());
+            buried = self.burrow(&k, c, c.hungry());
+            c.doing.buried = Some(buried);
         }
-        if c.doing.buried {
+        if buried {
             c.satiety = c.satiety.saturating_sub(self.hunger_step());
             c.pitch = 0;
             return (c.x, c.y) != (before.0, before.1);

@@ -47,6 +47,7 @@
 //! An obligate breather adds no state: the phases and the Air bar follow
 //! from the saved `next_breath`.
 
+use super::activity::Steer;
 use super::needs::{Action, PERCENT};
 use super::quirks::salt;
 use super::{Creature, Kind, ONE, TICKS_PER_SECOND, World, centre_of, to_i64};
@@ -339,11 +340,15 @@ impl World {
         seek: bool,
     ) -> Option<(i32, i32, i32)> {
         if self.tick >= c.next_breath && !self.breathe(k, c) {
-            return if seek && self.seeking_air(k, c) {
+            let target = if seek && self.seeking_air(k, c) {
                 self.gap_target(k, c)
             } else {
                 None
             };
+            if target.is_some() {
+                c.doing.steer = Steer::Rise;
+            }
+            return target;
         }
         // A skim is optional: a chase (an intruder to drive off, prey)
         // breaks it off.
@@ -351,6 +356,7 @@ impl World {
             let tx = c
                 .food
                 .map_or(c.tx, |i| centre_of(to_i64(i as usize % self.width)));
+            c.doing.steer = Steer::Skim;
             return Some((tx, c.y - ONE, k.top));
         }
         None
