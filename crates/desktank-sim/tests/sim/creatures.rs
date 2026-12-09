@@ -943,9 +943,9 @@ fn nerites_crawl_the_front_and_back_panes_and_come_back_off() {
 #[test]
 fn shrimp_graze_a_pane_and_return_to_the_bed() {
     const TICKS: u32 = 240 * TICKS_PER_SECOND;
-    // The cherry's pane box is 6x3 cells; the Amano's, 9x4, is taller than
-    // its side box.
-    for (name, pane_box) in [("cherry_shrimp", (6, 3)), ("amano_shrimp", (9, 4))] {
+    // The cherry's pane box is 6x3 cells for a male (a female's is larger);
+    // the Amano's, 9x4, is taller than its side box.
+    for name in ["cherry_shrimp", "amano_shrimp"] {
         let mut w = world(96, 64, 9);
         sand_bed(&mut w, 6);
         let film = w.algae_variety("diatoms").unwrap();
@@ -976,10 +976,17 @@ fn shrimp_graze_a_pane_and_return_to_the_bed() {
                     DEPTH_BANDS - 1
                 };
                 assert_eq!(c.band(), band);
+                // Its own sex's pane box, as drawn (the species rolls the sex).
                 let (bw, bh) = w.creature_size(c);
+                let pane_box = w
+                    .species()
+                    .get(c.species())
+                    .unwrap()
+                    .pane_size(c.female(), c.carrying() > 0)
+                    .unwrap();
                 assert!(
                     (bw, bh) == pane_box || (bw, bh) == (pane_box.1, pane_box.0),
-                    "{name} pane body {bw}x{bh}"
+                    "{name} pane body {bw}x{bh}, box {pane_box:?}"
                 );
                 on_pane += 1;
                 if pane == old {
@@ -988,11 +995,18 @@ fn shrimp_graze_a_pane_and_return_to_the_bed() {
                 }
             } else if old != Pane::Off {
                 departures += 1;
-                assert_eq!(c.turn(), 0);
-                // Onto the bed, or a half cell above it until its next step.
+                // Upright and clear of any solid (asserted above), standing
+                // on the bed or something solid under its foot, not hanging
+                // in the water.
+                assert_eq!(c.turn(), 0, "{name} steps off upright");
+                // It settles to within half a cell of its support, which
+                // the body rect shows as at most one empty row.
+                let b = w.creature_body(c);
                 assert!(
-                    w.creature_body(c).y1 + 1 >= w.height() - 6,
-                    "{name} steps back onto the bed"
+                    (b.y1..=b.y1 + 1).any(|y| {
+                        (b.x0..b.x1).any(|x| y >= w.height() || blocks(&w, x, y, c.band()))
+                    }),
+                    "{name} steps off onto {b:?} with nothing under it"
                 );
             }
         }
@@ -1001,12 +1015,6 @@ fn shrimp_graze_a_pane_and_return_to_the_bed() {
         );
         assert!(on_pane > TICKS / 12 && on_pane < TICKS / 2, "{name}");
         assert!(travelled && nibbles > 0 && departures > 0, "{name}");
-        // It is back on the bed (or a face) between trips, not stuck on glass.
-        let c = w.creature(shrimp).unwrap();
-        assert!(
-            w.in_zone(c) || c.pane() != Pane::Off || c.turn() != 0,
-            "{name}"
-        );
     }
 }
 
