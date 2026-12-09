@@ -913,6 +913,8 @@ mod tests {
         #[test]
         fn a_species_without_needs_is_named_by_how_it_moves() {
             let snail = include_str!("../../../../../assets/species/mystery_snail.toml")
+                // A Windows checkout may have CRLF line endings.
+                .replace("\r\n", "\n")
                 .replace("[needs]\nhunger = 165", "");
             let mut world = tank(&[&snail]);
             let id = add(&mut world, "mystery_snail", 100, 90);
