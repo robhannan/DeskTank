@@ -293,7 +293,7 @@ fn a_version_2_fixture_loads() {
     assert_at_rest_in_bands(&w);
     // Decoding is pure, so the decoded state is the same on every platform:
     // pin it, including the starting bands assigned from current species data.
-    assert_eq!(w.state_hash(), 0x9257_0b39_e0d4_a237);
+    assert_eq!(w.state_hash(), 0xafdf_d3e6_4976_ee79);
     let life = |id: u32| {
         let c = w.creatures().iter().find(|c| c.id().0 == id).unwrap();
         (c.age(), c.growth(), c.energy(), c.stress())
@@ -391,7 +391,7 @@ fn a_version_3_fixture_loads() {
     // Decoding is pure, so the decoded state is the same on every platform:
     // pin it, including the starting bands assigned from current species data.
     let hash = w.state_hash();
-    assert_eq!(hash, 0x3c6a_6aed_842f_629d);
+    assert_eq!(hash, 0x268a_0c64_a52b_f27e);
     // It carries on, and round-trips mid-pregnancy tick for tick.
     let again = save::decode(&save::encode(&w), table()).unwrap();
     assert_eq!(again.state_hash(), hash);
@@ -416,7 +416,7 @@ fn a_version_4_fixture_loads() {
     // turned its filter outlet into an internal filter, D27). Saved depths
     // for shy species are brought into their current band ranges.
     let hash = w.state_hash();
-    assert_eq!(hash, 0x0027_2922_c541_ba5b);
+    assert_eq!(hash, 0xa9dc_50b0_aa95_a0fa);
     let again = save::decode(&save::encode(&w), table()).unwrap();
     assert_eq!(again.state_hash(), hash);
     let mut again = again;
@@ -575,7 +575,7 @@ fn a_version_9_fixture_loads() {
     assert_eq!(save::check(&bytes), Ok(9));
     let mut w = save::decode(&bytes, table()).unwrap();
     // Pinned, so every platform decodes the same state.
-    assert_eq!(w.state_hash(), 0xe0b0_49d1_7e70_6418);
+    assert_eq!(w.state_hash(), 0x438f_53d3_14fa_60b9);
     let pursuit = |w: &World| -> Vec<Pursuit> {
         w.creatures()
             .iter()
@@ -616,7 +616,7 @@ fn a_version_10_fixture_loads() {
     let bytes = std::fs::read(&path).unwrap();
     assert_eq!(save::check(&bytes), Ok(10));
     let mut w = save::decode(&bytes, table()).unwrap();
-    assert_eq!(w.state_hash(), 0xb7a8_0877_f536_65d6);
+    assert_eq!(w.state_hash(), 0x1d9a_1f0f_7d24_57fc);
     // Its outlet loads as an internal filter (D27) and its legacy bubbler
     // loads as a prefab bubbler (DV7).
     assert_eq!(w.devices().count(), 2);
@@ -701,7 +701,7 @@ fn a_version_12_fixture_loads() {
     let bytes = std::fs::read(fixture(12)).unwrap();
     assert_eq!(save::check(&bytes), Ok(12));
     let mut w = save::decode(&bytes, table()).unwrap();
-    assert_eq!(w.state_hash(), 0x97fd_1a53_bd73_8783);
+    assert_eq!(w.state_hash(), 0x3306_3229_2182_ce69);
     let devices: Vec<_> = w.devices().copied().collect();
     // Internal filter + migrated legacy bubbler (DV7).
     assert_eq!(devices.len(), 2);
@@ -754,7 +754,7 @@ fn a_version_13_fixture_loads() {
     let bytes = std::fs::read(fixture(13)).unwrap();
     assert_eq!(save::check(&bytes), Ok(13));
     let mut w = save::decode(&bytes, table()).unwrap();
-    assert_eq!(w.state_hash(), 0x140a_9eb9_0a5e_c3a1);
+    assert_eq!(w.state_hash(), 0xdfe6_21a5_50f0_1413);
     let devices: Vec<_> = w.devices().copied().collect();
     assert_eq!(devices.len(), 2);
     let d = *devices

@@ -497,7 +497,9 @@ and bubblers rest on the bed.
       creature is asleep for the night and how long it stays up after
       being woken in version 15, migrating version 14 creatures awake;
       the pane each creature crawls in version 16, #371, migrating
-      version 15 creatures off the panes);
+      version 15 creatures off the panes). Version 27 (#644) uses a
+      36,000-tick satiety scale. Loading versions 1–26 multiplies
+      satiety by 15 and caps it at 36,000;
     - each floater's raft, its motion as a buoyant body (offset,
       velocity, rest ticks, awake; version 7, T6c part 2, D22; a version 6
       tank had no floaters and migrates with none);

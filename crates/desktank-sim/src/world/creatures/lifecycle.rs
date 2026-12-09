@@ -374,6 +374,17 @@ impl World {
             .is_some()
     }
 
+    /// Preserve the fraction of a full stomach from saves through v26.
+    pub(crate) fn migrate_satiety(&mut self) {
+        const LEGACY_FULL: u16 = 2_400;
+        for c in &mut self.creatures.list {
+            c.satiety = c
+                .satiety
+                .saturating_mul(super::FULL / LEGACY_FULL)
+                .min(super::FULL);
+        }
+    }
+
     /// Sets a creature's age in ticks (its growth is left as it is), as a
     /// host's debug tools or tests do. Returns whether it exists.
     pub fn set_creature_age(&mut self, id: CreatureId, age: u32) -> bool {

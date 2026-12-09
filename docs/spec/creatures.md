@@ -678,14 +678,18 @@
     shown, §2.6) and a cherry shrimp about 90. Each creature's own lifespan
     is within ±10% of its species', picked from its id and the seed.
   - **Hunger and feeding.** A full stomach holds 30 minutes of satiety
-    (36,000 life ticks). Each full bite adds a quarter of that, so after
-    a full meal it takes 7½ minutes of life before another bite fits.
+    (36,000 life ticks). A bite of ordinary food adds a quarter of that,
+    so after a full meal it takes 7½ minutes of life before another bite fits.
     The Inspect Hunger bar shows remaining satiety as a percentage. Satiety
     drains with the life clock while a creature is active, at the tank's
     time ratio. Newly added creatures and hatchlings start with three
-    bites' worth, with room to eat straight away. Easy mode uses the same
-    satiety rules. Saved satiety is stored in life ticks and capped at
-    36,000 on load, so a save from before the change keeps its remaining ticks.
+    bites' worth, with room to eat straight away. Film, glass algae and
+    corpse bites add up to 30 seconds of satiety, and sponge nibbles add
+    15 seconds. Once a full bite fits, these small bites let grazers feed
+    frequently. A grazer that fills up on ordinary food waits until another
+    full bite fits before grazing again. Easy mode uses the same satiety
+    rules. Saves from before version 27 keep the same percentage of satiety
+    when loaded on the longer timescale.
   - **Energy and growth.** A creature stores up to 8 hours of energy
     (`ENERGY_RESERVE`, in ticks); it burns a tick's worth each tick, each
     bite of food or grazed cell adds 20 minutes, and at zero it starves.

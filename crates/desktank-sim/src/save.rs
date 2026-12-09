@@ -26,7 +26,8 @@
 //! `save::v17::Save` for 17, `save::v18::Save` for 18,
 //! `save::v19::Save` for 19, `save::v20::Save` for 20, `save::v21::Save`
 //! for 21, `save::v22::Save` for 22, `save::v23::Save` for 23,
-//! `save::v24::Save` for 24, `save::v25::Save` for 25, `save::v26::Save` for 26).
+//! `save::v24::Save` for 24, `save::v25::Save` for 25, `save::v26::Save` for 26,
+//! `save::v27::Save` for 27).
 //! The grid inside it is stored
 //! as planes: material and state run-length encoded, colour noise as its
 //! difference from the noise a fresh tank has there (mostly zero runs for
@@ -140,6 +141,7 @@ pub(crate) mod v23;
 pub(crate) mod v24;
 pub(crate) mod v25;
 pub(crate) mod v26;
+pub(crate) mod v27;
 pub(crate) mod v3;
 pub(crate) mod v4;
 pub(crate) mod v5;
@@ -151,7 +153,7 @@ pub(crate) mod v9;
 /// The first eight bytes of every save.
 pub const MAGIC: [u8; 8] = *b"DeskTank";
 /// The format version [`encode`] writes.
-pub const FORMAT_VERSION: u16 = 26;
+pub const FORMAT_VERSION: u16 = 27;
 /// Envelope header size in bytes.
 pub const HEADER_LEN: usize = 20;
 /// Largest uncompressed payload a save may declare (256 MiB): bounds the
@@ -198,7 +200,7 @@ pub enum SaveError {
 /// Encodes `world` as a save file of the current [`FORMAT_VERSION`].
 #[must_use]
 pub fn encode(world: &World) -> Vec<u8> {
-    let snapshot = world.to_v26();
+    let snapshot: v27::Save = world.to_v26();
     // Serialising plain data to a Vec can't fail.
     let raw = postcard::to_allocvec(&snapshot).unwrap_or_default();
     wrap(FORMAT_VERSION, &raw)
@@ -229,7 +231,7 @@ fn wrap(version: u16, raw: &[u8]) -> Vec<u8> {
 pub fn decode(bytes: &[u8], materials: MaterialTable) -> Result<World, SaveError> {
     let (version, payload) = open(bytes)?;
     let mut world = match version {
-        26 => World::from_v26(decode_snapshot(payload)?, materials)?,
+        26 | 27 => World::from_v26(decode_snapshot::<v27::Save>(payload)?, materials)?,
         25 => World::from_v25(decode_snapshot(payload)?, materials)?,
         24 => World::from_v24(decode_snapshot(payload)?, materials)?,
         23 => World::from_v23(decode_snapshot(payload)?, materials)?,
@@ -254,6 +256,9 @@ pub fn decode(bytes: &[u8], materials: MaterialTable) -> Result<World, SaveError
     }
     if version < 17 {
         world.migrate_algae();
+    }
+    if version < 27 {
+        world.migrate_satiety();
     }
     world.adopt_legacy_bubblers();
     world.settle_loaded_shrimp_panes();
@@ -438,6 +443,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn v26_satiety_migrates_to_the_same_fraction_of_a_full_stomach() {
+        let materials = MaterialTable::builtin().unwrap();
+        let mut world = World::new(crate::WorldConfig::default(), materials.clone()).unwrap();
+        let tetra = world.species().id("neon_tetra").unwrap();
+        let fish = world.add_creature(tetra, 32, 20).unwrap();
+        for (old_ticks, new_ticks) in [
+            (0, 0),
+            (600, 9_000),
+            (1_800, 27_000),
+            (2_400, 36_000),
+            (3_000, 36_000),
+        ] {
+            assert!(world.set_creature_satiety(fish, old_ticks));
+            let old = wrap(26, &postcard::to_allocvec(&world.to_v26()).unwrap());
+            let loaded = decode(&old, materials.clone()).unwrap();
+            assert!(world.set_creature_satiety(fish, new_ticks));
+            assert_eq!(loaded.state_hash(), world.state_hash());
+
+            let bytes = encode(&loaded);
+            assert_eq!(check(&bytes), Ok(27));
+            let loaded_again = decode(&bytes, materials.clone()).unwrap();
+            assert_eq!(loaded_again.state_hash(), world.state_hash());
+        }
+    }
+
+    #[test]
     fn v25_food_loads_unbanded() {
         let materials = MaterialTable::builtin().unwrap();
         let mut world = World::new(crate::WorldConfig::default(), materials.clone()).unwrap();
@@ -500,7 +531,8 @@ mod tests {
         let old = wrap(23, &postcard::to_allocvec(&world.to_v23()).unwrap());
         // The v23 fixture has level poses, so compare both worlds at level.
         before.pitch_degrees.fill(0);
-        let level = World::from_v25(before.clone(), materials.clone()).unwrap();
+        let level = wrap(25, &postcard::to_allocvec(&before).unwrap());
+        let level = decode(&level, materials.clone()).unwrap();
         let migrated = decode(&old, materials).unwrap();
         assert_eq!(migrated.to_v24().needs, before.base.needs);
         assert_eq!(migrated.state_hash(), level.state_hash());
@@ -649,12 +681,14 @@ mod tests {
         let materials = MaterialTable::builtin().unwrap();
         let mut world = World::new(crate::WorldConfig::default(), materials.clone()).unwrap();
         let betta = world.species().id("betta").unwrap();
-        world.add_creature(betta, 32, 20).unwrap();
+        let fish = world.add_creature(betta, 32, 20).unwrap();
 
-        // A version 18 save runs at real time, and hashes as the tank did.
+        // A version 18 save restores the tank at real time with scaled satiety.
+        assert!(world.set_creature_satiety(fish, 1_800));
         let old = wrap(18, &postcard::to_allocvec(&world.to_v18()).unwrap());
         let migrated = decode(&old, materials.clone()).unwrap();
         assert!((migrated.time_ratio() - 1.0).abs() < f32::EPSILON);
+        assert!(world.set_creature_satiety(fish, 27_000));
         assert_eq!(migrated.state_hash(), world.state_hash());
         assert_eq!(check(&encode(&migrated)), Ok(FORMAT_VERSION));
 
@@ -708,7 +742,8 @@ mod tests {
         assert!(level.creatures().iter().all(|c| c.pitch_degrees() == 0));
         // v17 has no social observation. Compare the pitch hash against
         // the v18 migration of the same creatures, with the same needs.
-        let unpitched = World::from_v18(world.to_v18(), materials.clone()).unwrap();
+        let old = wrap(18, &postcard::to_allocvec(&world.to_v18()).unwrap());
+        let unpitched = decode(&old, materials.clone()).unwrap();
         assert_eq!(level.state_hash(), unpitched.state_hash());
 
         let mut saved = world.to_v18();
