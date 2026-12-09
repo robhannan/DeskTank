@@ -376,10 +376,13 @@ over the keyguard while charging).
     the brush), held to the shared `Tools` limits (0 to 24 cells), and the
     outline shows at the new size between the fingers. Fingers that instead
     move across the screen together by the slop still scoop (starting where
-    they landed), and two that lift before either has moved scoop once, as a
-    two-finger tap does. With any other tool in hand two fingers scoop as
-    soon as the second lands, as before: the camera never pans or zooms
-    on a phone, so no other two-finger gesture is displaced.
+    they landed), and two that lift before they have moved by the slop scoop
+    once, as a two-finger tap does. A pinch that starts in a gesture margin
+    resizes live (the radius isn't tank state), while a scoop from there waits
+    for a clean lift like any edge stroke, and a pair that loses one finger
+    there scoops nothing. Other tools scoop with two fingers as before: the
+    camera never pans or zooms on a phone, so no other two-finger gesture is
+    displaced.
   - The tool in hand shows as its 16×16 palette face (`palette_face`, at the
     UI size) in a badge beside the menu button, inside the safe area; with
     no tool only the menu icon shows. "No tool" (🚫, a red ring with a slash) is the first slot of

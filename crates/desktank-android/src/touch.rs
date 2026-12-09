@@ -411,16 +411,16 @@ impl Touch {
             } else if drifted >= self.slop {
                 // Two fingers moving together: the scoop it would have been.
                 let start = *centre;
-                if at < self.commit_at {
+                if self.can_commit(at) {
+                    self.mode = Mode::Scoop;
+                    emit(TouchAction::Press(Button::Secondary, start));
+                    emit(TouchAction::Move(middle));
+                } else {
                     self.mode = Mode::Held {
                         button: Button::Secondary,
                         start,
                         path: vec![middle],
                     };
-                } else {
-                    self.mode = Mode::Scoop;
-                    emit(TouchAction::Press(Button::Secondary, start));
-                    emit(TouchAction::Move(middle));
                 }
                 return;
             }
@@ -463,6 +463,11 @@ impl Touch {
         self.fingers.remove(index);
         // Android can cancel the remaining contact after a pointer lifts.
         if self.edge.is_some() && !self.fingers.is_empty() {
+            // A pair that loses a finger is no longer a two-finger tap: the
+            // other finger mustn't carry the scoop off to wherever it lifts.
+            if matches!(self.mode, Mode::Pair { .. }) {
+                self.mode = Mode::Done;
+            }
             return;
         }
         match self.mode {
@@ -1790,6 +1795,67 @@ mod tests {
                 Release(Secondary),
                 Leave
             ]
+        );
+    }
+
+    #[test]
+    fn a_brush_scoop_from_an_edge_waits_for_a_clean_lift() {
+        let mut tank = EdgeTank::default();
+        let mut actions = tank.send_with(down(1, (30.0, 1000.0)), 0, StrokeStart::Brush);
+        actions.extend(tank.send_with(down(2, (300.0, 1000.0)), 50, StrokeStart::Brush));
+        actions.extend(tank.send_with(moved(1, (30.0, 1100.0)), 300, StrokeStart::Brush));
+        actions.extend(tank.send_with(moved(2, (300.0, 1100.0)), 300, StrokeStart::Brush));
+        assert!(
+            !actions.iter().any(|a| matches!(a, Press(..))),
+            "pressed during the edge hold: {actions:?}"
+        );
+        assert_eq!(
+            tank.send_with(TouchEvent::Cancel, 330, StrokeStart::Brush),
+            [Leave]
+        );
+    }
+
+    #[test]
+    fn a_brush_pinch_from_an_edge_resizes_live_and_never_presses() {
+        let mut tank = EdgeTank::default();
+        let mut actions = tank.send_with(down(1, (30.0, 1000.0)), 0, StrokeStart::Brush);
+        actions.extend(tank.send_with(down(2, (300.0, 1000.0)), 50, StrokeStart::Brush));
+        actions.extend(tank.send_with(moved(2, (600.0, 1000.0)), 300, StrokeStart::Brush));
+        assert!(
+            actions.iter().any(|a| matches!(a, Pinch { .. })),
+            "{actions:?}"
+        );
+        assert!(
+            !actions.iter().any(|a| matches!(a, Press(..))),
+            "{actions:?}"
+        );
+    }
+
+    #[test]
+    fn an_edge_pair_that_loses_a_finger_does_not_scoop_where_the_other_lifts() {
+        let mut tank = EdgeTank::default();
+        let mut actions = tank.send_with(down(1, (30.0, 1000.0)), 0, StrokeStart::Brush);
+        actions.extend(tank.send_with(down(2, (60.0, 1000.0)), 20, StrokeStart::Brush));
+        actions.extend(tank.send_with(
+            TouchEvent::Up {
+                id: 1,
+                point: (30.0, 1000.0),
+            },
+            40,
+            StrokeStart::Brush,
+        ));
+        actions.extend(tank.send_with(moved(2, (700.0, 400.0)), 400, StrokeStart::Brush));
+        actions.extend(tank.send_with(
+            TouchEvent::Up {
+                id: 2,
+                point: (700.0, 400.0),
+            },
+            450,
+            StrokeStart::Brush,
+        ));
+        assert!(
+            !actions.iter().any(|a| matches!(a, Press(..))),
+            "{actions:?}"
         );
     }
 

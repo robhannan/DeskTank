@@ -346,7 +346,7 @@ impl PaletteUi {
                 return Some(Preview::Species(card, Some(name)));
             }
             PaletteHit::Smaller => "Smaller brush".into(),
-            PaletteHit::Brush => format!("Brush size {}", tools.radius() + 1),
+            PaletteHit::Brush => format!("Brush size {}", tools.radius()),
             PaletteHit::Larger => "Larger brush".into(),
             PaletteHit::Settings => "Settings".into(),
         };
@@ -615,7 +615,7 @@ mod tests {
         ui.tap(PaletteHit::Brush, &world, &tools);
         assert_eq!(
             ui.view(&world, &tools).1,
-            Some(Preview::Label(format!("Brush size {}", tools.radius() + 1)))
+            Some(Preview::Label(format!("Brush size {}", tools.radius())))
         );
     }
 
