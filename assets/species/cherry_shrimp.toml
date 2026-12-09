@@ -315,3 +315,203 @@ carrying_fine_frames = [
         ".........uuuuuull....l......",
     ],
 ]
+
+# On the panes (#371, #619), head right and turned in quarter turns like
+# the side view. The male: a 6x3-cell sprite (12x6 coarse texels, 24x12
+# fine), the body its true 2.5 cm (20 fine texels), drawn about 1.25x
+# wider than life so it reads at four texels per cell. Traced from the
+# owner's photos: from above (back pane) a shrimp on moss, red with a pale
+# stripe down the back, segment bands on the flanks, the eyes either side
+# of the head, leg tips past the carapace and the fanned tail; from below
+# (front pane) shrimp on the front glass: the pale chequered thorax, the
+# swimmerets as pale ribs across the belly, three pairs of legs splayed
+# on the glass. Both views are mirror-symmetric, the eyes on the same
+# texels. Four frames: the legs step in a tripod gait (each side half a
+# stride apart), the antennae sway and the tail fan spreads.
+top_frames = [
+    [
+        "............",
+        "............",
+        "....dddddk.l",
+        ".addssshwdl.",
+        "....dddddk.l",
+        "............",
+    ],
+    [
+        "............",
+        "............",
+        "....dddddkll",
+        ".addssshwdl.",
+        "....dddddkll",
+        "............",
+    ],
+    [
+        "............",
+        "............",
+        "....dddddk.l",
+        ".addssshwdl.",
+        "....dddddk.l",
+        "............",
+    ],
+    [
+        "............",
+        "............",
+        "....dddddk.l",
+        ".addssshwdl.",
+        "....dddddk.l",
+        "............",
+    ],
+]
+
+top_fine_frames = [
+    [
+        "........................",
+        "...............a........",
+        "...........a...a..a.....",
+        "............a.a..a......",
+        ".aa......ddddddddddk..ll",
+        ".ala.ddddssssssssssd.ll.",
+        ".arrdsssssssshwhwhwhdl..",
+        ".ala.ddddssssssssssd.ll.",
+        ".aa......ddddddddddk..ll",
+        "............a.a..a......",
+        "...........a...a..a.....",
+        "...............a........",
+    ],
+    [
+        "........................",
+        "...............a........",
+        "...........a...a.aa.....",
+        "............a.aa.a.....l",
+        ".aa......ddddddddddk..ll",
+        ".ala.ddddssssssssssd.ll.",
+        ".arrdsssssssshwhwhwhd...",
+        ".ala.ddddssssssssssd.ll.",
+        ".aa......ddddddddddk..ll",
+        "............a.a..a.....l",
+        "...........aa.a...a.....",
+        "..............a.........",
+    ],
+    [
+        "........................",
+        "...............a........",
+        "...........a...a..a.....",
+        "............a.a..a......",
+        ".aa......ddddddddddk..ll",
+        ".ala.ddddssssssssssd.ll.",
+        ".arrdsssssssshwhwhwhdl..",
+        ".ala.ddddssssssssssd.ll.",
+        ".aa......ddddddddddk..ll",
+        "............a.a..a......",
+        "...........a...a..a.....",
+        "...............a........",
+    ],
+    [
+        "........................",
+        "..............a.........",
+        "...........aa.a...a.....",
+        "............a.a..a......",
+        ".........ddddddddddk...l",
+        ".aaa.ddddssssssssssd.ll.",
+        ".arrdsssssssshwhwhwhdl..",
+        ".aaa.ddddssssssssssd.ll.",
+        ".........ddddddddddk...l",
+        "............a.aa.a......",
+        "...........a...a.aa.....",
+        "...............a........",
+    ],
+]
+
+under_frames = [
+    [
+        "............",
+        ".......a....",
+        ".a...llllk..",
+        "arrlrsawalll",
+        ".a...llllk..",
+        ".......a....",
+    ],
+    [
+        "............",
+        ".......a....",
+        ".a...llllk..",
+        "arrlrsawalll",
+        ".a...llllk..",
+        ".......a....",
+    ],
+    [
+        "............",
+        ".......a....",
+        ".a...llllk..",
+        "arrlrsawalll",
+        ".a...llllk..",
+        ".......a....",
+    ],
+    [
+        "............",
+        ".......a....",
+        ".a...llllk..",
+        "arrlrsawalll",
+        ".a...llllk..",
+        ".......a....",
+    ],
+]
+
+under_fine_frames = [
+    [
+        "........................",
+        "..........a...a...a.....",
+        "..a.......aa..a..aa.....",
+        "..a........a..a..a......",
+        ".ama.......lllllll.k...l",
+        ".arralrlrlrsswawawll.lll",
+        ".ammasasasassawawawsll..",
+        ".arralrlrlrsswawawll.lll",
+        ".ama.......lllllll.k...l",
+        "..a........a..a..a......",
+        "..a.......aa..a..aa.....",
+        "..........a...a...a.....",
+    ],
+    [
+        "........................",
+        "..........a...a...aa....",
+        "..a.......aa..a...a.....",
+        "..a........a..a..aa.....",
+        ".ama.......lllllll.k...l",
+        ".arralrlrlrsswawawll.ll.",
+        ".ammasasasassawawawsll..",
+        ".arralrlrlrsswawawll.ll.",
+        ".ama.......lllllll.k...l",
+        "..a........a..a..a......",
+        "..a.......a...a..aa.....",
+        ".........aa...a...a.....",
+    ],
+    [
+        "........................",
+        "..........a...a...a.....",
+        "..a.......aa..a..aa.....",
+        "..a........a..a..a......",
+        ".ama.......lllllll.k...l",
+        ".arralrlrlrsswawawll.lll",
+        ".ammasasasassawawawsll..",
+        ".arralrlrlrsswawawll.lll",
+        ".ama.......lllllll.k...l",
+        "..a........a..a..a......",
+        "..a.......aa..a..aa.....",
+        "..........a...a...a.....",
+    ],
+    [
+        "........................",
+        ".........aa...a...a.....",
+        "..........a...a..aa.....",
+        "..a........a..a..a......",
+        "..aa.......lllllll.k...l",
+        ".arralrlrlrsswawawll.lll",
+        ".ammasasasassawawawsll..",
+        ".arralrlrlrsswawawll.lll",
+        "..aa.......lllllll.k...l",
+        "..a........a..a..aa.....",
+        "..........aa..a...a.....",
+        "..........a...a...aa....",
+    ],
+]
