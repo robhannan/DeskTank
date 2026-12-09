@@ -377,6 +377,10 @@ impl World {
     pub(super) fn grown_kind(&self, c: &Creature) -> Option<Kind> {
         let mut k = *self.kind(c.species)?;
         (k.w, k.h) = k.size_of(c.female);
+        if c.female {
+            // Carrying art is validated to the same size as female art.
+            k.pane = k.female_pane;
+        }
         if c.growth < k.maturity {
             let percent = grown_percent(c.growth, k.maturity);
             k.w = grown_side(k.w, percent);
@@ -514,9 +518,7 @@ impl World {
 
     /// The corpse a creature leaves, lying where it died.
     pub(super) fn corpse_of(&self, c: &Creature, cause: DeathCause) -> Corpse {
-        let (w, h) = self
-            .grown_kind(c)
-            .map_or((1, 1), |k| (k.w.clamp(1, 255), k.h.clamp(1, 255)));
+        let (w, h) = self.grown_kind(c).map_or((1, 1), |k| k.side);
         let cells = u16::try_from(w * h).unwrap_or(u16::MAX);
         Corpse {
             species: c.species,

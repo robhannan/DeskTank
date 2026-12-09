@@ -256,7 +256,7 @@ impl Atlas {
         let morph = world.creature_morph(c);
         if c.pane() != Pane::Off {
             let s = table.get(c.species())?;
-            let look = s.pane_look(morph, c.pane() == Pane::Front)?;
+            let look = s.pane_look(morph, c.female(), c.carrying() > 0, c.pane() == Pane::Front)?;
             return self.entries[usize::from(c.species().0)]
                 .get(s.looks.len() + look)
                 .copied();
@@ -1321,6 +1321,58 @@ mod tests {
             .unwrap();
         assert_eq!(dead_i[4..6], [e.origin.0 as f32, e.origin.1 as f32]);
         assert_eq!(dead_i[12..14], [e.fine.0 as f32, e.fine.1 as f32]);
+    }
+
+    /// #619: a shrimp on a pane is drawn with its pane art at its own size:
+    /// the female's, and the berried look once she carries.
+    #[test]
+    #[allow(clippy::float_cmp, clippy::cast_precision_loss)] // small exact values
+    fn a_shrimp_on_a_pane_is_drawn_with_its_sex_and_carrying_pane_look() {
+        let mut w = world();
+        let sand = w.materials().id("sand").unwrap();
+        let rect = desktank_sim::Rect {
+            x0: 0,
+            y0: 42,
+            x1: 64,
+            y1: 48,
+        };
+        w.fill_rect(rect, sand, desktank_sim::Brush::Replace)
+            .unwrap();
+        let atlas = Atlas::build(w.species(), w.device_kinds());
+        let cherry = w.species().id("cherry_shrimp").unwrap();
+        let traits = desktank_sim::Traits {
+            female: Some(true),
+            ..desktank_sim::Traits::default()
+        };
+        let id = w.add_creature_with_traits(cherry, 30, 40, traits).unwrap();
+        while w.creature(id).unwrap().pane() == Pane::Off {
+            w.tick();
+            assert!(w.tick_count() < 4_000, "no pane trip");
+        }
+        let species = w.species().clone();
+        let species = species.get(cherry).unwrap();
+        for carrying in [false, true] {
+            if carrying {
+                assert!(w.start_carrying(id, 1_000));
+            }
+            let c = w.creature(id).unwrap();
+            let under = c.pane() == Pane::Front;
+            let look = species
+                .pane_look(w.creature_morph(c), true, carrying, under)
+                .unwrap();
+            let size = species.pane_looks[look].size;
+            assert_eq!(size, (14, 6), "the female's pane art is bigger");
+            let mut out = Vec::new();
+            assert_eq!(atlas.instances(&w, &mut Vec::new(), &mut out), 1);
+            let e = atlas.entries[usize::from(cherry.0)][species.looks.len() + look];
+            // One of this look's frames (the shelf's row, a frame across).
+            let across = out[4] - e.origin.0 as f32;
+            assert!(across >= 0.0 && across % size.0 as f32 == 0.0, "{across}");
+            assert_eq!(out[5], e.origin.1 as f32);
+            assert_eq!(out[8..10], [size.0 as f32, size.1 as f32]);
+            let (bw, bh) = w.creature_size(c);
+            assert_eq!(out[21..23], [bw as f32, bh as f32]);
+        }
     }
 
     /// D21: sprites are drawn back to front, so a nearer creature covers a

@@ -636,6 +636,7 @@ struct Kind {
     /// the pane's while it is on one.
     side: (i32, i32),
     pane: Option<(i32, i32)>,
+    female_pane: Option<(i32, i32)>,
 }
 
 impl Kind {
@@ -836,7 +837,9 @@ impl Creatures {
                 rests: s.rests,
                 side: (w, h),
                 #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-                pane: s.pane_size().map(|(w, h)| (w as i32, h as i32)),
+                pane: s.pane_size(false, false).map(|(w, h)| (w as i32, h as i32)),
+                #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+                female_pane: s.pane_size(true, false).map(|(w, h)| (w as i32, h as i32)),
             });
         }
         let school = vec![
@@ -1399,7 +1402,9 @@ impl World {
             let can_pitch = self.creatures.kinds[usize::from(c.species.0)]
                 .as_ref()
                 .is_some_and(|k| !k.live && (k.swim_every > 0 || open_water(k.zone)));
-            if !(-90..=90).contains(&pitch) || (pitch != 0 && (!can_pitch || c.turn != 0)) {
+            if !(-90..=90).contains(&pitch)
+                || (pitch != 0 && (!can_pitch || c.turn != 0 || c.pane != Pane::Off))
+            {
                 return Err(SaveError::Invalid(format!(
                     "creature {}: invalid swim pitch",
                     c.id.0
@@ -1907,7 +1912,7 @@ impl World {
             return false;
         };
         let k = self.quirks(c).own_kind(k);
-        let before = (c.x, c.y, c.facing_left, c.turn);
+        let before = (c.x, c.y, c.facing_left, c.turn, c.pane);
         if c.held_until >= self.tick {
             return false;
         }
@@ -1919,7 +1924,7 @@ impl World {
             return (c.x, c.y) != (before.0, before.1);
         }
         if self.unstick(&k, c) {
-            return (c.x, c.y) != (before.0, before.1);
+            return (c.x, c.y, c.facing_left, c.turn, c.pane) != before;
         }
         // Asleep it only rests (see `night`).
         if self.sleeps(&k, c) {
@@ -1929,39 +1934,58 @@ impl World {
         c.satiety = c.satiety.saturating_sub(self.hunger_step());
         let hungry = c.hungry();
         self.habits(&k, c, &mut rng);
+        let shrimp_panes = k.is_bottom_shrimp && k.pane.is_some();
+        if shrimp_panes && self.step_shrimp_panes(&k, c, hungry, &mut rng) {
+            return (c.x, c.y, c.facing_left, c.turn, c.pane) != before;
+        }
         self.shift_depth(&k, c);
         if k.zone == Zone::Surfaces {
             self.step_surface(&k, c, hungry, &mut rng);
-            return (c.x, c.y, c.facing_left, c.turn) != before;
-        }
-        let swim = self.swim(&k, c).filter(|_| c.food.is_none() && c.fear == 0);
-        self.pursue(&k, c);
-        self.startle(&k, c);
-        let browsing = self.shrimp_browses(&k, c);
-        let surface_food = if browsing {
-            self.choose_surface_film(&k, c, hungry)
         } else {
-            self.choose_food(&k, c, hungry);
+            self.step_swimmer_or_walker(&k, c, hungry, shrimp_panes, &mut rng);
+        }
+        (c.x, c.y, c.facing_left, c.turn, c.pane) != before
+    }
+
+    /// Moves a swimmer or bottom walker after it has shifted to its depth.
+    fn step_swimmer_or_walker(
+        &mut self,
+        k: &Kind,
+        c: &mut Creature,
+        hungry: bool,
+        already_sensed: bool,
+        rng: &mut Pcg32,
+    ) {
+        let swim = self.swim(k, c).filter(|_| c.food.is_none() && c.fear == 0);
+        if !already_sensed {
+            self.pursue(k, c);
+            self.startle(k, c);
+        }
+        let browsing = self.shrimp_browses(k, c);
+        let surface_food = if browsing {
+            self.choose_surface_film(k, c, hungry)
+        } else {
+            self.choose_food(k, c, hungry);
             false
         };
-        let mut sponge = self.sponge_graze_target(&k, c, hungry);
-        if sponge.is_none() && self.forage_climb(&k, c, hungry, browsing, surface_food) {
-            return (c.x, c.y, c.facing_left, c.turn) != before;
+        let mut sponge = self.sponge_graze_target(k, c, hungry);
+        if sponge.is_none() && self.forage_climb(k, c, hungry, browsing, surface_food) {
+            return;
         }
         if k.is_bottom_shrimp && sponge.is_some() {
             // Leave the contour to swim directly to the foam perch.
-            self.let_go(&k, c);
+            self.let_go(k, c);
         }
-        let (tx, ty, speed) = self.steering_target(&k, c, &mut sponge, &mut rng);
+        let (tx, ty, speed) = self.steering_target(k, c, &mut sponge, rng);
         // Hovering at the cursor (curious): it holds station, even
         // against the current, but still eats what is under its mouth.
         if speed == 0 {
             (c.vx, c.vy, c.dodging) = (0, 0, 0);
             level_off(c);
-            if hungry && self.anything_to_eat(&k) && self.eat(&k, c) {
+            if hungry && self.anything_to_eat(k) && self.eat(k, c) {
                 c.food = None;
             }
-            return (c.x, c.y, c.facing_left, c.turn) != before;
+            return;
         }
         // A walker's swim can take over from wandering when it has no food,
         // sponge, fright or cover commitment.
@@ -1978,40 +2002,39 @@ impl World {
                         | needs::Action::Court
                 )
         }) {
-            self.swim_step(&k, c, swim);
-            if hungry && self.anything_to_eat(&k) && self.eat(&k, c) {
+            self.swim_step(k, c, swim);
+            if hungry && self.anything_to_eat(k) && self.eat(k, c) {
                 c.food = None;
             }
-            return (c.x, c.y, c.facing_left, c.turn) != before;
+            return;
         }
         let swimming = !k.live && open_water(k.zone);
         if !swimming {
             c.pitch = 0;
         }
-        let flipping = pursuit::flipping(&k, c);
+        let flipping = pursuit::flipping(k, c);
         let prev_velocity = (c.vx, c.vy);
         let moved = self.step_toward(
-            &k,
+            k,
             c,
             (tx, ty, speed),
             // A walker swimming up for air doesn't sink back as it goes.
             sponge.is_none() && c.needs.action != needs::Action::Surface,
             flipping,
         );
-        if hungry && self.anything_to_eat(&k) && self.eat(&k, c) {
+        if hungry && self.anything_to_eat(k) && self.eat(k, c) {
             c.food = None;
         } else if moved != Move::Moved {
             (c.vx, c.vy) = (0, 0);
             if moved == Move::Blocked && !flipping {
-                self.blocked_steering(&k, c, &mut rng);
+                self.blocked_steering(k, c, rng);
             }
         }
         if swimming && moved == Move::Moved {
-            self.update_swim_heading(&k, c, prev_velocity, TURN_SPEED);
+            self.update_swim_heading(k, c, prev_velocity, TURN_SPEED);
         } else if !swimming && !flipping {
             update_facing(c, sponge);
         }
-        (c.x, c.y, c.facing_left, c.turn) != before
     }
 
     /// Ease towards the velocity's heading in whole degrees. Hold pitch
@@ -2115,7 +2138,12 @@ impl World {
             c.pitch = 0;
             self.crawl(k, c, target);
         }
-        if hungry && self.anything_to_eat(k) && self.eat(k, c) {
+        let feeding_kind = if c.pane == Pane::Off {
+            k.sized(k.side)
+        } else {
+            *k
+        };
+        if hungry && self.anything_to_eat(&feeding_kind) && self.eat(&feeding_kind, c) {
             c.food = None;
         }
     }
@@ -2310,6 +2338,7 @@ impl World {
         if self.fits(k, c.turn, c.x, c.y, c.band()) {
             return false;
         }
+        let mut kind = *k;
         if c.pane != Pane::Off {
             if let Some((x, y)) = self.nearest_fit(k, c.turn, c.x, c.y, c.band(), UNSTUCK_RADIUS) {
                 (c.x, c.y, c.vx, c.vy) = (x, y, 0, 0);
@@ -2323,10 +2352,12 @@ impl World {
             // Buried with nowhere to step off in its own band: it lets go
             // of the pane and is freed like any other creature.
             (c.pane, c.turn) = (Pane::Off, 0);
+            kind = k.sized(k.side);
         }
-        if let Some(b) = self.free_band(k, c.turn, c.x, c.y, c.band()) {
+        if let Some(b) = self.free_band(&kind, c.turn, c.x, c.y, c.band()) {
             (c.z, c.tz) = (z_of(b), z_of(b));
-        } else if let Some((x, y)) = self.nearest_fit(k, c.turn, c.x, c.y, c.band(), UNSTUCK_RADIUS)
+        } else if let Some((x, y)) =
+            self.nearest_fit(&kind, c.turn, c.x, c.y, c.band(), UNSTUCK_RADIUS)
         {
             (c.x, c.y, c.vx, c.vy) = (x, y, 0, 0);
             c.drop_wander_target();

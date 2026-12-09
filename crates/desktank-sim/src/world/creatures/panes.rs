@@ -1,13 +1,14 @@
 //! Crawling the front and back panes (#371).
 //!
-//! A surface crawler with pane art (top and under views) spends part of
-//! its time on the front or back glass. In its trip window, upright on the
-//! bed or a top face, it shifts to the nearer pane's band (the front band, 0, or the back band) and takes
-//! hold of the glass there. On a pane it wanders the water in four
+//! A surface crawler or bottom shrimp with pane art spends part of its
+//! time on the front or back glass. In its trip window it shifts to the
+//! nearer pane's band (the front band, 0, or the back band) and takes
+//! hold there, from the bed or a top face, or from a face a shrimp is
+//! already climbing. On a pane it wanders the water in four
 //! headings, its body the pane view's box turned to the heading, and
-//! grazes as it goes. When its trip is over, or a fright sends it off, it
-//! heads down until it is stopped (the bed, a rock, a plant in its band)
-//! and steps off onto that face, a crawler on the edges again.
+//! grazes as it goes. When its trip is over it heads down until it is
+//! stopped (the bed, a rock, a plant in its band) and steps off. A fright
+//! also sends it off, and a shrimp can let go and drift down.
 //!
 //! The front pane shows its underside, the back pane its top; the
 //! renderer picks the look from [`Creature::pane`].
@@ -16,13 +17,19 @@ use rand_core::Rng as _;
 use rand_pcg::Pcg32;
 
 use super::TICKS_PER_SECOND;
-use super::{Creature, DEPTH_BANDS, Kind, ONE, World, z_of};
+use super::{Creature, DEPTH_BANDS, Kind, ONE, World, Zone, needs::Action, z_of};
 use crate::save::SaveError;
 
 /// Seconds between the starts of a crawler's pane trips.
 const TRIP_EVERY: u64 = 150;
 /// Seconds of each trip it may spend on a pane.
 const TRIP_SECONDS: u64 = 60;
+/// Shrimp make shorter, more frequent trips between their other browses.
+const SHRIMP_TRIP_EVERY: u64 = 100;
+const SHRIMP_TRIP_SECONDS: u64 = 20;
+/// Seconds into a tank before a shrimp whose id is 0 first sets off, so one
+/// added to a new tank settles on the bed before its first trip.
+const SHRIMP_FIRST_TRIP: u64 = 60;
 /// Cells a crawler taking hold of a pane may shift to fit its pane box.
 const HOLD_RADIUS: i32 = 3;
 /// Ticks it keeps one wander target on a pane, at most.
@@ -90,29 +97,49 @@ fn heading(dx: i32, dy: i32) -> (u8, bool) {
 }
 
 impl World {
-    /// Whether `c`'s pane trip window is open: [`TRIP_SECONDS`] of every
-    /// [`TRIP_EVERY`], offset by its id.
-    fn pane_time(&self, c: &Creature) -> bool {
-        let every = TRIP_EVERY * u64::from(TICKS_PER_SECOND);
-        (self.tick + u64::from(c.id.0) * 7_919) % every < TRIP_SECONDS * u64::from(TICKS_PER_SECOND)
+    /// Whether `c`'s pane trip window is open, staggered by its id.
+    fn pane_time(&self, k: &Kind, c: &Creature) -> bool {
+        let (every, seconds, first) = if k.is_bottom_shrimp {
+            (
+                SHRIMP_TRIP_EVERY,
+                SHRIMP_TRIP_SECONDS,
+                SHRIMP_TRIP_EVERY - SHRIMP_FIRST_TRIP,
+            )
+        } else {
+            (TRIP_EVERY, TRIP_SECONDS, 0)
+        };
+        let ticks = u64::from(TICKS_PER_SECOND);
+        (self.tick + u64::from(c.id.0) * 7_919 + first * ticks) % (every * ticks) < seconds * ticks
     }
 
-    /// A crawler off the panes (`k` its edge kind): in its trip window it
-    /// heads for the nearer pane's band and, once there, takes hold of the
-    /// pane where its pane box fits nearby, heading up. Returns whether it
-    /// is on a pane now.
+    /// A crawler in its trip window heads for the nearer pane and takes
+    /// hold where its pane box fits nearby. Returns whether it took hold
+    /// or, for a shrimp, used this tick to move towards the pane.
     pub(super) fn seek_pane(&self, k: &Kind, c: &mut Creature) -> bool {
         let Some(size) = k.pane else {
             return false;
         };
-        // It sets off from the bed (or a top face), upright: a snail walking
-        // up the glass from the sand.
-        if c.fear > 0
-            || !self.pane_time(c)
-            || c.turn != 0
-            || !self.supported(k, 0, c.x, c.y + ONE, c.band())
-        {
+        if c.fear > 0 || !self.pane_time(k, c) {
             return false;
+        }
+        let has_footing = if k.is_bottom_shrimp && c.turn != 0 {
+            self.on_surface(k, c.turn, c.x, c.y, c.band())
+        } else {
+            c.turn == 0 && self.supported(k, 0, c.x, c.y + ONE, c.band())
+        };
+        if !has_footing {
+            return false;
+        }
+        if k.is_bottom_shrimp && c.hungry() {
+            // Finish a meal it already found. A hungry shrimp also
+            // forages elsewhere if the glass is bare and other food is
+            // available.
+            let edible = |v: u8| k.graze[usize::from(v)] != 0;
+            if c.food.is_some_and(|i| self.edible_cell(k, i as usize))
+                || (!self.algae.any_glass_where(edible) && self.anything_to_eat(k))
+            {
+                return false;
+            }
         }
         let pane = if c.z * 2 < z_of(DEPTH_BANDS - 1) {
             Pane::Front
@@ -124,16 +151,82 @@ impl World {
             return false;
         }
         if c.band() != band || c.z != z_of(band) {
+            if k.is_bottom_shrimp {
+                // It eases across the bands itself, a step a tick, but sets
+                // off only if its footing lets it cross into the next one
+                // (a stepped bed may not); otherwise it carries on browsing
+                // rather than sitting at the edge of the band.
+                let next = match band.cmp(&c.band()) {
+                    std::cmp::Ordering::Less => c.band() - 1,
+                    std::cmp::Ordering::Equal => band,
+                    std::cmp::Ordering::Greater => c.band() + 1,
+                };
+                if next != c.band()
+                    && !(self.fits(k, c.turn, c.x, c.y, next) && self.walker_may_shift(k, c, next)
+                        || self.walker_climb(k, c, next).is_some())
+                {
+                    return false;
+                }
+                c.tz = z_of(band);
+                let depth = c.z;
+                self.shift_depth(k, c);
+                if c.z != depth && c.tz == z_of(band) {
+                    (c.vx, c.vy, c.pitch) = (0, 0, 0);
+                    return true;
+                }
+                return false;
+            }
             c.tz = z_of(band);
             return false;
         }
         let pk = k.sized(size);
-        let Some((x, y)) = self.nearest_fit(&pk, 3, c.x, c.y, band, HOLD_RADIUS) else {
+        let hold = if k.is_bottom_shrimp && self.fits(&pk, 3, c.x, c.y, band) {
+            Some((c.x, c.y))
+        } else {
+            self.nearest_fit(&pk, 3, c.x, c.y, band, HOLD_RADIUS)
+        };
+        let Some((x, y)) = hold else {
             return false;
         };
         (c.x, c.y, c.turn, c.facing_left, c.pane) = (x, y, 3, false, pane);
         (c.vx, c.vy) = (0, -k.cruise);
-        c.retarget = 0;
+        (c.tz, c.retarget, c.pitch, c.dodging) = (c.z, 0, 0, 0);
+        if k.is_bottom_shrimp {
+            c.food = None;
+        }
+        true
+    }
+
+    /// Let pane travel take over from other shrimp browsing while the
+    /// shrimp is heading for or holding the glass.
+    pub(super) fn step_shrimp_panes(
+        &mut self,
+        k: &Kind,
+        c: &mut Creature,
+        hungry: bool,
+        rng: &mut Pcg32,
+    ) -> bool {
+        self.pursue(k, c);
+        self.startle(k, c);
+        if c.pane == Pane::Off {
+            return !matches!(c.needs.action, Action::Cover | Action::Court)
+                && self.seek_pane(k, c);
+        }
+        if c.fear > 0 {
+            self.step_off(k, c);
+            if c.pane == Pane::Off {
+                return true;
+            }
+        }
+        self.pane_step(k, c, rng);
+        if hungry
+            && c.pane != Pane::Off
+            && k.grazes_algae
+            && self.algae.glass > 0
+            && let Some(reach) = self.feeding_reach(k, c)
+        {
+            self.graze_glass(k, reach, c);
+        }
         true
     }
 
@@ -147,7 +240,7 @@ impl World {
         if !(self.tick + u64::from(c.id.0)).is_multiple_of(interval) {
             return;
         }
-        let leaving = c.fear > 0 || !self.pane_time(c);
+        let leaving = c.fear > 0 || !self.pane_time(k, c);
         let band = c.pane.band();
         if leaving {
             (c.tx, c.ty) = (c.x, i32::try_from(self.height).unwrap_or(i32::MAX) * ONE);
@@ -174,7 +267,7 @@ impl World {
             }
         }
         (c.vx, c.vy) = (0, 0);
-        if leaving || dy > 0 && dx == 0 {
+        if leaving || !k.is_bottom_shrimp && dy > 0 && dx == 0 {
             self.step_off(k, c);
         } else {
             c.retarget = 0;
@@ -226,8 +319,8 @@ impl World {
         self.creatures.list.iter().map(|c| c.pane.code()).collect()
     }
 
-    /// Restores each creature's pane from a save: only a crawler with pane
-    /// art is on one, in that pane's band.
+    /// Restores each creature's pane from a save. A crawler or bottom
+    /// shrimp with pane art can hold a pane in its matching band.
     pub(in crate::world) fn load_panes(&mut self, saved: &[u8]) -> Result<(), SaveError> {
         if saved.len() != self.creatures.list.len() {
             return Err(SaveError::Invalid(format!(
@@ -236,24 +329,37 @@ impl World {
                 self.creatures.list.len()
             )));
         }
-        let art: Vec<bool> = self
-            .creatures
-            .list
-            .iter()
-            .map(|c| {
-                self.kind(c.species)
-                    .is_some_and(|k| k.zone == super::Zone::Surfaces && k.pane.is_some())
-            })
-            .collect();
-        for ((c, &code), art) in self.creatures.list.iter_mut().zip(saved).zip(art) {
-            let pane = Pane::from_code(code)
-                .filter(|&p| p == Pane::Off || (art && c.band() == p.band()))
+        let mut creatures = std::mem::take(&mut self.creatures.list);
+        for (c, &code) in creatures.iter_mut().zip(saved) {
+            c.pane = Pane::from_code(code)
+                .filter(|&p| {
+                    p == Pane::Off
+                        || (c.band() == p.band()
+                            && self.grown_kind(c).is_some_and(|k| {
+                                (k.zone == Zone::Surfaces || k.is_bottom_shrimp) && k.pane.is_some()
+                            }))
+                })
                 .ok_or_else(|| {
                     SaveError::Invalid(format!("creature {}: pane out of range", c.id.0))
                 })?;
-            c.pane = pane;
         }
+        self.creatures.list = creatures;
         Ok(())
+    }
+
+    /// Recover a pane shrimp saved while a tank edit overlapped its body.
+    /// This runs after the save's terrain and depth bands are restored.
+    pub(crate) fn settle_loaded_shrimp_panes(&mut self) {
+        let mut creatures = std::mem::take(&mut self.creatures.list);
+        for c in &mut creatures {
+            if c.pane != Pane::Off
+                && let Some(k) = self.grown_kind(c)
+                && k.is_bottom_shrimp
+            {
+                self.unstick(&k, c);
+            }
+        }
+        self.creatures.list = creatures;
     }
 }
 
@@ -263,5 +369,46 @@ impl Kind {
         let mut k = *self;
         (k.w, k.h) = (w, h);
         k
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{MaterialTable, WorldConfig};
+
+    #[test]
+    fn a_shrimp_steps_onto_the_pane_from_a_face_and_lets_go_when_frightened() {
+        let mut world = World::new(
+            WorldConfig {
+                width: 64,
+                height: 48,
+                seed: 5,
+                water_level: 0.95,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        let cherry = world.species().id("cherry_shrimp").unwrap();
+        let id = world.add_creature(cherry, 10, 25).unwrap();
+        let mut c = world.creature(id).unwrap().clone();
+        let k = world.grown_kind(&c).unwrap();
+        // Its foot is on the left side of the tank, in the front band.
+        (c.x, c.z, c.tz, c.turn) = (k.h * ONE / 2, 0, 0, 1);
+        assert!(world.fits(&k, c.turn, c.x, c.y, c.band()));
+        assert!(world.on_surface(&k, c.turn, c.x, c.y, c.band()));
+        let period = SHRIMP_TRIP_EVERY * u64::from(TICKS_PER_SECOND);
+        let phase = u64::from(id.0) * 7_919
+            + (SHRIMP_TRIP_EVERY - SHRIMP_FIRST_TRIP) * u64::from(TICKS_PER_SECOND);
+        world.tick = period - phase % period;
+        assert!(world.seek_pane(&k, &mut c));
+        assert_eq!(c.pane, Pane::Front);
+
+        c.fear = 10;
+        let k = world.grown_kind(&c).unwrap();
+        let mut rng = Pcg32::new(u64::from(id.0), world.tick);
+        assert!(world.step_shrimp_panes(&k, &mut c, false, &mut rng));
+        assert_eq!((c.pane, c.turn), (Pane::Off, 0));
+        assert!(world.fits(&k.sized(k.side), c.turn, c.x, c.y, c.band()));
     }
 }

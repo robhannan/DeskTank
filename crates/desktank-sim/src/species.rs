@@ -367,8 +367,8 @@ pub struct Species {
     /// carrying female if it has carrying art. See [`Species::look`].
     pub looks: Vec<Look>,
     /// Its looks on the front and back panes (#371), if it has pane art:
-    /// for each morph the top view (back pane), then the view from below
-    /// (front pane). See [`Species::pane_look`].
+    /// in the same morph and sex order as the side looks, with a top
+    /// view (back) and under view (front) for each. See [`Species::pane_look`].
     pub pane_looks: Vec<Look>,
     /// Its pixel art; half its size in texels is the body size in cells.
     pub sprite: Sprite,
@@ -541,42 +541,41 @@ impl Species {
     /// uses the usual female look, or the shared look if both sexes look alike.
     #[must_use]
     pub fn look(&self, morph: u8, female: bool, carrying: bool) -> usize {
+        self.look_index(morph, female, carrying, self.looks.len())
+    }
+
+    /// Index in [`Species::pane_looks`] for this morph, sex and carrying state:
+    /// from below on the front pane (`under`), else from above. Returns
+    /// `None` without pane art. Fallbacks are the same as for [`Self::look`].
+    #[must_use]
+    pub fn pane_look(&self, morph: u8, female: bool, carrying: bool, under: bool) -> Option<usize> {
+        let count = self.pane_looks.len() / 2;
+        (count > 0)
+            .then(|| self.look_index(morph, female, carrying, count) * 2 + usize::from(under))
+    }
+
+    /// Its body size in cells on either pane (head right), if it has pane art.
+    #[must_use]
+    pub fn pane_size(&self, female: bool, carrying: bool) -> Option<(usize, usize)> {
+        let index = self.pane_look(0, female, carrying, false)?;
+        let (w, h) = self.pane_looks[index].size;
+        Some((w / TEXELS_PER_CELL, h / TEXELS_PER_CELL))
+    }
+
+    fn look_index(&self, morph: u8, female: bool, carrying: bool, looks: usize) -> usize {
         let count = self.morphs.len();
         let morph = if usize::from(morph) < count {
             usize::from(morph)
         } else {
             0
         };
-        if female && carrying && self.looks.len() > 2 * count {
+        if female && carrying && looks > 2 * count {
             2 * count + morph
-        } else if female && self.dimorphic() {
+        } else if female && looks > count {
             count + morph
         } else {
             morph
         }
-    }
-
-    /// Index in [`Species::pane_looks`] of this morph's look on a pane:
-    /// from below on the front pane (`under`), else from above. `None`
-    /// without pane art. Unknown morphs use morph 0.
-    #[must_use]
-    pub fn pane_look(&self, morph: u8, under: bool) -> Option<usize> {
-        if self.pane_looks.is_empty() {
-            return None;
-        }
-        let morph = if usize::from(morph) < self.morphs.len() {
-            usize::from(morph)
-        } else {
-            0
-        };
-        Some(morph * 2 + usize::from(under))
-    }
-
-    /// Its body size in cells on a pane (head right), if it has pane art.
-    #[must_use]
-    pub fn pane_size(&self) -> Option<(usize, usize)> {
-        let (w, h) = self.pane_looks.first()?.size;
-        Some((w / TEXELS_PER_CELL, h / TEXELS_PER_CELL))
     }
 
     /// The index of the morph with this name.
@@ -846,6 +845,16 @@ pub(crate) struct SpriteDef {
     under_frames: Option<Vec<Vec<String>>>,
     /// The view from below at twice the size.
     under_fine_frames: Option<Vec<Vec<String>>>,
+    /// The female's pane art (both views and resolutions, at its own size).
+    female_top_frames: Option<Vec<Vec<String>>>,
+    female_top_fine_frames: Option<Vec<Vec<String>>>,
+    female_under_frames: Option<Vec<Vec<String>>>,
+    female_under_fine_frames: Option<Vec<Vec<String>>>,
+    /// Carrying pane art (both views and resolutions, at the female's size).
+    carrying_top_frames: Option<Vec<Vec<String>>>,
+    carrying_top_fine_frames: Option<Vec<Vec<String>>>,
+    carrying_under_frames: Option<Vec<Vec<String>>>,
+    carrying_under_fine_frames: Option<Vec<Vec<String>>>,
 }
 
 /// The species embedded in the binary (T7a placeholders, D11).
@@ -1410,28 +1419,74 @@ fn alternate_art<'a>(
     }
 }
 
-/// The top and under views' art (#371): both or neither, each with coarse
-/// and fine frames, `count` of them, the two of one size.
-fn pane_art(def: &SpriteDef, count: usize) -> Result<Option<[LookArt<'_>; 2]>, &'static str> {
-    const BOTH: &str = "pane art needs top_frames, top_fine_frames, under_frames and \
-                        under_fine_frames, the base frame count, top and under of one size";
-    let top = alternate_art(
-        def.top_frames.as_deref(),
-        def.top_fine_frames.as_deref(),
-        count,
-    )
-    .map_err(|_| BOTH)?;
-    let under = alternate_art(
-        def.under_frames.as_deref(),
-        def.under_fine_frames.as_deref(),
-        count,
-    )
-    .map_err(|_| BOTH)?;
+/// Both pane views or neither, with the base pose count and a shared size.
+fn pane_pair<'a>(
+    [top, top_fine, under, under_fine]: [Option<&'a [Vec<String>]>; 4],
+    count: usize,
+    reason: &'static str,
+) -> Result<Option<[LookArt<'a>; 2]>, &'static str> {
+    let top = alternate_art(top, top_fine, count).map_err(|_| reason)?;
+    let under = alternate_art(under, under_fine, count).map_err(|_| reason)?;
     match (top, under) {
         (None, None) => Ok(None),
         (Some(top), Some(under)) if top.size == under.size => Ok(Some([top, under])),
-        _ => Err(BOTH),
+        _ => Err(reason),
     }
+}
+
+fn pane_art(def: &SpriteDef, count: usize) -> Result<Vec<(bool, [LookArt<'_>; 2])>, &'static str> {
+    let base = pane_pair(
+        [
+            def.top_frames.as_deref(),
+            def.top_fine_frames.as_deref(),
+            def.under_frames.as_deref(),
+            def.under_fine_frames.as_deref(),
+        ],
+        count,
+        "pane art needs top_frames, top_fine_frames, under_frames and under_fine_frames, \
+         the base frame count, top and under of one size",
+    )?;
+    let female = pane_pair(
+        [
+            def.female_top_frames.as_deref(),
+            def.female_top_fine_frames.as_deref(),
+            def.female_under_frames.as_deref(),
+            def.female_under_fine_frames.as_deref(),
+        ],
+        count,
+        "female pane art needs coarse and fine top and under frames, \
+         the base frame count, top and under of one size",
+    )?;
+    let carrying = pane_pair(
+        [
+            def.carrying_top_frames.as_deref(),
+            def.carrying_top_fine_frames.as_deref(),
+            def.carrying_under_frames.as_deref(),
+            def.carrying_under_fine_frames.as_deref(),
+        ],
+        count,
+        "carrying pane art needs coarse and fine top and under frames, \
+         the base frame count, top and under of one size",
+    )?;
+    if let Some(carrying) = carrying
+        && female.is_none_or(|f| f[0].size != carrying[0].size)
+    {
+        return Err("carrying pane art requires female pane art and must match its size");
+    }
+    if female.is_some() && base.is_none() {
+        return Err("female pane art requires base pane art");
+    }
+    let female = female.or_else(|| def.female.as_ref().and(base));
+    Ok(base
+        .into_iter()
+        .map(|views| (false, views))
+        .chain(
+            female
+                .into_iter()
+                .chain(carrying)
+                .map(|views| (true, views)),
+        )
+        .collect())
 }
 
 fn look_art<'a>(
@@ -1530,15 +1585,18 @@ fn looks(d: &SpeciesDef, sprite: &Sprite) -> Result<Looks, &'static str> {
         }
     }
     let mut pane_looks = Vec::new();
-    if let Some(views) = pane_art(&d.sprite, sprite.frames.len())? {
+    for (female, views) in pane_art(&d.sprite, sprite.frames.len())? {
         for (i, m) in defs.iter().enumerate() {
             let mut key = base.clone();
             recolour(&mut key, &m.colours)?;
+            if female && let Some(f) = &d.sprite.female {
+                recolour(&mut key, f)?;
+            }
             for art in views {
                 let (w, h) = art.size;
                 pane_looks.push(Look {
                     morph: u8::try_from(i).unwrap_or(0),
-                    female: false,
+                    female,
                     size: art.size,
                     frames: decode_frames(art.frames, (w, h), &key)?,
                     fine_frames: decode_frames(art.fine, (w * 2, h * 2), &key)?,
@@ -2790,6 +2848,91 @@ mod tests {
     }
 
     #[test]
+    fn pane_art_uses_the_morph_sex_and_carrying_state() {
+        let m = materials();
+        let base = art("top", 6, 4, 'a') + &art("under", 6, 4, 'b');
+        let female = art("female_top", 8, 6, 'a') + &art("female_under", 8, 6, 'b');
+        let carrying = art("carrying_top", 8, 6, 'b') + &art("carrying_under", 8, 6, 'a');
+        let parse =
+            |fields: &str| SpeciesTable::from_toml_sources(&[&format!("{OK}{base}{fields}")], &m);
+        let table = parse(&format!("{female}{carrying}")).unwrap();
+        let species = table.get(SpeciesId(9)).unwrap();
+        assert_eq!(species.pane_size(false, false), Some((3, 2)));
+        assert_eq!(species.pane_size(true, false), Some((4, 3)));
+        assert_eq!(species.pane_size(true, true), Some((4, 3)));
+        for (female, carrying, under, pixel) in [
+            (false, false, false, [16, 32, 48, 255]),
+            (false, true, true, [64, 80, 96, 255]),
+            (true, false, false, [16, 32, 48, 255]),
+            (true, false, true, [64, 80, 96, 255]),
+            (true, true, false, [64, 80, 96, 255]),
+            (true, true, true, [16, 32, 48, 255]),
+        ] {
+            let look = species.pane_look(0, female, carrying, under).unwrap();
+            assert_eq!(species.pane_looks[look].frames[0][0], pixel);
+            assert_eq!(species.pane_looks[look].fine_frames[0][0], pixel);
+            assert_eq!(species.pane_look(255, female, carrying, under), Some(look));
+        }
+        let table = parse(&female).unwrap();
+        let species = table.get(SpeciesId(9)).unwrap();
+        assert_eq!(
+            species.pane_look(0, true, true, true),
+            species.pane_look(0, true, false, true)
+        );
+    }
+
+    #[test]
+    fn pane_art_requires_complete_matching_views() {
+        let m = materials();
+        let base = art("top", 6, 4, 'a') + &art("under", 6, 4, 'b');
+        let female_top = art("female_top", 8, 6, 'a');
+        let female = format!("{female_top}{}", art("female_under", 8, 6, 'b'));
+        let carrying = art("carrying_top", 8, 6, 'b') + &art("carrying_under", 8, 6, 'a');
+        let malformed = |prefix, fine_width, fine_count| {
+            format!(
+                "\n{prefix}_frames = {}\n{prefix}_fine_frames = {}",
+                poses('a', 8, 6, 2),
+                poses('a', fine_width, 12, fine_count),
+            )
+        };
+        for fields in [
+            female_top.clone(),
+            format!("{female_top}{}", art("female_under", 6, 6, 'b')),
+            format!("{female_top}{}", malformed("female_under", 16, 1)),
+            format!("{female_top}{}", malformed("female_under", 12, 2)),
+            carrying,
+            format!(
+                "{female}{}{}",
+                art("carrying_top", 6, 4, 'b'),
+                art("carrying_under", 6, 4, 'b')
+            ),
+            format!("{female}{}", art("carrying_top", 8, 6, 'b')),
+            format!(
+                "{female}{}{}",
+                art("carrying_top", 8, 6, 'b'),
+                malformed("carrying_under", 16, 1)
+            ),
+            format!(
+                "{female}{}{}",
+                art("carrying_top", 8, 6, 'b'),
+                art("carrying_under", 8, 4, 'b')
+            ),
+        ] {
+            assert!(
+                matches!(
+                    SpeciesTable::from_toml_sources(&[&format!("{OK}{base}{fields}")], &m),
+                    Err(SpeciesError::Invalid { .. })
+                ),
+                "{fields}"
+            );
+        }
+        assert!(matches!(
+            SpeciesTable::from_toml_sources(&[&format!("{OK}{female}")], &m),
+            Err(SpeciesError::Invalid { reason, .. }) if reason == "female pane art requires base pane art"
+        ));
+    }
+
+    #[test]
     fn female_length_fits_her_own_sprite_and_limits_prey() {
         let m = materials();
         let parse = |fields: &str, w, h| {
@@ -2927,6 +3070,11 @@ mod tests {
             ] {
                 if let (Some(c), Some(f)) = (coarse, fine) {
                     fine_only.extend(&keys(f) - &keys(c));
+                }
+            }
+            for (_, views) in pane_art(&d.sprite, d.sprite.frames.len()).unwrap() {
+                for art in views {
+                    fine_only.extend(&keys(art.fine) - &keys(art.frames));
                 }
             }
             let sets = d
