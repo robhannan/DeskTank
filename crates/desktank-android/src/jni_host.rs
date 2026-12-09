@@ -22,7 +22,7 @@ use desktank_render::{
     SettingsEvent, SettingsKey, SettingsWindow, Tank, TankConfig, TankSurface, TourSettings,
     UiSize, wgpu,
 };
-use desktank_sim::tools::PaletteItem;
+use desktank_sim::tools::{Button, PaletteItem, Tool};
 use desktank_sim::{TankPreset, World, scene};
 use jni::errors::ThrowRuntimeExAndDefault;
 use jni::objects::{Global, JClass, JObject, JString, Reference as _};
@@ -39,7 +39,7 @@ use crate::persist::{
 };
 use crate::reply::{IntReply, Parked};
 use crate::settings::{self, ModalAction, ModalTouch};
-use crate::touch::{Touch, TouchEvent};
+use crate::touch::{Admission, EdgeFilter, StrokeStart, Touch, TouchAction, TouchEvent};
 use crate::{
     CellScale, Drawable, Event, Grid, HostId, HostKind, Hosts, ROTATION_GRACE, SEED, TankShape,
     TourPrefs, backend_order, can_draw, log_enabled, log_override, tour_seed,
@@ -102,6 +102,15 @@ enum Callback {
     Destroyed(SyncSender<()>),
     Touch(TouchEvent, Duration),
     HudInsets(HudInsets),
+    /// The margins where the system takes swipes: touches that start there
+    /// are the system's, not the tank's.
+    GestureInsets(HudInsets),
+    /// The Activity was destroyed: drop its gesture margins.
+    ForgetGestureInsets,
+    /// The saved tool (see [`palette_ui::item_spec`]), from the shim's preferences.
+    Tool(Option<String>),
+    /// The active-tool badge was tapped: put the tool down.
+    PutToolDown,
     /// OLED mode on or off for the shared tank.
     Oled(bool),
     /// The UI size, as the shim saved it (see [`settings::ui_size`]).
@@ -353,6 +362,15 @@ struct Host {
     inspect_pinned: bool,
     /// The tool the brush uses, kept for the next tank.
     selected: Option<PaletteItem>,
+    /// The tool saved in the shim's preferences, until a tank can resolve it.
+    saved_tool: Option<String>,
+    /// The system gesture margins of each host's surface.
+    gesture_insets: HashMap<HostId, HudInsets>,
+    /// The touches the margins keep from the tank.
+    edge_filter: EdgeFilter,
+    /// Taps on the inspect card inside a side gesture margin, which act only
+    /// as they lift (see [`Admission::TapOnly`]).
+    card_touch: ModalTouch,
 }
 
 /// The render thread: applies commands and draws until every sender is
@@ -424,6 +442,10 @@ impl Host {
             palette_listeners: HashMap::new(),
             inspect_pinned: false,
             selected: None,
+            saved_tool: None,
+            gesture_insets: HashMap::new(),
+            edge_filter: EdgeFilter::default(),
+            card_touch: ModalTouch::default(),
         }
     }
 
@@ -491,7 +513,11 @@ impl Host {
             palette @ (Callback::OpenPalette(..)
             | Callback::PaletteKey(_)
             | Callback::PaletteListener(_)
-            | Callback::DismissInspect) => {
+            | Callback::DismissInspect
+            | Callback::GestureInsets(_)
+            | Callback::ForgetGestureInsets
+            | Callback::Tool(_)
+            | Callback::PutToolDown) => {
                 self.palette_command(id, palette, previous);
                 return;
             }
@@ -542,16 +568,27 @@ impl Host {
     }
 
     fn apply_hud_insets(&mut self, id: HostId, insets: HudInsets, previous: Option<Drawable>) {
-        if !self.hosts.update_hud_insets(id, insets) {
-            return;
+        if self.hosts.update_hud_insets(id, insets) {
+            self.refit_hud(id, previous);
         }
+    }
+
+    /// The area the HUD fits in: the safe area above the bottom band where
+    /// the system takes swipes, so none of its touch targets sit there.
+    fn hud_area(&self, id: HostId) -> HudInsets {
+        crate::touch::hud_area(
+            self.hosts.hud_insets(id),
+            self.gesture_insets.get(&id).copied().unwrap_or_default(),
+        )
+    }
+
+    /// Lays the HUD out again after its area changed.
+    fn refit_hud(&mut self, id: HostId, previous: Option<Drawable>) {
+        let area = self.hud_area(id);
         if let Some(active) = previous.filter(|host| host.id == id)
             && let Some(tank) = &mut self.tank
         {
-            tank.set_hud_viewport(
-                insets,
-                palette_orientation(active, self.settings.television),
-            );
+            tank.set_hud_viewport(area, palette_orientation(active, self.settings.television));
         }
         if let Some(session) = self.settings_for(id) {
             session.touch = ModalTouch::default();
@@ -564,7 +601,30 @@ impl Host {
 
     fn touch_input(&mut self, host: Drawable, event: TouchEvent, at: Duration) {
         self.prepare_active(host);
-        let insets = self.hosts.hud_insets(host.id);
+        // A swipe that starts in the system's gesture margins is the
+        // system's: it never reaches the tank or the palette, not even as a
+        // long press or a tap that closes it. One that starts on a palette
+        // slot or a card in a side margin may only tap it, as it lifts: the
+        // system cancels a swipe there. The settings window takes taps
+        // anywhere (a tap outside it closes it).
+        let mut admission = Admission::Taken;
+        if self.settings_for(host.id).is_none() {
+            let edges = self
+                .gesture_insets
+                .get(&host.id)
+                .copied()
+                .unwrap_or_default();
+            let on_hud = if let TouchEvent::Down { point, .. } = event {
+                self.on_hud(host, point)
+            } else {
+                false
+            };
+            admission = self.edge_filter.admit(event, edges, host.size, on_hud);
+            if admission == Admission::Ignored {
+                return;
+            }
+        }
+        let insets = self.hud_area(host.id);
         if let Some(session) = self.settings_for(host.id) {
             let scroll = if let TouchEvent::Down { point: (x, y), .. } = event {
                 session.window.fit_in(host.size, insets);
@@ -583,9 +643,12 @@ impl Host {
                 None => {}
             }
         } else if let Some(session) = self.palette_for(host.id) {
+            // A palette tap acts as it lifts, so a tap-only gesture needs nothing more.
             if let Some(ModalAction::Tap(point)) = session.touch.handle(event, false) {
                 self.palette_tap(host, point);
             }
+        } else if admission == Admission::TapOnly {
+            self.card_tap(host, event);
         } else {
             if let TouchEvent::Down { density, .. } = event
                 && let Some(tank) = &mut self.tank
@@ -594,7 +657,13 @@ impl Host {
                 // a bigger scale to read it.
                 tank.set_card_min_scale(card_scale_for(density));
             }
-            self.touch_actions(host.size, |touch, emit| touch.handle(event, at, emit));
+            let start = self
+                .brush
+                .as_ref()
+                .map_or(StrokeStart::Held, Brush::stroke_start);
+            self.touch_actions(host.size, |touch, emit| {
+                touch.handle(event, at, start, emit);
+            });
         }
     }
 
@@ -726,7 +795,7 @@ impl Host {
     }
 
     fn settings_key(&mut self, id: HostId, key: SettingsKey, previous: Option<Drawable>) {
-        let insets = self.hosts.hud_insets(id);
+        let insets = self.hud_area(id);
         if let Some(session) = self.settings_for(id) {
             if let Some(active) = previous.filter(|h| h.id == id) {
                 session.window.fit_in(active.size, insets);
@@ -905,6 +974,25 @@ impl Host {
                     });
                 }
             }
+            Callback::GestureInsets(insets) => {
+                let before = self.hud_area(id);
+                self.gesture_insets.insert(id, insets);
+                if self.hud_area(id) != before {
+                    self.refit_hud(id, previous);
+                }
+            }
+            Callback::ForgetGestureInsets => {
+                self.gesture_insets.remove(&id);
+            }
+            Callback::Tool(spec) => {
+                self.saved_tool = spec;
+                self.restore_tool();
+            }
+            Callback::PutToolDown => {
+                if self.is_app(id) {
+                    self.palette_action(id, Action::Select(PaletteItem::Tool(Tool::Hand)));
+                }
+            }
             Callback::DismissInspect => {
                 if self.is_app(id)
                     && let Some(tank) = &mut self.tank
@@ -916,8 +1004,10 @@ impl Host {
             }
             Callback::PaletteListener(Some(listener)) if self.is_app(id) => {
                 self.palette_listeners.insert(id, listener);
-                // A new listener hasn't been told about a card already up.
+                // A new listener hasn't been told about a card already up,
+                // or which tool is in hand.
                 self.inspect_pinned = false;
+                self.sync_tool(false);
             }
             _ => {
                 self.palette_listeners.remove(&id);
@@ -1004,6 +1094,7 @@ impl Host {
                     String::new()
                 };
                 self.selected = Some(item);
+                self.sync_tool(true);
                 // A creature or plant keeps its card visible. Other selections
                 // close the palette and show their names in a brief message.
                 if Card::of(item).is_none() {
@@ -1016,6 +1107,8 @@ impl Host {
                     && brush.pick_morph(tank.world(), morph)
                 {
                     log::info!("palette: morph {morph:?}");
+                    // The badge wears the picked morph.
+                    self.sync_tool(false);
                 }
             }
             Action::Settings => {
@@ -1026,6 +1119,45 @@ impl Host {
                 self.close_palette(id);
                 self.palette_event(id, "closed");
             }
+        }
+    }
+
+    /// Whether `point` is on one of the HUD's touch targets drawn in the
+    /// surface: the open palette and its card, or else the inspect card.
+    /// (The menu button and the tool badge are the shim's own views.)
+    fn on_hud(&mut self, host: Drawable, (x, y): (f64, f64)) -> bool {
+        let palette = self.palette_for(host.id).is_some();
+        let Some(tank) = &self.tank else { return false };
+        if palette {
+            tank.palette_layout(host.size)
+                .is_some_and(|layout| layout.contains(x, y))
+                || tank
+                    .card_layout(host.size)
+                    .is_some_and(|card| card.contains(x, y))
+        } else {
+            tank.inspect_layout(host.size)
+                .is_some_and(|card| card.contains(x, y))
+        }
+    }
+
+    /// A tap-only gesture on the inspect card: a tap that lifts on the card
+    /// turns its page, as any tap there does. Nothing else acts, so a swipe
+    /// the system claims leaves the card as it was.
+    fn card_tap(&mut self, host: Drawable, event: TouchEvent) {
+        let Some(ModalAction::Tap((x, y))) = self.card_touch.handle(event, false) else {
+            return;
+        };
+        let on_card = self
+            .tank
+            .as_ref()
+            .and_then(|tank| tank.inspect_layout(host.size))
+            .is_some_and(|card| card.contains(x, y));
+        if on_card {
+            self.touch_actions(host.size, |_, emit| {
+                emit(TouchAction::Press(Button::Primary, (x, y)));
+                emit(TouchAction::Release(Button::Primary));
+                emit(TouchAction::Leave);
+            });
         }
     }
 
@@ -1273,11 +1405,13 @@ impl Host {
         self.tank = Some(tank);
         self.touch = Touch::default();
         self.drawn = None;
+        self.selected = self.selected.or_else(|| self.starting_tool());
         if let (Some(item), Some(brush), Some(tank)) =
             (self.selected, &mut self.brush, &mut self.tank)
         {
             brush.select(item, tank);
         }
+        self.sync_tool(false);
         // The new tank has no palette over it.
         if let Some(id) = self.palette.as_ref().map(|s| s.ticket.owner) {
             self.close_palette(id);
@@ -1285,7 +1419,52 @@ impl Host {
         }
     }
 
+    /// The tool a tank starts with: the saved one if the world still offers
+    /// it, else none on a phone (nothing on screen changes until a tool is
+    /// picked) and the pour brush on a TV.
+    fn starting_tool(&self) -> Option<PaletteItem> {
+        let world = self.tank.as_ref()?.world();
+        self.saved_tool
+            .as_deref()
+            .and_then(|spec| palette_ui::find_item(world, spec))
+            .or_else(|| (!self.settings.television).then_some(PaletteItem::Tool(Tool::Hand)))
+    }
+
+    /// Selects the tool the shim saved, once there is a tank to resolve it.
+    fn restore_tool(&mut self) {
+        let (Some(tank), Some(brush)) = (&mut self.tank, &mut self.brush) else {
+            return;
+        };
+        let Some(item) = self
+            .saved_tool
+            .as_deref()
+            .and_then(|spec| palette_ui::find_item(tank.world(), spec))
+        else {
+            return;
+        };
+        if brush.selected() != item {
+            brush.select(item, tank);
+            self.selected = Some(item);
+            self.drawn = None;
+        }
+        self.sync_tool(false);
+    }
+
+    /// Tells the shim which tool is active, so it draws the badge. `chosen`:
+    /// the player picked it just now, so the shim saves it.
+    fn sync_tool(&self, chosen: bool) {
+        if let (Some(brush), Some(tank)) = (&self.brush, &self.tank) {
+            let event =
+                palette_ui::tool_event(tank.world(), brush.tools(), brush.selected(), chosen);
+            for listener in self.palette_listeners.values() {
+                listener.send(&event);
+            }
+        }
+    }
+
     fn cancel_touch(&mut self, size: (u32, u32)) {
+        self.edge_filter = EdgeFilter::default();
+        self.card_touch = ModalTouch::default();
         self.touch_actions(size, |touch, emit| touch.cancel(emit));
     }
 
@@ -1320,7 +1499,7 @@ impl Host {
         };
         self.prepare_active(active);
         let now = self.settings.now();
-        let insets = self.hosts.hud_insets(active.id);
+        let insets = self.hud_area(active.id);
         let settings = if active.kind == HostKind::App {
             if let Some(session) = self.settings_for(active.id) {
                 session.window.frame_in(active.size, insets)
@@ -1375,7 +1554,7 @@ impl Host {
             self.cancel_touch(old.size);
         }
         self.init_tank(active.id, active.size);
-        let insets = self.hosts.hud_insets(active.id);
+        let insets = self.hud_area(active.id);
         let Some(tank) = &mut self.tank else {
             return;
         };
@@ -1773,6 +1952,76 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_hudInsets<'local
     );
 }
 
+/// `Native.gestureInsets(id, left, top, right, bottom, density)`: the
+/// margins where the system takes swipes, in surface pixels, at `density`
+/// pixels per dp.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_gestureInsets<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    left: jint,
+    top: jint,
+    right: jint,
+    bottom: jint,
+    density: jfloat,
+) {
+    let side = |v: jint| u32::try_from(v).unwrap_or(0);
+    let insets = HudInsets {
+        left: side(left),
+        top: side(top),
+        right: side(right),
+        bottom: side(bottom),
+    };
+    forward(
+        &mut env,
+        id,
+        Callback::GestureInsets(crate::touch::gesture_margins(insets, f64::from(density))),
+    );
+}
+
+/// `Native.forgetGestureInsets(id)`: the Activity is destroyed, so its
+/// token's margins are dropped rather than kept for the life of the process.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_forgetGestureInsets<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+) {
+    forward(&mut env, id, Callback::ForgetGestureInsets);
+}
+
+/// `Native.setTool(id, spec)`: the tool the shim saved (null: none saved).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_setTool<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    spec: JString<'local>,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        let spec = (!spec.is_null())
+            .then(|| spec.try_to_string(env))
+            .transpose()?;
+        post(Command {
+            id,
+            callback: Callback::Tool(spec),
+        });
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// `Native.putToolDown(id)`: the badge was tapped; select no tool.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_putToolDown<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+) {
+    forward(&mut env, id, Callback::PutToolDown);
+}
+
 /// `Native.surfaceDestroyed(id)`: returns once the render thread has
 /// dropped the surface (or after [`DESTROY_WAIT`]).
 #[unsafe(no_mangle)]
@@ -2016,6 +2265,10 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_settingsKey<'loc
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+/// `Native.TOUCH_HOLD_TICK`: the hold after the first finger's down time
+/// has passed (see [`TouchEvent::Tick`]).
+const TOUCH_HOLD_TICK: jint = 100;
+
 /// `Native.touch(id, action, pointerId, x, y, eventTimeMs, density)`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_robhannan_desktank_Native_touch<'local>(
@@ -2047,6 +2300,7 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_touch<'local>(
             point,
         },
         3 => TouchEvent::Cancel,
+        TOUCH_HOLD_TICK => TouchEvent::Tick,
         _ => return,
     };
     forward(&mut env, id, Callback::Touch(event, millis(event_time_ms)));

@@ -80,6 +80,10 @@ pub struct PaletteSub {
 /// What the primary button does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tool {
+    /// No tool: a press does nothing to the tank. Touch hosts offer it as the
+    /// resting state ([`Tools::palette_tree`] doesn't list it: a pointer
+    /// always has the tool it clicks with).
+    Hand,
     /// Pour the selected material into fluid cells.
     Pour,
     /// Erase: air above the water line, water below.
@@ -141,6 +145,7 @@ impl PaletteItem {
             Self::Tool(tool) => (
                 "tool",
                 match tool {
+                    Tool::Hand => "hand",
                     Tool::Scoop => "scoop",
                     Tool::Glue => "glue",
                     Tool::Net => "net",
@@ -890,6 +895,8 @@ impl Tools {
             return Outcome::None;
         }
         let action = match (button, self.tool) {
+            // Resting: no stroke starts, so a drag does nothing either.
+            (Button::Primary, Tool::Hand) => return Outcome::None,
             (Button::Secondary, _) | (Button::Primary, Tool::Scoop) => Action::Scoop,
             (Button::Primary, Tool::Pour) => Action::Pour,
             (Button::Primary, Tool::Plant(_)) => match self.plant_start(world) {
@@ -2124,5 +2131,35 @@ mod tests {
         // Leaving hides the lens.
         t.leave(&mut w);
         assert_eq!(t.magnifier(), None);
+    }
+
+    #[test]
+    fn the_hand_does_nothing_to_the_tank_but_a_secondary_press_still_scoops() {
+        let mut w = world();
+        let sand = id(&w, "sand");
+        let mut t = Tools::new(sand);
+        t.select(PaletteItem::Tool(Tool::Hand));
+        assert!(t.is_selected(PaletteItem::Tool(Tool::Hand)));
+        assert!(!t.is_selected(PaletteItem::Material(sand)));
+        assert_eq!(
+            PaletteItem::Tool(Tool::Hand).kind_and_name(&w),
+            ("tool", "hand")
+        );
+        let before = w.state_hash();
+
+        assert_eq!(t.press(&mut w, Button::Primary, (80, 40)), Outcome::None);
+        assert_eq!(t.moved(&mut w, (90, 45)), Outcome::None);
+        assert_eq!(t.release(&mut w, Button::Primary), Outcome::None);
+        assert_eq!(t.hold(&mut w), 0);
+        assert_eq!(w.state_hash(), before);
+        assert_eq!(t.preview(&w), None);
+        assert_eq!(t.magnifier(), None);
+
+        // The right button (two fingers on a phone) is a scoop with any tool.
+        w.set_cell(60, 40, sand).unwrap();
+        assert!(matches!(
+            t.press(&mut w, Button::Secondary, (60, 40)),
+            Outcome::Painted(n) if n > 0
+        ));
     }
 }

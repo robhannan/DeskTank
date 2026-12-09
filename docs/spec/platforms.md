@@ -329,6 +329,47 @@ over the keyguard while charging).
   - The full-screen Activity forwards touch actions with pointer IDs,
     surface pixel coordinates and monotonic event times. Rust applies §3.5's
     gestures using an 8 dp slop and a 500 ms long-press deadline.
+    A touch that starts inside the system gesture insets (`systemGestures()`
+    and `mandatorySystemGestures()`, sent with the safe area; while the system
+    takes bottom swipes the bottom band is at least 32 dp, since some devices
+    report a thin home-bar inset and a swipe along the bottom switches apps)
+    belongs to the system and is ignored until it lifts, and so is every other finger that lands before all have lifted: no
+    stroke, no inspect, no palette tap (the settings window still takes taps there), so a swipe between apps never edits
+    the tank. The exception is a first finger on the HUD (a palette slot or
+    card, or the inspect card) inside a side margin, where the portrait
+    palette's column sits: Android leaves a tap there to the app and claims
+    a swipe with `ACTION_CANCEL`, so that gesture may only tap, acting as it
+    lifts within the slop; it never strokes, presses or long-presses, and any
+    other finger that lands during it is the HUD's too. The bottom band takes
+    no HUD taps: the HUD fits above it. The menu button and the tool badge are
+    the Activity's own views and take their touches directly. `ACTION_CANCEL`, the Activity pausing and window focus loss end a
+    gesture with a leave alone: no release, so a netted creature isn't
+    lifted out and a magnifier tap doesn't change its zoom, and any ghost
+    goes. A stroke or scoop is held back for 100 ms after the first finger
+    lands, so a swipe the system claims with `ACTION_CANCEL` soon after it
+    starts leaves no change; then it presses where it started and replays
+    the finger's path in order. The hold ends on the first event (by
+    `MotionEvent` event time) at or past it, or on lift, never on the render
+    thread's clock, so a cancel or a second finger Android sent inside it
+    still counts however late the busy UI thread delivers it. For a finger
+    held still the Activity posts a tick on the UI thread at the down time
+    plus 100 ms, through the same touch path, so it follows every input
+    event delivered before it; only a cancel the system sends after that
+    (or that hasn't reached the app's input channel by then) comes too late.
+    The net isn't held: it catches the creature under the finger as the
+    drag starts, and a cancel lets it go where it is. A tap that lifts
+    sooner still applies on lift. The HUD (palette, cards, settings) fits
+    above the bottom gesture band, so none of its slots sits where touches
+    are ignored.
+  - The tool in hand shows as its 16×16 palette face (`palette_face`, at the
+    UI size) in a badge beside the menu button, inside the safe area; with
+    no tool only the menu icon shows. "No tool" (🚫, a red ring with a slash) is the first slot of
+    the Tools tab and the default on a phone (TV keeps pouring sand): a tap
+    or a drag does nothing, a long press still inspects, and two fingers
+    still scoop. Tapping the badge puts the tool down. The shim saves the
+    choice in its preferences (`tool`, as `kind:name`) as Rust reports it,
+    even if the Activity pauses first, and hands it back at start. A creature
+    shows the colour morph picked for it.
   - Tap the menu button (a pixel-art slot icon in the HUD's colours, at a
     whole device-pixel scale) on a phone or press OK or Menu on TV to open
     the tank tools: the HUD palette the desktop draws (`hud.rs`: tabs,

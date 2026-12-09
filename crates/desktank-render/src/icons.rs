@@ -78,6 +78,34 @@ const SCOOP: Glyph = Glyph {
     ],
 };
 
+/// No tool: a red no-entry sign (🚫), a ring with a slash from top left to
+/// bottom right, so a touch does nothing to the tank.
+const NO_TOOL: Glyph = Glyph {
+    rows: [
+        ".....oooooo.....",
+        "...oohhhhhroo...",
+        "..ohhhhrrrrrro..",
+        ".ohhhrrrrrrrrro.",
+        ".ohhrrooooorrro.",
+        "ohhrdrro...orddo",
+        "ohhrodrro..odddo",
+        "ohrroodrro.odddo",
+        "ohrro.odrroodddo",
+        "ohrro..odrrodddo",
+        "orrro...odrrdddo",
+        ".orrroooooddddo.",
+        ".orrrrddddddddo.",
+        "..orrddddddddo..",
+        "...ooddddddoo...",
+        ".....oooooo.....",
+    ],
+    inks: &[
+        (b'h', [0xff, 0x7a, 0x6e]),
+        (b'r', [0xe0, 0x2a, 0x2a]),
+        (b'd', [0xa8, 0x16, 0x20]),
+    ],
+};
+
 /// Move a creature: a fish net, green mesh on a wire frame, red grip.
 const NET: Glyph = Glyph {
     rows: [
@@ -365,6 +393,7 @@ pub(crate) fn item(
                 .map_or([BG; SIDE * SIDE], ornament)
         }
         PaletteItem::Tool(t) => glyph(match t {
+            Tool::Hand => &NO_TOOL,
             Tool::Net => &NET,
             Tool::Inspect => &INSPECT,
             Tool::Glue => &GLUE,
@@ -1088,9 +1117,12 @@ mod tests {
         let mut all_plants = Vec::new();
         for tab in desktank_sim::tools::Tools::palette_tree(&w) {
             for sub in &tab.subs {
-                let faces: Vec<_> = sub
-                    .items
+                // Touch hosts add the hand ("no tool") to the tools.
+                let hand = (sub.path.holds() == desktank_sim::tools::Holds::Tools)
+                    .then_some(PaletteItem::Tool(Tool::Hand));
+                let faces: Vec<_> = hand
                     .iter()
+                    .chain(&sub.items)
                     .map(|&i| (i, item(i, &mats, &species, &plants, &devices)))
                     .collect();
                 for (n, (a, fa)) in faces.iter().enumerate() {
@@ -1165,7 +1197,9 @@ mod tests {
 
     #[test]
     fn glyphs_are_sixteen_square_and_use_only_their_inks() {
-        for g in [&SCOOP, &NET, &INSPECT, &GLUE, &MAGNIFY, &GEAR, &CYCLE] {
+        for g in [
+            &SCOOP, &NO_TOOL, &NET, &INSPECT, &GLUE, &MAGNIFY, &GEAR, &CYCLE,
+        ] {
             for row in g.rows {
                 assert_eq!(row.len(), SIDE, "{row}");
                 for c in row.bytes() {

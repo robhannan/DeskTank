@@ -7,6 +7,9 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -30,9 +33,14 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
     private val television by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) }
     private var orientationRequest = 0
     private var safeArea = SafeArea()
+    private var gestureArea = SafeArea()
     private data class SafeArea(val left: Int = 0, val top: Int = 0, val right: Int = 0, val bottom: Int = 0)
     private lateinit var menuButton: ImageButton
     private lateinit var menuPosition: FrameLayout.LayoutParams
+    private lateinit var toolBadge: ImageButton
+    private lateinit var badgePosition: FrameLayout.LayoutParams
+    /** The tool in hand as a 16×16 face, or null for no tool (the badge is hidden). */
+    private var toolFace: IntArray? = null
     private var cutoutTop = 0
     private var cutoutEnd = 0
     private val settings by lazy {
@@ -45,7 +53,9 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
             ::refreshTankOrientation,
         )
     }
-    private val palette by lazy { TankPalette(this, token, ::modalChanged, ::openSettings, ::inspectChanged) }
+    private val palette by lazy {
+        TankPalette(this, token, ::modalChanged, ::openSettings, ::inspectChanged, ::toolChanged)
+    }
     private val modalBack by lazy { OnBackInvokedCallback { back() } }
     private var modalBackRegistered = false
     private var inspectPinned = false
@@ -61,6 +71,7 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         Native.applyOled(this, token, freshIntent)
         Native.applyUiSize(this, token)
         Native.applyEasyMode(this, token)
+        Native.applyTool(this, token)
         requestedOrientation = requestTankOrientation(freshIntent?.getStringExtra("tank_shape"))
         allowCutout()
         attachTankView()
@@ -99,10 +110,25 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         menuButton = button
         val position = FrameLayout.LayoutParams(0, 0, Gravity.TOP or Gravity.END)
         menuPosition = position
+        // The tool in hand, beside the menu button; a tap puts it down.
+        val badge = ImageButton(this).apply {
+            background = null
+            setPadding(0, 0, 0, 0)
+            scaleType = ImageView.ScaleType.CENTER
+            contentDescription = getString(R.string.put_tool_down)
+            tooltipText = contentDescription
+            // A remote's OK opens the menu, not this.
+            isFocusable = false
+            setOnClickListener { Native.putToolDown(token) }
+        }
+        toolBadge = badge
+        val badgeLayout = FrameLayout.LayoutParams(0, 0, Gravity.TOP or Gravity.END)
+        badgePosition = badgeLayout
         refreshMenuButton()
         setContentView(FrameLayout(this).apply {
             addView(tank, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             addView(button, position)
+            addView(badge, badgeLayout)
             setOnApplyWindowInsetsListener { view, insets ->
                 val safe = readSafeArea(insets)
                 val end = if (view.layoutDirection == View.LAYOUT_DIRECTION_RTL) safe.left else safe.right
@@ -111,8 +137,10 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
                     cutoutEnd = end
                     refreshMenuButton()
                 }
-                if (safeArea != safe) {
+                val gestures = readGestureInsets(insets)
+                if (safeArea != safe || gestureArea != gestures) {
                     safeArea = safe
+                    gestureArea = gestures
                     sendSafeArea()
                 }
                 insets
@@ -133,6 +161,31 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         menuPosition.topMargin = margin + cutoutTop
         menuPosition.marginEnd = margin + cutoutEnd
         menuButton.layoutParams = menuPosition
+        refreshToolBadge(buttonSize, margin)
+    }
+
+    /** Draws the tool in hand just inside the menu button, or hides it for no tool. */
+    private fun refreshToolBadge(buttonSize: Int = menuPosition.width, margin: Int = menuPosition.marginEnd - cutoutEnd) {
+        val face = toolFace
+        if (face == null) {
+            toolBadge.setImageDrawable(null)
+        } else {
+            val icon = toolIcon(face, Native.uiSize(this))
+            toolBadge.setImageBitmap(icon)
+            val size = maxOf(icon.width, dp(48))
+            badgePosition.width = size
+            badgePosition.height = size
+            badgePosition.topMargin = menuPosition.topMargin
+            badgePosition.marginEnd = margin + cutoutEnd + buttonSize + dp(4)
+            toolBadge.layoutParams = badgePosition
+        }
+        toolBadge.visibility = if (face == null || settings.isOpen || palette.isOpen) View.INVISIBLE else View.VISIBLE
+    }
+
+    /** Rust says which tool is in hand (the palette saves a chosen one itself). */
+    private fun toolChanged(face: IntArray?) {
+        toolFace = face
+        if (::toolBadge.isInitialized) refreshToolBadge()
     }
 
     private fun allowCutout() {
@@ -162,7 +215,35 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         )
     }
 
-    private fun sendSafeArea() = with(safeArea) { Native.hudInsets(token, left, top, right, bottom) }
+    /**
+     * The margins where the system takes swipes (its back gesture and the home bar's swipes,
+     * mandatory ones included): a touch that starts there isn't the tank's. Rust widens a thin
+     * bottom band.
+     */
+    @Suppress("DEPRECATION") // systemGestureInsets and mandatorySystemGestureInsets on API 29
+    private fun readGestureInsets(insets: WindowInsets): SafeArea = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> insets.getInsets(
+            WindowInsets.Type.systemGestures() or WindowInsets.Type.mandatorySystemGestures(),
+        ).let { SafeArea(it.left, it.top, it.right, it.bottom) }
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
+            val system = insets.systemGestureInsets
+            val mandatory = insets.mandatorySystemGestureInsets
+            SafeArea(
+                maxOf(system.left, mandatory.left),
+                maxOf(system.top, mandatory.top),
+                maxOf(system.right, mandatory.right),
+                maxOf(system.bottom, mandatory.bottom),
+            )
+        }
+        else -> SafeArea()
+    }
+
+    private fun sendSafeArea() {
+        with(safeArea) { Native.hudInsets(token, left, top, right, bottom) }
+        with(gestureArea) {
+            Native.gestureInsets(token, left, top, right, bottom, resources.displayMetrics.density)
+        }
+    }
 
     private fun openMenu() {
         if (!palette.isOpen && !settings.isOpen) palette.open()
@@ -178,6 +259,7 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         // The UI size may have changed in Settings while the button was hidden.
         if (!modal) refreshMenuButton()
         menuButton.visibility = if (modal) View.INVISIBLE else View.VISIBLE
+        refreshToolBadge()
         updateBack()
     }
 
@@ -250,6 +332,7 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         Native.applyOled(this, token, intent)
         Native.applyUiSize(this, token)
         Native.applyEasyMode(this, token)
+        Native.applyTool(this, token)
         requestTankOrientation(intent.getStringExtra("tank_shape"))
         if (intent.getBooleanExtra(OPEN_SETTINGS, false)) {
             settings.open(intent.getBooleanExtra(DEFER_SCALE, false))
@@ -306,15 +389,31 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
     }
 
     override fun onPause() {
+        // A stroke in progress ends here, without applying anything more.
+        cancelTouch()
         palette.pause()
         settings.pause()
         Native.stopped(token)
         super.onPause()
     }
 
+    override fun onDestroy() {
+        Native.forgetGestureInsets(token)
+        super.onDestroy()
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) enterImmersiveMode()
+        if (hasFocus) enterImmersiveMode() else cancelTouch()
+    }
+
+    /** Ends any gesture in progress (Rust drops the stroke and any ghost without applying it). */
+    private fun cancelTouch() {
+        touchHandler.removeCallbacks(holdTick)
+        Native.touch(
+            token, MotionEvent.ACTION_CANCEL, -1, 0f, 0f, SystemClock.uptimeMillis(),
+            resources.displayMetrics.density,
+        )
     }
 
     @Suppress("DEPRECATION") // systemUiVisibility on API 26–29
@@ -344,6 +443,19 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
 
     override fun surfaceDestroyed(holder: SurfaceHolder) = Native.surfaceDestroyed(token)
 
+    private val touchHandler by lazy { Handler(Looper.getMainLooper()) }
+
+    /**
+     * Ends the stroke's hold for a finger held still. It runs on the UI thread after the input
+     * events already delivered, so a cancel Android sent inside the hold reaches Rust first.
+     */
+    private val holdTick = Runnable {
+        Native.touch(
+            token, Native.TOUCH_HOLD_TICK, -1, 0f, 0f, SystemClock.uptimeMillis(),
+            resources.displayMetrics.density,
+        )
+    }
+
     /** Forwards the view's touches; others go unhandled, so none reach Rust twice. */
     private fun handleTouch(event: MotionEvent): Boolean {
         val density = resources.displayMetrics.density
@@ -354,14 +466,23 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
             )
         }
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 forward(MotionEvent.ACTION_DOWN, event.actionIndex)
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    touchHandler.removeCallbacks(holdTick)
+                    touchHandler.postAtTime(holdTick, event.downTime + Native.TOUCH_HOLD_MS)
+                }
+            }
             MotionEvent.ACTION_MOVE ->
                 for (index in 0 until event.pointerCount) forward(MotionEvent.ACTION_MOVE, index)
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP ->
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 forward(MotionEvent.ACTION_UP, event.actionIndex)
-            MotionEvent.ACTION_CANCEL ->
+                if (event.actionMasked == MotionEvent.ACTION_UP) touchHandler.removeCallbacks(holdTick)
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                touchHandler.removeCallbacks(holdTick)
                 Native.touch(token, MotionEvent.ACTION_CANCEL, -1, 0f, 0f, event.eventTime, density)
+            }
             else -> return false
         }
         return true

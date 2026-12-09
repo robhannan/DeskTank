@@ -4,6 +4,8 @@
     <!-- The name the screensaver picker shows. -->
     <string name="dream_name">DeskTank aquarium</string>
     <string name="tank_menu">Tank menu</string>
+    <!-- The badge beside the menu button: it shows the tool in hand, and a tap puts it down. -->
+    <string name="put_tool_down">Put the tool down</string>
     <string name="settings">Settings</string>
     <string name="scale">Scale</string>
     <string name="ui_size">UI size</string>

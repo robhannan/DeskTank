@@ -140,7 +140,7 @@ impl ModalTouch {
                 }
             }
             TouchEvent::Cancel => *self = Self::default(),
-            TouchEvent::Move { .. } => {}
+            TouchEvent::Move { .. } | TouchEvent::Tick => {}
         }
         None
     }
