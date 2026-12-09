@@ -182,8 +182,8 @@ importers:
         specifier: 0.28.2
         version: 0.28.2
       tapsmith:
-        specifier: 0.8.0
-        version: 0.8.0
+        specifier: 0.9.1
+        version: 0.9.1
       typescript:
         specifier: 7.0.2
         version: 7.0.2
@@ -412,45 +412,42 @@ packages:
   '@protobufjs/utf8@1.1.2':
     resolution: {integrity: sha512-b1UQwcEZ4yCnMCD8DAL1VlbvBJE9/IX4FTIp7BG1xYpf29SLazLSrqUkj4w7Y5y7cCVP6E5tcqqcI0xemPkHug==}
 
-  '@tapsmith/agent-android@0.8.0':
-    resolution: {integrity: sha512-FYenUyDXVd0MxDS8D+Q09ctbxlwgbaUnj2TRUQtADErpuW8tVShwyTWAHjDRH0cHnW/9K6iTr0ZCanIcVXHjFA==}
+  '@tapsmith/agent-android@0.9.1':
+    resolution: {integrity: sha512-/vuN0VAY8eEkhaVmclVeGy/L1AGwoFUmpES9r7aRlBlznZcFzx7s+9/IRQ3oCB4iZ2cspEoXgb7HqzHwydSXjg==}
     os: [darwin, linux, win32]
 
-  '@tapsmith/agent-ios-simulator-arm64@0.8.0':
-    resolution: {integrity: sha512-qun05vLhtF0GOli16gY93Qsh6VefTIx7iIhQH8UXpUDvNtgquJ/YkOdr5caEIBg4JGteHR53v0QBS+mC3t09HA==}
+  '@tapsmith/agent-ios-simulator-arm64@0.9.1':
+    resolution: {integrity: sha512-QTRVOkXCc8lijZ6kVV0ibuWxf80i3UCfMiFxp6ClrRRKFLwLqaE6QFg+9yYrBpNGH5DGdpbjQ+/XJeCcDmknQA==}
     cpu: [arm64]
     os: [darwin]
 
-  '@tapsmith/agent-ios-simulator-x64@0.8.0':
-    resolution: {integrity: sha512-4/rGOyvakxVT3wcwX1/iy3Im4Xt0tc7bEdNSVRJ1Sh5YVpCSIGJnZf0O46viCyu+q5bWAdo8DqL9pBu/Q8pFfA==}
+  '@tapsmith/agent-ios-simulator-x64@0.9.1':
+    resolution: {integrity: sha512-5iVCImU2RBJWTm3xaGlJefnemoy11YiXNWOquIcCghhqnHs0+3EYyG0Y9JO8Zo4yEqEaCom0hXjFLNag4xGpvA==}
     cpu: [x64]
     os: [darwin]
 
-  '@tapsmith/core-darwin-arm64@0.8.0':
-    resolution: {integrity: sha512-OjKCbrWJdVp4XpjuM5MzhZQ1+VsA1krZ+40JaxTeRvGx3bz3OEZpCWFKeysnrfBXAJd/1JKRItEAmIHxaZZ18Q==}
+  '@tapsmith/core-darwin-arm64@0.9.1':
+    resolution: {integrity: sha512-95ePdtGMtH+tmN2uF43HP2EZ6i3Ud3lkK8ZENVLT5AZTTzBuvQeQ6AgyXsXzz1itJqR1QIBrm9a9Y2gn+y0wrg==}
     cpu: [arm64]
     os: [darwin]
 
-  '@tapsmith/core-darwin-x64@0.8.0':
-    resolution: {integrity: sha512-zeaXjLhCyzvLr3rJPg53nWeRFUL9t/6JSfRGiGFkb8XsLDEhUDXPBeJSIGKdX57geUADTGgL7e3UZ/MI/YOytw==}
+  '@tapsmith/core-darwin-x64@0.9.1':
+    resolution: {integrity: sha512-8Q7SYGXlyhPqtu9XuolPbsbpg2UsVmMaf5LkjzkolHtU8n6kb6FlmleWfiLnAD+OjLFtldRLoX3otsimHbl6BQ==}
     cpu: [x64]
     os: [darwin]
 
-  '@tapsmith/core-linux-arm64@0.8.0':
-    resolution: {integrity: sha512-VwkDPOgXt4xpqvhpNrvBs1cMwgsCyS9bWHWJulR4OXXsL4937p0uiEM0b6Qy7aTjFS+OhPaaP3D4Fy2En+2/Bg==}
+  '@tapsmith/core-linux-arm64@0.9.1':
+    resolution: {integrity: sha512-JSSTujluCI+tZBtAAElOPqLpGiEGUnrq7L4tIuypxXW9RZ3W/E7k0a4rC35wdn0CeKhFwN8CXwHJyClh7JWaNQ==}
     cpu: [arm64]
     os: [linux]
 
-  '@tapsmith/core-linux-x64@0.8.0':
-    resolution: {integrity: sha512-FdetxYMBkvSHeBmlnbo1wsqS+3lCBBZOg7i/CcbOEfRcVa3xi3pLU11xZaAueQR3HOWLfrGksswi4blJuKRa9w==}
+  '@tapsmith/core-linux-x64@0.9.1':
+    resolution: {integrity: sha512-rT8EEHEqw8HPWlC+0UjE661xlUdMMxOyxl65nXFofXwEHVAxdVK41y/CNxZkVkxYlTJDOuwhdDWA+/zhJbRWsg==}
     cpu: [x64]
     os: [linux]
 
   '@types/node@26.6.11':
     resolution: {integrity: sha512-uUyQ2XLEz+EXh34lmS3GhKrkqn/8FU7KUiKRpk347At2bmnMVWss45yz8b4FG/tUtmV1tV/+TVkITItPROyeeQ==}
-
-  '@types/node@26.6.6':
-    resolution: {integrity: sha512-MzQj+8Kx3XI40OmUAE6Qoh58ZMNstNNMwn2nfd3qWsfe7nDNSqJNzes4njhz6AHwrSHOffSLwXU6yb474Q4aog==}
 
   '@typescript/typescript-aix-ppc64@7.0.2':
     resolution: {integrity: sha512-MTKKkWB7p/0E9xi1d1tHtZ5PiLkGEMIq88pK2CubZjOsLtYTLqhgIgi6zepFa+9GHZ6h05NMCkQxGKiPXMxXtQ==}
@@ -1104,8 +1101,8 @@ packages:
     resolution: {integrity: sha512-Y38VPSHcqkFrCpFnQ9vuSXmquuv5oXOKpGeT6aGrr3o3Gc9AlVa6JBfUSOCnbxGGZF+/0ooI7KrPuUSztUdU5A==}
     engines: {node: '>=8'}
 
-  tapsmith@0.8.0:
-    resolution: {integrity: sha512-nqu4RbdBtLm6PTTi7NCLn6jauZkxcj4sqfl9ExVml6wxpwPjwe1G4J6uCawKOtxvrvX9X+UbKscajEFheU7zkQ==}
+  tapsmith@0.9.1:
+    resolution: {integrity: sha512-OxtqJJvjGC7lVc0seAV5qGiVISvwvYdt5vkNTO0HyOL30/n2xuBoch+IBo0JIEAnpTJh1okwn8wsloUUVRkGmQ==}
     engines: {node: '>=22'}
     hasBin: true
 
@@ -1169,6 +1166,11 @@ packages:
   y18n@5.0.8:
     resolution: {integrity: sha512-0pfFzegeDWJHJIAmTLRP2DwHjdF5s7jo9tuztdQxAhINCdvS+3nGINqPd00AphqJR/0LhANUS6/+7SCb98YOfA==}
     engines: {node: '>=10'}
+
+  yaml@2.9.1:
+    resolution: {integrity: sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw==}
+    engines: {node: '>= 14.6'}
+    hasBin: true
 
   yargs-parser@21.1.1:
     resolution: {integrity: sha512-tVpsJW7DdjecAiFpbIB1e3qxIQsE6NoPc5/eTdrbbIC4h0LVsWhnoa3g+m2HclBIujHzsxZ4VJVA+GUuc2/LBw==}
@@ -1337,32 +1339,28 @@ snapshots:
 
   '@protobufjs/utf8@1.1.2': {}
 
-  '@tapsmith/agent-android@0.8.0':
+  '@tapsmith/agent-android@0.9.1':
     optional: true
 
-  '@tapsmith/agent-ios-simulator-arm64@0.8.0':
+  '@tapsmith/agent-ios-simulator-arm64@0.9.1':
     optional: true
 
-  '@tapsmith/agent-ios-simulator-x64@0.8.0':
+  '@tapsmith/agent-ios-simulator-x64@0.9.1':
     optional: true
 
-  '@tapsmith/core-darwin-arm64@0.8.0':
+  '@tapsmith/core-darwin-arm64@0.9.1':
     optional: true
 
-  '@tapsmith/core-darwin-x64@0.8.0':
+  '@tapsmith/core-darwin-x64@0.9.1':
     optional: true
 
-  '@tapsmith/core-linux-arm64@0.8.0':
+  '@tapsmith/core-linux-arm64@0.9.1':
     optional: true
 
-  '@tapsmith/core-linux-x64@0.8.0':
+  '@tapsmith/core-linux-x64@0.9.1':
     optional: true
 
   '@types/node@26.6.11':
-    dependencies:
-      undici-types: 8.9.0
-
-  '@types/node@26.6.6':
     dependencies:
       undici-types: 8.9.0
 
@@ -1857,7 +1855,7 @@ snapshots:
       '@protobufjs/path': 1.1.2
       '@protobufjs/pool': 1.1.0
       '@protobufjs/utf8': 1.1.2
-      '@types/node': 26.6.6
+      '@types/node': 26.6.11
       long: 5.3.2
 
   proxy-addr@2.0.8:
@@ -1978,7 +1976,7 @@ snapshots:
     dependencies:
       ansi-regex: 5.0.1
 
-  tapsmith@0.8.0:
+  tapsmith@0.9.1:
     dependencies:
       '@grpc/grpc-js': 1.14.7
       '@grpc/proto-loader': 0.8.1
@@ -2001,15 +1999,16 @@ snapshots:
       proper-lockfile: 4.1.2
       tsx: 4.23.15
       ws: 8.23.0
+      yaml: 2.9.1
       zod: 4.6.7
     optionalDependencies:
-      '@tapsmith/agent-android': 0.8.0
-      '@tapsmith/agent-ios-simulator-arm64': 0.8.0
-      '@tapsmith/agent-ios-simulator-x64': 0.8.0
-      '@tapsmith/core-darwin-arm64': 0.8.0
-      '@tapsmith/core-darwin-x64': 0.8.0
-      '@tapsmith/core-linux-arm64': 0.8.0
-      '@tapsmith/core-linux-x64': 0.8.0
+      '@tapsmith/agent-android': 0.9.1
+      '@tapsmith/agent-ios-simulator-arm64': 0.9.1
+      '@tapsmith/agent-ios-simulator-x64': 0.9.1
+      '@tapsmith/core-darwin-arm64': 0.9.1
+      '@tapsmith/core-darwin-x64': 0.9.1
+      '@tapsmith/core-linux-arm64': 0.9.1
+      '@tapsmith/core-linux-x64': 0.9.1
     transitivePeerDependencies:
       - '@cfworker/json-schema'
       - bufferutil
@@ -2078,6 +2077,8 @@ snapshots:
       is-wsl: 3.1.1
 
   y18n@5.0.8: {}
+
+  yaml@2.9.1: {}
 
   yargs-parser@21.1.1: {}
 
