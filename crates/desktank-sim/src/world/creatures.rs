@@ -4122,7 +4122,8 @@ mod tests {
         };
         let (shy, peaceful) = (time_in_cover(true), time_in_cover(false));
         assert!(
-            shy >= 6 && shy >= 2 * peaceful,
+            // A sixth of the six-minute run (it spends about half).
+            shy >= 60 && shy >= 2 * peaceful,
             "seconds in cover: shy {shy}, peaceful {peaceful}"
         );
     }

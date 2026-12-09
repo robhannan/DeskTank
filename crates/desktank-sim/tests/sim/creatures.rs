@@ -225,17 +225,9 @@ fn zone_fractions(seed: u64, minutes: u32) -> Vec<(String, f64)> {
     for (k, (s, name)) in ids.iter().enumerate() {
         // Two of each fit under the population cap, but one blinker (30×22 cells).
         let one = name == "blinker";
-        // Bettas claim a territory before they first rise to breathe. Let
-        // them claim near the middle of their zone instead of at its edge.
-        let y = if name == "betta" {
-            let (top, bottom) = w.zone_rows(*s).unwrap();
-            i64::try_from(usize::midpoint(top, bottom)).unwrap()
-        } else {
-            60
-        };
         for j in 0..if one { 1 } else { 2_i64 } {
             let x = 20 + j * 36 + i64::try_from(k).unwrap() * 2;
-            w.add_creature(*s, x, y).unwrap();
+            w.add_creature(*s, x, 60).unwrap();
         }
     }
     let mut inside = vec![0_u64; 256];

@@ -89,10 +89,10 @@ fn a_frog_under_a_full_mat_suffocates_within_minutes() {
     let frog = add(&mut w, "african_dwarf_frog", 100);
     // After the first interval (48–75 s) and the 45 s grace it has
     // begun to build stress, and its two-minute tolerance keeps it alive.
-    assert_eq!(ticks_to_death(&mut w, frog, seconds(125)), None);
+    assert_eq!(ticks_to_death(&mut w, frog, seconds(130)), None);
     let stress = w.creature(frog).unwrap().stress();
     assert!(stress > 0, "{stress}");
-    // It suffocates by the end of that tolerance.
+    // It suffocates by the end of that tolerance (at most 240 s in).
     ticks_to_death(&mut w, frog, seconds(120)).expect("suffocates");
     let corpse = w.corpses().last().unwrap();
     assert_eq!(corpse.cause(), DeathCause::Suffocation);

@@ -17,9 +17,10 @@ breathes_air = true
 # A breath falls due after about one world minute.
 breath_interval_seconds = 60
 # World seconds it lasts without air past a breath it misses (after a
-# 45-second grace for the trip up, it then dies of suffocation). An obligate air-breather while active: Rana temporaria only
-# gets by on skin breathing in cold winter water at rest, not swimming in
-# a warm tank. A bigger body holds a little more: three minutes.
+# 45-second grace for the trip up). An obligate air-breather while
+# active: Rana temporaria only gets by on skin breathing in cold winter
+# water at rest, not swimming in a warm tank. A bigger body holds a
+# little more: three minutes.
 air_tolerance_seconds = 180
 prey_cm = 1.8
 
