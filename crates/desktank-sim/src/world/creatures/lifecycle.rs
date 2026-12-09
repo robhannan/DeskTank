@@ -520,16 +520,25 @@ impl World {
     pub(super) fn corpse_of(&self, c: &Creature, cause: DeathCause) -> Corpse {
         let (w, h) = self.grown_kind(c).map_or((1, 1), |k| k.side);
         let cells = u16::try_from(w * h).unwrap_or(u16::MAX);
+        // A burrower that dies in the bed is left lying on it.
+        let (mut x, mut y, mut band) = (c.x, c.y - self.sunk_depth(c), c.band());
+        if c.pane != super::Pane::Off
+            && let Some(k) = self.grown_kind(c)
+            && let Some(spot) = self.off_pane_spot(&k, x, y, band)
+        {
+            // Its upright body, not its pane body, lies where it died, so
+            // not across what its edge box would not fit beside.
+            (x, y, band) = spot;
+        }
         Corpse {
             species: c.species,
             cause,
-            // A burrower that dies in the bed is left lying on it.
-            x: c.x,
-            y: c.y - self.sunk_depth(c),
+            x,
+            y,
             w: u8::try_from(w).unwrap_or(1),
             h: u8::try_from(h).unwrap_or(1),
             facing_left: c.facing_left,
-            band: c.band(),
+            band,
             died: self.tick,
             released: 0,
             total: cells.div_ceil(3).max(1),

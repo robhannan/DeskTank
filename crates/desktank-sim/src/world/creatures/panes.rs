@@ -312,7 +312,7 @@ impl World {
             (c.vx, c.vy) = (0, 0);
             c.retarget = 0;
         } else if k.is_bottom_shrimp
-            && let Some((b, x, y)) = self.other_band_fit(&ek, c.x, c.y, band)
+            && let Some((x, y, b)) = self.other_band_fit(&ek, c.x, c.y, band)
         {
             // No room to stand upright beside the glass in its band (a gap
             // too narrow for its edge box): it lets go and drifts to the
@@ -325,16 +325,32 @@ impl World {
         }
     }
 
+    /// Where a shrimp on a pane at `(x, y)` in `band` would stand upright if
+    /// it let go: there, or the nearest spot in its band, or the nearest
+    /// band's, as `(x, y, band)`. `None` if its edge box fits nowhere near.
+    pub(super) fn off_pane_spot(
+        &self,
+        k: &Kind,
+        x: i32,
+        y: i32,
+        band: u8,
+    ) -> Option<(i32, i32, u8)> {
+        let ek = k.sized(k.side);
+        self.nearest_fit_or_here(&ek, x, y, band)
+            .map(|(nx, ny)| (nx, ny, band))
+            .or_else(|| self.other_band_fit(&ek, x, y, band))
+    }
+
     /// The nearest other band (front first) in `k`'s range where its upright
-    /// body fits within [`HOLD_RADIUS`] of `(x, y)`, and where.
-    fn other_band_fit(&self, k: &Kind, x: i32, y: i32, band: u8) -> Option<(u8, i32, i32)> {
+    /// body fits within [`HOLD_RADIUS`] of `(x, y)`, as `(x, y, band)`.
+    fn other_band_fit(&self, k: &Kind, x: i32, y: i32, band: u8) -> Option<(i32, i32, u8)> {
         (1..DEPTH_BANDS)
             .flat_map(|d| [band.checked_sub(d), band.checked_add(d)])
             .flatten()
             .filter(|b| (k.bands.0..=k.bands.1).contains(b))
             .find_map(|b| {
                 self.nearest_fit_or_here(k, x, y, b)
-                    .map(|(nx, ny)| (b, nx, ny))
+                    .map(|(nx, ny)| (nx, ny, b))
             })
     }
 
@@ -466,10 +482,10 @@ mod tests {
         assert!(world.fits(&k.sized(k.side), c.turn, c.x, c.y, c.band()));
     }
 
-    /// A 64x48 tank with the front band walled to a four-cell shaft down to
-    /// the tank floor at x 28..32, and a cherry shrimp on the front glass
-    /// at the bottom of it, heading down.
-    fn shrimp_in_a_shaft() -> (World, CreatureId) {
+    /// A 64x48 tank walled (from the front band back) to a `gap`-cell shaft
+    /// down to the tank floor around x 30, and a cherry shrimp on the front
+    /// glass at the bottom of it, heading down: a hatchling if `young`.
+    fn shrimp_in_a_shaft(gap: usize, young: bool) -> (World, CreatureId) {
         let mut world = World::new(
             WorldConfig {
                 width: 64,
@@ -484,29 +500,33 @@ mod tests {
         let id = world.add_creature(cherry, 10, 25).unwrap();
         let rock = world.materials().id("rock").unwrap();
         world.set_build_band(Some(0));
-        for (x0, x1) in [(0, 28), (32, 64)] {
+        for (x0, x1) in [(0, 30 - gap / 2), (30 - gap / 2 + gap, 64)] {
             let rect = crate::Rect {
                 x0,
-                y0: 10,
+                y0: 30,
                 x1,
                 y1: 48,
             };
             world.fill_rect(rect, rock, crate::Brush::Replace).unwrap();
-            let body = world.body_at(x0, 20).unwrap();
+            let body = world.body_at(x0, 40).unwrap();
             world.set_anchored(body, true);
         }
         let mut c = world.creature(id).unwrap().clone();
         (c.x, c.y, c.z, c.tz, c.turn, c.pane) = (30 * ONE, 44 * ONE, 0, 0, 1, Pane::Front);
+        if young {
+            c.growth = 0;
+        }
         let k = world.grown_kind(&c).unwrap();
         assert!(world.fits(&k, c.turn, c.x, c.y, 0), "{:?}", (k.w, k.h));
-        assert!(!world.fits(&k.sized(k.side), 0, c.x, c.y, 0));
+        // Its edge body does not fit a narrow gap (an adult's, anyway).
+        assert!(young || gap > 5 || !world.fits(&k.sized(k.side), 0, c.x, c.y, 0));
         *world.creature_mut(id).unwrap() = c;
         (world, id)
     }
 
     #[test]
     fn a_shrimp_that_cannot_step_off_still_lets_go_of_the_glass() {
-        let (mut world, id) = shrimp_in_a_shaft();
+        let (mut world, id) = shrimp_in_a_shaft(4, false);
         // Its trip window is shut until tick 2000, so it is heading down.
         world.tick = 1_000;
         for _ in 0..800 {
@@ -520,5 +540,64 @@ mod tests {
         assert!(c.band() > 0, "in a band where its body fits");
         let k = world.grown_kind(c).unwrap();
         assert!(world.fits(&k, c.turn, c.x, c.y, c.band()));
+    }
+
+    #[test]
+    fn a_shrimp_that_matures_on_the_glass_is_never_left_in_a_solid() {
+        // A hatchling's pane body fits a gap its grown one does not.
+        let (mut world, id) = shrimp_in_a_shaft(2, true);
+        let maturity = world
+            .kind(world.creature(id).unwrap().species)
+            .unwrap()
+            .maturity;
+        world.creature_mut(id).unwrap().growth = maturity;
+        let c = world.creature(id).unwrap();
+        let k = world.grown_kind(c).unwrap();
+        assert!(
+            !world.fits(&k, c.turn, c.x, c.y, c.band()),
+            "it outgrew the gap"
+        );
+        for _ in 0..5 {
+            world.tick();
+            let c = world.creature(id).unwrap();
+            let k = world.grown_kind(c).unwrap();
+            assert!(
+                world.fits(&k, c.turn, c.x, c.y, c.band()),
+                "in a solid, {:?} turn {} {:?}",
+                (c.x / ONE, c.y / ONE),
+                c.turn,
+                c.pane
+            );
+        }
+    }
+
+    #[test]
+    fn a_shrimp_dying_on_the_glass_leaves_a_corpse_clear_of_solids() {
+        // Wide enough for its pane body (3 across, turned) but not for the
+        // 6-wide body it has off the glass, and in open water above it.
+        for gap in [4, 40] {
+            let (mut world, id) = shrimp_in_a_shaft(gap, false);
+            let (x, y) = {
+                let c = world.creature(id).unwrap();
+                (c.x, c.y)
+            };
+            assert!(world.set_creature_age(id, u32::MAX));
+            world.tick();
+            assert!(world.creature(id).is_none(), "gap {gap}: it died");
+            let corpse = &world.corpses()[0];
+            assert!(
+                world.fits_box(
+                    i32::from(corpse.w),
+                    i32::from(corpse.h),
+                    corpse.x,
+                    corpse.y,
+                    Some(corpse.band),
+                    true
+                ),
+                "gap {gap}: corpse {:?} in a solid, died at {:?}",
+                (corpse.x / ONE, corpse.y / ONE, corpse.w, corpse.h),
+                (x / ONE, y / ONE)
+            );
+        }
     }
 }
