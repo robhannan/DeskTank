@@ -485,8 +485,8 @@ mod tests {
         let gourami = world.species().id("honey_gourami").unwrap();
         world.add_creature(tetra, 40, 160).unwrap();
         world.add_creature(tetra, 50, 160).unwrap();
-        // At the surface, so its first breath is taken in place: a surfacing
-        // decision has no v23 code, and isn't what this checks.
+        // The short run ends before its first breath is due. A surfacing
+        // decision has no v23 code, and this checks the observations.
         let surface = i64::try_from(world.surface_row()).unwrap() + 3;
         world.add_creature(gourami, 90, surface).unwrap();
         for _ in 0..12 {

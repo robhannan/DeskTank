@@ -24,9 +24,12 @@ maturity_days = 150
 # touches (T9 part 2).
 prey_cm = 1.2
 breathes_air = true
+# A breath falls due after about two world minutes, with individual variation.
+breath_interval_seconds = 120
 # World seconds it lasts without air past a breath it misses (after a
-# 45-second grace for the trip up, it then dies of suffocation). A labyrinth fish like the betta: its gills cover part of
-# its needs, so it fades slowly without air. Fifteen minutes here.
+# 45-second grace for the trip up). A labyrinth fish like the betta: its
+# gills cover part of its needs, so it fades slowly without air. Fifteen
+# minutes here.
 air_tolerance_seconds = 900
 temperament = "peaceful"
 shy = true
@@ -35,12 +38,12 @@ max_speed = 6.0
 diet = ["flake_food", "bloodworm", "brine_shrimp", "sinking_pellet"]
 
 # Competing needs (#436): a shy, solitary fish weighs a meal against the
-# plant cover it hides in. It has no social need: it doesn't school. A
-# breath that has just fallen due is worth about 65 (a deficit of 50): it
-# comes before a meal more than about 70 cells off and before cover for a
-# fish that is only a little exposed, but a hungry fish near food or one
-# hiding from full exposure finishes first. It goes up whatever else it
-# wants once the breath is 30 s overdue.
+# plant cover it hides in. It has no social need: it doesn't school. Air
+# enters the choice once a breath is due, when a deficit of 50 is worth
+# about 65. It comes before a meal more than about 70 cells off and
+# before cover for a fish that is only a little exposed. A hungry fish
+# near food or one hiding from full exposure finishes first. It goes up
+# whatever else it wants once the breath is 30 s overdue.
 # How far it wants to range (cm of recent extent). A shy 4.5 cm fish,
 # but one that keeps to a surface plane and crosses a tank.
 space_cm = 30

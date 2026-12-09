@@ -348,16 +348,21 @@ impl World {
         }
     }
 
-    /// Claims `c`'s territory where it is: its column, at the nearest row
-    /// of its zone (inside the grid).
+    /// Claims `c`'s territory where it is: its column, at its row if that
+    /// is in its zone, else the middle of the zone (inside the grid), so a
+    /// fish that claims before it has reached its zone doesn't patrol the
+    /// zone's edge.
     fn claim_territory(&self, k: &Kind, c: &mut Creature) {
         let (top, bottom) = zone(k, self.surface_row, self.height);
-        // `max` before `min`: an empty zone (no water) can't panic.
-        let row = usize::try_from(c.y >> 8)
-            .unwrap_or(0)
-            .max(top)
-            .min(bottom.saturating_sub(1))
-            .min(self.height.saturating_sub(1));
+        let y = usize::try_from(c.y >> 8).unwrap_or(0);
+        let row = if (top..bottom).contains(&y) {
+            y
+        } else {
+            usize::midpoint(top, bottom)
+        }
+        // An empty zone (no water) or one past the grid stays inside it.
+        .min(bottom.saturating_sub(1).max(top))
+        .min(self.height.saturating_sub(1));
         c.home = Some((
             u32::try_from(c.x >> 8).unwrap_or(0),
             u32::try_from(row).unwrap_or(0),

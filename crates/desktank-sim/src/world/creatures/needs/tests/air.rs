@@ -241,6 +241,28 @@ fn a_breather_with_air_to_spare_surfaces_by_choice_and_by_the_urgent_mark() {
 }
 
 #[test]
+fn a_honey_gourami_keeps_most_of_its_air_after_twenty_seconds() {
+    let (mut world, id) = air_tank("honey_gourami", 30);
+    let ticks_per_second = u64::from(TICKS_PER_SECOND);
+    let interval = 96 * ticks_per_second..=150 * ticks_per_second;
+    let c = world.creature(id).unwrap();
+    assert!(interval.contains(&(c.next_breath - world.tick)));
+    assert_eq!(air_reading(&world, id), 100);
+
+    assert!(move_to_surface(&mut world, id));
+    world.creature_mut(id).unwrap().next_breath = world.tick;
+    world.tick();
+    let due = world.creature(id).unwrap().next_breath;
+    assert!(interval.contains(&(due - world.tick)));
+    assert_eq!(air_reading(&world, id), 100);
+
+    world.tick += 20 * ticks_per_second;
+    assert!(air_reading(&world, id) >= 90);
+    world.tick = due;
+    assert_eq!(air_reading(&world, id), 50);
+}
+
+#[test]
 fn the_bar_falls_to_half_at_the_due_mark_then_to_empty_at_suffocation() {
     for (name, row) in OBLIGATE {
         let (mut world, id) = air_tank(name, row);
@@ -248,7 +270,7 @@ fn the_bar_falls_to_half_at_the_due_mark_then_to_empty_at_suffocation() {
         let k = world.grown_kind(&c).unwrap();
         world.tick = 100_000;
         let bar = |world: &World, c: &Creature| world.air_satisfaction(&k, c);
-        let between = world.quirks(&c).scale(salt::BREATH, 80, 125, 400);
+        let between = world.between_breaths(&k, &c);
         c.next_breath = world.tick + between;
         assert_eq!(bar(&world, &c), 100, "{name} just after a breath");
         c.next_breath = world.tick + between / 2;
@@ -452,7 +474,8 @@ fn obligate_breathers_do_not_drown_in_a_long_mixed_run() {
     let mut worst = vec![0_u64; breathers.len()];
     let mut by_choice = 0;
     let mut last = vec![0_u64; breathers.len()];
-    for tick in 0..12 * 60 * 20_u64 {
+    let duration = 12 * 60 * u64::from(TICKS_PER_SECOND);
+    for tick in 0..duration {
         if tick % 20 == 0 {
             keep_half_fed(&mut world, &everyone);
         }
@@ -483,14 +506,18 @@ fn obligate_breathers_do_not_drown_in_a_long_mixed_run() {
     }
     for (n, &fish) in breathers.iter().enumerate() {
         let c = world.creature(fish).unwrap();
+        let k = world.grown_kind(c).unwrap();
+        let grace = 45 * u64::from(TICKS_PER_SECOND);
+        // Even if every breath takes the full grace, this many fit in the run.
+        let minimum = duration / (world.between_breaths(&k, c) + grace);
         assert_eq!(c.stress(), 0, "breather {n} was never short of air");
         assert!(
-            breaths[n] >= 15,
-            "breather {n} breathed {} times",
+            u64::from(breaths[n]) >= minimum,
+            "breather {n} breathed {} times, expected at least {minimum}",
             breaths[n]
         );
         // Never anywhere near the 45 s that starts suffocation.
-        assert!(worst[n] < 45 * 20, "breather {n} waited {} ticks", worst[n]);
+        assert!(worst[n] < grace, "breather {n} waited {} ticks", worst[n]);
     }
     assert!(by_choice > 0, "the choice was exercised");
 }

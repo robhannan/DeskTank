@@ -1,5 +1,6 @@
 //! Breathing air (SPEC §2.4): air-breathers (frogs, labyrinth fish) take
-//! a breath at the surface every [`BETWEEN_BREATHS`].
+//! a breath at the surface when due. The interval is 80–125% of the
+//! species' `breath_interval_seconds` (20 s by default), by individual.
 //!
 //! - **A breath** is taken whenever one is due and there is air right
 //!   above the body's top row. It then skims the surface for a few seconds
@@ -51,8 +52,6 @@ use super::quirks::salt;
 use super::{Creature, Kind, ONE, TICKS_PER_SECOND, World, centre_of, to_i64};
 use crate::STRESS_LIMIT;
 
-/// Ticks between breaths.
-const BETWEEN_BREATHS: u64 = 20 * TICKS_PER_SECOND as u64;
 /// Ticks it skims the surface for floating food after a breath.
 const SKIM: u64 = 3 * TICKS_PER_SECOND as u64;
 /// Ticks of each [`RETRY`] cycle, from the breath falling due, that it
@@ -117,16 +116,17 @@ pub(super) fn air_stress(seconds: u32) -> u32 {
 }
 
 impl World {
-    /// `c`'s own time between breaths: 80–125% of [`BETWEEN_BREATHS`].
-    pub(super) fn between_breaths(&self, c: &Creature) -> u64 {
-        self.quirks(c).scale(salt::BREATH, 80, 125, BETWEEN_BREATHS)
+    /// `c`'s own time between breaths: 80–125% of the species' interval.
+    pub(super) fn between_breaths(&self, k: &Kind, c: &Creature) -> u64 {
+        self.quirks(c)
+            .scale(salt::BREATH, 80, 125, k.breath_interval)
     }
 
     /// When a new air-breather's first breath falls due: a whole time
     /// between breaths away, as after a breath, so its Air bar starts full
     /// (new creatures start comfortable) and it surfaces in its own time.
-    pub(super) fn first_breath(&self, c: &Creature) -> u64 {
-        self.tick + self.between_breaths(c)
+    pub(super) fn first_breath(&self, k: &Kind, c: &Creature) -> u64 {
+        self.tick + self.between_breaths(k, c)
     }
 
     /// Whether `c` is searching for air this tick (see [`SEEK`]). A gulper
@@ -199,7 +199,7 @@ impl World {
         let to_due = c.next_breath.saturating_sub(self.tick);
         let drop = u64::from(PERCENT - DUE_SATISFACTION);
         let lost = if to_due > 0 {
-            let between = self.between_breaths(c).max(1);
+            let between = self.between_breaths(k, c).max(1);
             between.saturating_sub(to_due) * drop / between
         } else {
             let late = self.tick - c.next_breath;
@@ -303,7 +303,7 @@ impl World {
             if k.gulps_air {
                 c.needs.air = 0;
             } else {
-                c.next_breath = self.tick + self.between_breaths(c);
+                c.next_breath = self.tick + self.between_breaths(k, c);
             }
         }
         at_air
@@ -322,9 +322,8 @@ impl World {
     ) -> Option<(i32, i32, i32)> {
         // Its own rhythm: 80–125% of the time between breaths, and a skim
         // of 2–4 s.
-        let q = self.quirks(c);
-        let between = q.scale(salt::BREATH, 80, 125, BETWEEN_BREATHS);
-        let skim = q.scale(salt::SKIM, 67, 133, SKIM);
+        let between = self.between_breaths(k, c);
+        let skim = self.quirks(c).scale(salt::SKIM, 67, 133, SKIM);
         if self.tick >= c.next_breath && !self.breathe(k, c) {
             return if seek && self.seeking_air(k, c) {
                 self.gap_target(k, c)

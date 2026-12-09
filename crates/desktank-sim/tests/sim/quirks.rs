@@ -3,7 +3,9 @@
 //! `world::creatures::quirks`).
 #![allow(clippy::cast_precision_loss)]
 
-use desktank_sim::{Brush, CreatureId, MaterialTable, Rect, World, WorldConfig};
+use desktank_sim::{
+    Brush, CreatureId, MaterialTable, Need, Rect, TICKS_PER_SECOND, World, WorldConfig,
+};
 
 fn world(width: usize, height: usize, seed: u64) -> World {
     World::new(
@@ -70,26 +72,31 @@ fn roamers_swim_at_their_own_speeds_and_depths() {
 #[test]
 fn air_breathers_surface_on_beats_of_their_own() {
     let (mut w, ids) = stocked(5, "honey_gourami", 4);
-    let surface = w.surface_row();
     let mut visits: Vec<Vec<u64>> = vec![Vec::new(); ids.len()];
-    let mut away = vec![true; ids.len()];
-    for t in 0..4_800 {
+    let mut last_air = vec![100; ids.len()];
+    // Allow time for three breaths at the slowest individual rhythm.
+    for t in 0..9 * 60 * u64::from(TICKS_PER_SECOND) {
         w.tick();
         for (j, &i) in ids.iter().enumerate() {
             let c = w.creature(i).unwrap();
-            let b = w.creature_body(c);
-            if b.y0 > surface + 2 {
-                away[j] = true;
-            } else if b.y0 == surface && away[j] {
-                away[j] = false;
+            let air = w
+                .creature_needs(c)
+                .into_iter()
+                .find(|reading| reading.need == Need::Air)
+                .unwrap()
+                .satisfaction;
+            if air == 100 && last_air[j] < 100 {
                 visits[j].push(t);
             }
+            last_air[j] = air;
+        }
+        if visits.iter().all(|v| v.len() >= 3) {
+            break;
         }
     }
     eprintln!("visits {visits:?}");
     assert!(visits.iter().all(|v| v.len() >= 3), "too few breaths");
-    // They first surface soon after being added, but drift apart: by the
-    // third breath they arrive seconds apart (on one beat, within 2 s).
+    // By the third breath their different intervals put them seconds apart.
     let thirds: Vec<f32> = visits.iter().map(|v| v[2] as f32).collect();
     let (first, last) = range(&thirds);
     assert!(last - first >= 100.0, "breathing together: {thirds:?}");

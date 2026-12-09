@@ -166,9 +166,12 @@
     Hunger and Shelter (#437). Inspect lists Air last.
     - **Obligate air-breathers** (`breathes_air`) read the existing breath
       timer as the bar, with no second timer and nothing new saved. It is
-      full just after a breath, falls evenly to 50% when the next breath
-      falls due (20 s, 80–125% by individual) and then evenly to empty
-      over the 45 s grace and `air_tolerance_seconds`, where the fish
+      full just after a breath and falls evenly to 50% when the next breath
+      is due. The optional `breath_interval_seconds` sets the base interval
+      in world seconds (10–600, default 20). Bettas and honey gouramis
+      use 120 s and both frogs use 60 s. Each individual's interval is
+      80–125% of its species' base. The bar then falls evenly to empty over
+      the 45 s grace and `air_tolerance_seconds`, where the creature
       would suffocate. A breath is wanted once it is due. Surfacing is
       then a Surface action: its score is the Air deficit (at least 50)
       times the species' weight and the individual's (85–115%), without a
@@ -185,7 +188,9 @@
       air-breathers. A species that weights no Air surfaces the moment a
       breath is due, as before. A newly placed fish's first breath falls
       due a whole time between breaths away, as after a breath, so its bar
-      starts full like its other needs.
+      starts full like its other needs. Loading a save keeps the scheduled
+      breath's due tick. When it breathes, the species interval schedules
+      the next breath.
     - **Facultative gulpers** (`gulps_air`, the axolotl) breathe through
       their gills and swim up for air now and then. The flag is separate
       from `breathes_air`, which keeps meaning "must reach air or die", and
@@ -902,9 +907,9 @@
   - **Asleep** it skips steering, eating, habits and hunting, so once
     still it neither moves nor redraws: resting costs less than swimming.
     It burns energy at a quarter of the rate, so a well-fed creature lasts
-    the night, and an air-breather needs a breath four times less often; a
-    surface fish breathes where it rests, any other wakes, goes up and
-    settles again once it has breathed.
+    the night, and an air-breather's own breath timer counts down at a
+    quarter of its waking rate. A surface fish breathes where it rests.
+    Other air-breathers wake, go up and settle again after a breath.
   - **Waking.** It wakes at its wake time, or when disturbed: the net
     holds it, it takes fright, the avoided cursor comes within three body
     lengths (five for shy creatures), or the keeper pours something within
