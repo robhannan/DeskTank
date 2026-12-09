@@ -71,7 +71,7 @@
 //! Version 25 stores swim pitch in whole degrees. Pitch from versions 18–24
 //! converts at 45 degrees per eighth turn.
 //! Version 26 stores loose powder bands. Loose powder in earlier saves
-//! loads unbanded.
+//! load unbanded.
 //! Random streams are derived from `(seed, tick, stream)` (SPEC
 //! §2.1), so no generator state is stored. Lookups built from the material,
 //! species and reaction tables are rebuilt on load; the tables come from

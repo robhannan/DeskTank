@@ -602,7 +602,7 @@ impl World {
             self.substrate_fronts.remove(&i);
             self.banded_substrate -= 1;
         }
-        if !self.powder_bands.is_empty() && self.can_band_powder(self.cells[i].material) {
+        if !self.powder_bands.is_empty() {
             self.powder_bands.remove(&i);
         }
         self.cells[i] = cell;
@@ -995,10 +995,19 @@ impl World {
             && self.is_substrate(material)
         {
             self.mark_banded_substrate(i, band);
-        } else if self.can_band_powder(material)
+        } else {
+            self.band_fish_food(i, self.poured_band(i));
+        }
+    }
+
+    /// Gives the fish food at grid index `i`, if that is what it holds,
+    /// depth band `band`.
+    pub(super) fn band_fish_food(&mut self, i: usize, band: u8) {
+        let material = self.cells[i].material;
+        if self.can_band_powder(material)
             && self.materials.get(material).and_then(|m| m.palette) == Some(PalettePath::FISH_FOOD)
         {
-            self.powder_bands.insert(i, self.poured_band(i));
+            self.powder_bands.insert(i, band);
         }
     }
 
@@ -1186,14 +1195,10 @@ impl World {
 
     fn swap(&mut self, i: usize, j: usize) {
         if !self.powder_bands.is_empty() {
-            let a = if self.can_band_powder(self.cells[i].material) {
-                self.powder_bands.remove(&i)
-            } else {
-                None
-            };
-            if self.can_band_powder(self.cells[j].material)
-                && let Some(b) = self.powder_bands.remove(&j)
-            {
+            // A band belongs to its particle: it moves with the cell, and
+            // no stale entry is left for whatever takes the other's place.
+            let a = self.powder_bands.remove(&i);
+            if let Some(b) = self.powder_bands.remove(&j) {
                 self.powder_bands.insert(i, b);
             }
             if let Some(a) = a {
