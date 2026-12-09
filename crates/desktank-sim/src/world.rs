@@ -37,8 +37,8 @@ pub use catch_up::{CatchUp, MAX_CATCH_UP_SECONDS, catch_up_seconds};
 use creatures::Creatures;
 pub(crate) use creatures::default_band;
 pub use creatures::{
-    BAND_REACH, BITE_ENERGY, BREED_CHECK_SECONDS, CONCEIVE_ODDS, CORPSE_SINK, Clutch, Corpse,
-    Creature, CreatureCard, CreatureId, DEFAULT_CREATURE_CAP, DEPTH_BANDS, DeathCause,
+    Activity, BAND_REACH, BITE_ENERGY, BREED_CHECK_SECONDS, CONCEIVE_ODDS, CORPSE_SINK, Clutch,
+    Corpse, Creature, CreatureCard, CreatureId, DEFAULT_CREATURE_CAP, DEPTH_BANDS, DeathCause,
     ENERGY_RESERVE, LIFE_DAY_SECONDS, LIFE_DAY_TICKS, LIVE_FOOD_BITES, LifeStage, MAX_CLUTCHES,
     MAX_CORPSES, MAX_CREATURE_CAP, MAX_LIVE_FOOD, MAX_NAME_CHARS, MUTATION_PER_MILLE, Need,
     NeedLevel, NeedReading, PINCH, POOR_QUALITY, PREY_ENERGY, Pane, REVERSION_PER_MILLE,

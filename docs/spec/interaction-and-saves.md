@@ -150,8 +150,8 @@
     (or left, nearer the right glass), centred on it, following it as it
     swims and clamped inside the tank. Page 1 is the live state: a
     creature's species and number, its name (the **Name** row, below),
-    stage and sex, age, health, energy, colour morph, days left carrying
-    and any unmet need; a plant's age, health, size
+    what it is doing (the **Activity** row, below), stage and sex, age,
+    health, energy, colour morph, days left carrying and any unmet need; a plant's age, health, size
     by part and what holds it back; a device's mount and, for a filter,
     flow, media load, maturity and intake guard (an air diffuser or a
     floor panel's connection otherwise); a cell's material and what kind
@@ -162,6 +162,29 @@
     inspection moves the card, picking another tool removes it (so it
     can't catch that tool's clicks), and it goes by itself when its
     creature, plant or device does.
+
+    **Activity** is the first row under the name: what the creature is
+    doing right now in plain words (`World::creature_activity`), such as
+    "Looking for food", "Exploring", "Going up for air", "Breathing at the
+    surface", "Hiding", "Sleeping", "Schooling", "Guarding its patch",
+    "Courting", "Heading home", "Fleeing", "Hunting" or "Suffocating".
+    The sim reads it from state it already keeps and three transient notes
+    (the tick of a creature's last bite, whether it is in the bed, and
+    which branch of steering set its target this tick), which are neither
+    saved, hashed nor compared, which nothing in the simulation reads, and
+    it scans no grid or shoal. A creature held in the net, out of air,
+    buried in the bed, asleep or afraid is named for that first; then one
+    whose steering took it to the surface for a breath (not one the cursor
+    held off, whatever its breath timer says) and over a chase, which an
+    urgent rise leaves running, one in a chase (hunting prey or live food,
+    else driving off a rival), one that bit food or grazed in the last two
+    seconds ("Eating", "Grazing"), one skimming with its body at the
+    surface after a breath (a bite outranks the optional skim); then what
+    its needs chose, then (a species without needs, or a creature whose
+    needs chose nothing) how it moves:
+    swimming, walking, crawling or resting. A change shows once it
+    has lasted a second, so a creature that flickers between two (swimming
+    and resting between decisions) doesn't rebuild the card each tick.
 
     **Naming happens in the card** on every host; there is no separate
     name panel or title-bar name field. A creature's page 1 has a Name row

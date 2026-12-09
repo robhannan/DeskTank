@@ -47,6 +47,7 @@
 //! An obligate breather adds no state: the phases and the Air bar follow
 //! from the saved `next_breath`.
 
+use super::activity::Steer;
 use super::needs::{Action, PERCENT};
 use super::quirks::salt;
 use super::{Creature, Kind, ONE, TICKS_PER_SECOND, World, centre_of, to_i64};
@@ -291,14 +292,20 @@ impl World {
         }
     }
 
+    /// Whether there is air just above `c`'s body: its top row is the water's
+    /// top row.
+    pub(super) fn at_air(&self, c: &Creature) -> bool {
+        let b = self.creature_body(c);
+        b.y0 > 0
+            && (b.x0..b.x1)
+                .any(|x| self.cells[(b.y0 - 1) * self.width + x].material == self.creatures.air)
+    }
+
     /// Takes a breath if there is air just above `c`'s body (the next is
     /// due in its own time between breaths; a gulper's observation is
     /// cleared instead). Returns whether it did.
     pub(super) fn breathe(&self, k: &Kind, c: &mut Creature) -> bool {
-        let b = self.creature_body(c);
-        let at_air = b.y0 > 0
-            && (b.x0..b.x1)
-                .any(|x| self.cells[(b.y0 - 1) * self.width + x].material == self.creatures.air);
+        let at_air = self.at_air(c);
         if at_air {
             if k.gulps_air {
                 c.needs.air = 0;
@@ -307,6 +314,18 @@ impl World {
             }
         }
         at_air
+    }
+
+    /// Whether `c` is within its skim of the surface just after a breath,
+    /// looking for floating food (a chase breaks it off).
+    pub(super) fn skimming(&self, k: &Kind, c: &Creature) -> bool {
+        // Its own rhythm: 80–125% of the time between breaths, and a skim
+        // of 2–4 s.
+        let between = self.between_breaths(k, c);
+        let skim = self.quirks(c).scale(salt::SKIM, 67, 133, SKIM);
+        k.breathes_air
+            && c.quarry.is_none()
+            && c.next_breath.saturating_sub(self.tick) > between - skim
     }
 
     /// Takes a breath if one is due and there is air above `c`; otherwise,
@@ -320,26 +339,24 @@ impl World {
         skip_skim: bool,
         seek: bool,
     ) -> Option<(i32, i32, i32)> {
-        // Its own rhythm: 80–125% of the time between breaths, and a skim
-        // of 2–4 s.
-        let between = self.between_breaths(k, c);
-        let skim = self.quirks(c).scale(salt::SKIM, 67, 133, SKIM);
         if self.tick >= c.next_breath && !self.breathe(k, c) {
-            return if seek && self.seeking_air(k, c) {
+            let target = if seek && self.seeking_air(k, c) {
                 self.gap_target(k, c)
             } else {
                 None
             };
+            if target.is_some() {
+                c.doing.steer = Steer::Rise;
+            }
+            return target;
         }
         // A skim is optional: a chase (an intruder to drive off, prey)
         // breaks it off.
-        if !skip_skim
-            && c.quarry.is_none()
-            && c.next_breath.saturating_sub(self.tick) > between - skim
-        {
+        if !skip_skim && self.skimming(k, c) {
             let tx = c
                 .food
                 .map_or(c.tx, |i| centre_of(to_i64(i as usize % self.width)));
+            c.doing.steer = Steer::Skim;
             return Some((tx, c.y - ONE, k.top));
         }
         None

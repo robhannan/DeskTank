@@ -800,7 +800,11 @@
   (`MAX_NAME_CHARS`); a blank name removes it. Names are saved (format
   version 6, migrating version 5 creatures unnamed) and hashed only when
   set, and never change behaviour. The card (`World::creature_card`) shows
-  the name, species, stage, sex, age in days of its life, health, energy,
+  the name, species, what it is doing right now (`Activity`, from
+  `World::creature_activity`, which reads existing state and a transient
+  notes of its last bite, bed and steering branch, none saved or
+  hashed, and scans nothing),
+  stage, sex, age in days of its life, health, energy,
   the morph it shows (for species with more than one) and the days a
   carrying female has to go. Every host shows it in the in-canvas inspect
   card (§2.5, `docs/spec/interaction-and-saves.md`), whose **Name** row

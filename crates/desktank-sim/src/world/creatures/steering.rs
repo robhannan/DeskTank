@@ -3,6 +3,7 @@
 
 use rand_pcg::Pcg32;
 
+use super::activity::Steer;
 use super::quirks::Quirks;
 
 use super::{
@@ -886,6 +887,7 @@ impl World {
                     dx = if c.facing_left { -ONE } else { ONE };
                 }
                 c.needs.interrupt();
+                c.doing.steer = Steer::Cursor;
                 return (c.x + dx * 8, c.y + dy * 8, k.top);
             }
         }
@@ -937,7 +939,12 @@ impl World {
             }
         } else {
             // A chase (a betta driving off a rival) comes before the cursor.
-            if let Some(target) = food.or_else(|| self.chase_target(k, c)) {
+            if let Some(target) = food {
+                c.doing.steer = Steer::Other;
+                return target;
+            }
+            if let Some(target) = self.chase_target(k, c) {
+                c.doing.steer = Steer::Chase;
                 return target;
             }
         }
@@ -971,13 +978,13 @@ impl World {
         rng: &mut Pcg32,
     ) -> Option<(i32, i32, i32)> {
         let weights = k.needs?;
-        let food = food.or_else(|| {
-            if weights.territory > 0 && self.driving_intruder(k, c) {
-                None
-            } else {
-                self.chase_target(k, c)
-            }
-        });
+        let chase = if food.is_some() || (weights.territory > 0 && self.driving_intruder(k, c)) {
+            None
+        } else {
+            self.chase_target(k, c)
+        };
+        let chasing = chase.is_some();
+        let food = food.or(chase);
         // Only a decision, or keeping up with mates, needs the company: a
         // shoaler busy with something else skips the scan of its mates.
         let shoal = (k.shoaling && weights.social > 0 && c.needs.wants_company(food.is_some()))
@@ -993,6 +1000,9 @@ impl World {
             super::needs::Action::Forage => {
                 if c.food.is_none() && !grazing {
                     self.steer_to_quarry_band(k, c);
+                }
+                if chasing {
+                    c.doing.steer = Steer::Chase;
                 }
                 food
             }
@@ -1018,6 +1028,7 @@ impl World {
             super::needs::Action::Patrol => {
                 if let Some(target) = self.chase_target(k, c) {
                     self.steer_to_quarry_band(k, c);
+                    c.doing.steer = Steer::Chase;
                     Some(target)
                 } else if k.curious
                     && let Some((x, y, speed)) = self.curious_cursor_target(k, c)

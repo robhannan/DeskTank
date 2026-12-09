@@ -188,6 +188,7 @@ impl World {
                 .saturating_add(BITE_ENERGY * u32::from(LIVE_FOOD_BITES))
                 .min(ENERGY_RESERVE);
             p.eaten += 1;
+            p.doing.bitten(self.tick, super::activity::Bite::Eat);
         }
         if eaten.is_empty() {
             return false;

@@ -58,7 +58,8 @@
 //!   and predation in [`breeding`].
 //! - **Habits** of a few species (waste, eating corpses, a home with a
 //!   carpet patch) are in [`habits`].
-//! - **Names** and the inspect card are in [`naming`].
+//! - **Names** and the inspect card are in [`naming`]; what a creature is
+//!   doing, in words, is in [`activity`].
 //! - **Schooling** (loose, irregular, splitting and rejoining) is in
 //!   [`school`]: a school follows its lead, or a sub-lead while it is
 //!   split, and a fright ripples through it from fish to fish. Shoalers
@@ -72,6 +73,7 @@
 //!   kept to [`MAX_LIVE_FOOD`] beside the population cap, eaten whole by
 //!   species whose diet holds the food they count as (see [`live`]).
 
+mod activity;
 mod bottom;
 mod breathing;
 mod breeding;
@@ -107,6 +109,7 @@ use crate::plants::Part;
 use crate::rng::chunk_stream;
 use crate::save::{SaveError, v6, v9};
 use crate::species::{RestSpot, Species, SpeciesId, SpeciesTable, Temperament, Zone};
+pub use activity::Activity;
 pub use breeding::{
     BREED_CHECK_SECONDS, CONCEIVE_ODDS, Clutch, MAX_CLUTCHES, MUTATION_PER_MILLE, PREY_ENERGY,
     REVERSION_PER_MILLE, SETTLE_TICKS, STRIKE_ODDS,
@@ -344,6 +347,9 @@ pub struct Creature {
     /// The pane it crawls, if any (see [`panes`]).
     pane: Pane,
     needs: needs::State,
+    /// What it last did, kept only to word its Activity (see [`activity`]).
+    /// Not saved and not hashed, and nothing in the simulation reads it.
+    doing: activity::Doing,
 }
 
 /// What a creature added by a host, a script or a test is like (see
@@ -1163,6 +1169,7 @@ impl World {
             woken: 0,
             pane: Pane::Off,
             needs: needs::State::at_spawn(base.needs),
+            doing: activity::Doing::default(),
         };
         if base.breathes_air {
             probe.next_breath = self.first_breath(&base, &probe);
@@ -1249,6 +1256,9 @@ impl World {
             // Carried, not swum: its roaming extent goes with it.
             c.needs.carry_extent((c.x, c.y), (fx, fy), limits);
             (c.x, c.y, c.vx, c.vy) = (fx, fy, 0, 0);
+            // Carried out of the bed (or into it): not known until the next
+            // update, so the card works it out from where it is.
+            c.doing.buried = None;
             c.held_until = c.held_until.max(tick + HOLD_TICKS);
         }
         self.creatures.version += 1;
@@ -1543,6 +1553,7 @@ impl World {
                 woken: 0,
                 pane: Pane::Off,
                 needs: needs::State::default(),
+                doing: activity::Doing::default(),
             });
         }
         let corpses = self.load_corpses(saved.corpses)?;
@@ -1920,9 +1931,17 @@ impl World {
         if c.held_until >= self.tick {
             return false;
         }
+        // Steering sets this again if it runs (display only, see `activity`).
+        c.doing.steer = activity::Steer::None;
         // A burrower in the bed digs, holds or digs out, and does nothing
-        // else (see `bottom`).
-        if k.burrow_every > 0 && self.burrow(&k, c, c.hungry()) {
+        // else (see `bottom`). Whether it is in the bed is copied to `doing`
+        // only for display; the simulation reads the local.
+        let mut buried = false;
+        if k.burrow_every > 0 {
+            buried = self.burrow(&k, c, c.hungry());
+            c.doing.buried = Some(buried);
+        }
+        if buried {
             c.satiety = c.satiety.saturating_sub(self.hunger_step());
             c.pitch = 0;
             return (c.x, c.y) != (before.0, before.1);
@@ -2709,17 +2728,32 @@ impl World {
         let Some(reach) = self.feeding_reach(k, c) else {
             return false;
         };
+        let bite = self.take_bite(k, c, reach);
+        if let Some(bite) = bite {
+            c.doing.bitten(self.tick, bite);
+        }
+        bite.is_some()
+    }
+
+    /// The bite `c` takes within `reach`, if any food is there.
+    fn take_bite(&mut self, k: &Kind, c: &mut Creature, reach: Rect) -> Option<activity::Bite> {
         for y in reach.y0..reach.y1 {
             for x in reach.x0..reach.x1 {
                 if self.edible_material_cell(k, y * self.width + x) {
                     self.eat_cell(c, x, y);
-                    return true;
+                    return Some(activity::Bite::Eat);
                 }
             }
         }
-        (k.grazes_algae && self.graze_algae(k, reach, c))
-            || (k.eats_corpses && self.bite_corpse(reach, c))
-            || (k.is_bottom_shrimp && self.graze_sponge(reach, c))
+        if k.grazes_algae && self.graze_algae(k, reach, c) {
+            Some(activity::Bite::Graze)
+        } else if k.eats_corpses && self.bite_corpse(reach, c) {
+            Some(activity::Bite::Eat)
+        } else if k.is_bottom_shrimp && self.graze_sponge(reach, c) {
+            Some(activity::Bite::Graze)
+        } else {
+            None
+        }
     }
 
     fn feeding_reach(&self, k: &Kind, c: &Creature) -> Option<Rect> {

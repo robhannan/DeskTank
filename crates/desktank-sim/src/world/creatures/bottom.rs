@@ -77,6 +77,13 @@ pub(super) struct Swim {
 }
 
 impl World {
+    /// Whether `c` is in a swim window it takes this tick: [`World::swim`]
+    /// without the heading, so no shoalmate is looked at.
+    pub(super) fn swim_window(&self, k: &Kind, c: &Creature) -> bool {
+        window(self.seed, self.tick, c, k.swim_every, SWIM_TICKS, SWIM_SALT)
+            .is_some_and(|(_, h)| h % SWIM_ODDS == 0)
+    }
+
     /// The swim `c` is in this tick, if any.
     pub(super) fn swim(&self, k: &Kind, c: &Creature) -> Option<Swim> {
         let (phase, h) = window(self.seed, self.tick, c, k.swim_every, SWIM_TICKS, SWIM_SALT)?;
@@ -382,7 +389,7 @@ impl World {
     /// Whether loose substrate overlaps `c`'s body (`Some(false)`: nothing
     /// does). `None` if anything else it can't swim through does, or it
     /// sticks out of the grid.
-    fn covered(&self, k: &Kind, c: &Creature) -> Option<bool> {
+    pub(super) fn covered(&self, k: &Kind, c: &Creature) -> Option<bool> {
         let b = super::body(k, c.turn, c.x, c.y, self.width, self.height)?;
         let mut covered = false;
         for row in b.y0..b.y1 {
@@ -880,6 +887,21 @@ mod tests {
             assert_eq!(w.material_counts(), counts, "at tick {}", w.tick);
             let c = w.creature(loach).unwrap();
             dug |= w.sunk_depth(c) >= ONE;
+            // The card words a dig-in from the flag the update keeps, with
+            // no scan of the bed.
+            if w.sunk_depth(c) >= ONE {
+                assert!(
+                    c.doing.buried == Some(true),
+                    "buried loach at tick {}",
+                    w.tick
+                );
+                assert_eq!(w.creature_activity(c), crate::Activity::Burrowing);
+                // A loaded loach (or one the net put down in the bed) has
+                // no flag yet: the card works it out from its place.
+                let mut loaded = c.clone();
+                loaded.doing.buried = None;
+                assert_eq!(w.creature_activity(&loaded), crate::Activity::Burrowing);
+            }
             changed |= cells(&w) != before;
             heap |= heaped(&w);
             // Drawn back over it: sand fills most of its body.

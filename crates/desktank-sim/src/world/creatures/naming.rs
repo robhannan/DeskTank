@@ -9,11 +9,12 @@
 //!   only when set, so unnamed tanks hash as before. They don't change how
 //!   a creature behaves.
 //! - **The card** ([`World::creature_card`]) gathers what the inspect card
-//!   shows: name, species, stage, age, health, energy, sex, the morph it
-//!   shows, and how long a carrying female has to go. Hosts format it
+//!   shows: name, species, stage, age, health, energy, what it is doing
+//!   ([`Activity`]), sex, the morph it shows, and how long a carrying
+//!   female has to go. Hosts format it
 //!   ([`CreatureCard::summary`] is one line for a title bar or a log).
 
-use super::{Creature, CreatureId, ENERGY_RESERVE, LIFE_DAY_TICKS, LifeStage, World};
+use super::{Activity, Creature, CreatureId, ENERGY_RESERVE, LIFE_DAY_TICKS, LifeStage, World};
 
 /// Longest name kept, in characters (Unicode scalar values).
 pub const MAX_NAME_CHARS: usize = 24;
@@ -68,6 +69,9 @@ pub struct CreatureCard {
     pub health: f32,
     /// How full its energy reserve is, 0 to 1.
     pub energy: f32,
+    /// What it is doing right now ([`World::creature_activity`]); not in
+    /// [`CreatureCard::summary`], which describes it rather than the moment.
+    pub activity: Activity,
     /// Satisfaction of supported needs, in display order.
     pub needs: Vec<super::NeedReading>,
     /// Its sex.
@@ -156,6 +160,7 @@ impl World {
             age_days: c.age / LIFE_DAY_TICKS,
             health: c.health(),
             energy,
+            activity: self.creature_activity(c),
             needs: self.creature_needs(c),
             female: c.female,
             morph,

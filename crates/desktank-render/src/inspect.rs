@@ -27,15 +27,20 @@
 //! well its light, CO₂ and nutrients suit it ([`World::plant_needs`]),
 //! beside the **Growth** line that names what holds it back most.
 //!
+//! A creature's first row is its **Activity**: what it is doing right now,
+//! in words ([`World::creature_activity`]). A change shows once it has
+//! lasted a second ([`ACTIVITY_HOLD`]), so a creature flickering between
+//! two doesn't rebuild the card every tick.
+//!
 //! The live page is rebuilt only when what it shows changes (energy moves a
-//! percent, a meter's fill or trend moves a step, a day passes, a letter is
-//! typed), never per frame; while nothing is inspected nothing is built,
+//! percent, a meter's fill or trend moves a step, a day passes, the
+//! activity changes, a letter is typed), never per frame; while nothing is inspected nothing is built,
 //! uploaded or drawn.
 
 use desktank_sim::tools::Inspection;
 use desktank_sim::{
-    CreatureId, DeviceId, MAX_NAME_CHARS, Mount, MovementClass, NeedReading, PlantId, UnmetNeed,
-    World,
+    Activity, CreatureId, DeviceId, MAX_NAME_CHARS, Mount, MovementClass, NeedReading, PlantId,
+    TICKS_PER_SECOND, UnmetNeed, World,
 };
 
 use crate::camera::ViewRect;
@@ -57,6 +62,15 @@ const GAP: u32 = 3;
 /// Points a plant's need reading may drift from the one shown before the
 /// meter follows it (see [`InspectCard::hold`]).
 const HOLD: u8 = 2;
+
+/// Ticks a creature's activity must stay changed before the card shows it
+/// (see [`InspectCard::steady`]): one second, so a creature that flickers
+/// between swimming and resting between decisions doesn't rebuild the card
+/// every tick, while a breath at the surface (a few seconds) still shows.
+const ACTIVITY_HOLD: u64 = TICKS_PER_SECOND as u64;
+
+/// The label of a creature's Activity row.
+const ACTIVITY_LABEL: &str = "Activity:";
 
 /// What the inspect card is pinned to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,6 +172,18 @@ pub(crate) struct InspectCard {
     /// The plant readings last shown, which a reading that has only
     /// wobbled does not replace (see [`HOLD`]).
     held: Vec<NeedReading>,
+    /// The creature's activity as last shown and the change waiting to be
+    /// shown (see [`ACTIVITY_HOLD`]).
+    activity: Option<ActivityHold>,
+}
+
+/// A creature's activity as shown, and one that differs and since when.
+#[derive(Clone, Copy, Debug)]
+struct ActivityHold {
+    shown: Activity,
+    pending: Activity,
+    /// The tick `pending` was first seen.
+    since: u64,
 }
 
 impl InspectCard {
@@ -173,6 +199,7 @@ impl InspectCard {
         // A trend belongs to one creature or plant: the next starts afresh.
         self.trends.reset();
         self.held.clear();
+        self.activity = None;
         self.refresh(world, true);
         true
     }
@@ -297,6 +324,12 @@ impl InspectCard {
             row.editing.clone_from(&self.edit);
         }
         live.narrow = self.narrow;
+        if let LiveReadings::Creature(_, now) = &readings {
+            let shown = self.steady(world.tick_count(), *now);
+            if let Some(field) = live.fields.iter_mut().find(|f| f.0 == ACTIVITY_LABEL) {
+                shown.label().clone_into(&mut field.1);
+            }
+        }
         self.read_trends(world, what, readings, &mut live);
         let changed = self.live.as_ref() != Some(&live);
         let rebuild = force || (changed && self.page == InspectPage::Live);
@@ -311,6 +344,24 @@ impl InspectCard {
         rebuild
     }
 
+    /// The activity to show for a creature doing `now` at `tick`: the one
+    /// shown until a different one has lasted [`ACTIVITY_HOLD`] ticks. The
+    /// first reading of a creature shows at once.
+    fn steady(&mut self, tick: u64, now: Activity) -> Activity {
+        let hold = self.activity.get_or_insert(ActivityHold {
+            shown: now,
+            pending: now,
+            since: tick,
+        });
+        if hold.pending != now {
+            (hold.pending, hold.since) = (now, tick);
+        }
+        if hold.pending != hold.shown && tick.saturating_sub(hold.since) >= ACTIVITY_HOLD {
+            hold.shown = hold.pending;
+        }
+        hold.shown
+    }
+
     /// Fills in the trend of each of `live`'s need meters from the history
     /// (a creature's or plant's own; nothing else has needs).
     fn read_trends(
@@ -322,7 +373,7 @@ impl InspectCard {
     ) {
         let observed: Vec<NeedReading> = match readings {
             LiveReadings::None => return,
-            LiveReadings::Creature(r) => r,
+            LiveReadings::Creature(r, _) => r,
             LiveReadings::Plant(mut r) => {
                 self.hold(&mut r);
                 live.needs = r
@@ -436,7 +487,8 @@ const NAME_HINT: &str = "Enter saves, Esc cancels";
 
 enum LiveReadings {
     None,
-    Creature(Vec<NeedReading>),
+    /// The need readings, and what the creature is doing.
+    Creature(Vec<NeedReading>, Activity),
     Plant([NeedReading; 3]),
 }
 
@@ -555,6 +607,7 @@ fn creature_live(world: &World, id: CreatureId) -> Option<(Live, LiveReadings)> 
     let kind = format!("{} #{}", display_name(&card.species), id.0);
     let sex = if card.female { "female" } else { "male" };
     let mut fields = vec![
+        (ACTIVITY_LABEL, card.activity.label().to_owned()),
         ("Stage:", format!("{} {sex}", card.stage.name())),
         ("Age:", age_text(card.age_days)),
         ("Health:", percent(card.health)),
@@ -592,7 +645,7 @@ fn creature_live(world: &World, id: CreatureId) -> Option<(Live, LiveReadings)> 
             needs,
             narrow: false,
         },
-        LiveReadings::Creature(card.needs),
+        LiveReadings::Creature(card.needs, card.activity),
     ))
 }
 
@@ -896,7 +949,7 @@ mod tests {
         let live = live(&w, what).unwrap();
         assert_eq!(live.title, format!("Guppy #{}", id.0));
         let labels: Vec<_> = live.fields.iter().map(|f| f.0).collect();
-        assert!(labels.starts_with(&["Stage:", "Age:", "Health:", "Energy:"]));
+        assert!(labels.starts_with(&["Activity:", "Stage:", "Age:", "Health:", "Energy:"]));
         for text in [&live.title, &live.subtitle]
             .into_iter()
             .chain(live.fields.iter().flat_map(|f| [&f.1]))
@@ -930,6 +983,165 @@ mod tests {
             Some("Bubbles")
         );
         assert_ne!(named, live);
+    }
+
+    /// The text of `card`'s Activity row.
+    fn activity_of(card: &InspectCard) -> &str {
+        let live = card.live.as_ref().unwrap();
+        &live
+            .fields
+            .iter()
+            .find(|f| f.0 == ACTIVITY_LABEL)
+            .unwrap()
+            .1
+    }
+
+    #[test]
+    fn a_creature_card_says_what_it_is_doing_and_rebuilds_when_that_changes() {
+        let mut w = world();
+        let tetra = w.species().id("neon_tetra").unwrap();
+        let id = w.add_creature(tetra, 80, 40).unwrap();
+        let what = Inspected::Creature(id);
+        // The live page's Activity row is the simulation's word for it.
+        let page = live(&w, what).unwrap();
+        let row = page.fields.iter().find(|f| f.0 == ACTIVITY_LABEL).unwrap();
+        let now = w.creature_activity(w.creature(id).unwrap());
+        assert_eq!(row.1, now.label());
+        assert!(row.1.chars().all(|c| crate::font::glyph(c).is_some()));
+        let (image, _) = build(&w, what, InspectPage::Live, &page).unwrap();
+        assert!(!image.clipped);
+        // It is the same row on the card as shown.
+        let mut card = InspectCard::default();
+        card.set(&w, Some(what));
+        assert_eq!(activity_of(&card), now.label());
+
+        // Night falls: it goes to sleep, and the card follows (rebuilt,
+        // and only on the change).
+        w.set_time_of_day(12 * 60);
+        run(&mut w, &mut card, 20);
+        assert_ne!(activity_of(&card), "Sleeping");
+        w.set_time_of_day(3 * 60);
+        let (mut slept, mut rebuilds) = (false, 0);
+        card.dirty = false;
+        for _ in 0..(90 * TICKS_PER_SECOND) {
+            w.tick();
+            let before = card.image.clone();
+            if card.refresh(&w, false) {
+                rebuilds += 1;
+                assert_ne!(card.image, before, "rebuilt only for a change");
+            }
+            if activity_of(&card) == "Sleeping" {
+                slept = true;
+                break;
+            }
+        }
+        assert!(slept, "it fell asleep and the card said so");
+        assert!(rebuilds > 0);
+        // Dawn: it is up again.
+        w.set_time_of_day(12 * 60);
+        run(&mut w, &mut card, 3 * TICKS_PER_SECOND);
+        assert_ne!(activity_of(&card), "Sleeping");
+    }
+
+    #[test]
+    fn a_fed_fish_shows_eating_through_the_hold() {
+        let mut w = world();
+        let tetra = w.species().id("neon_tetra").unwrap();
+        let id = w.add_creature(tetra, 80, 40).unwrap();
+        // A patch of flakes at its mouth: a new fish is hungry, so it bites.
+        let flake = w.materials().id("flake_food").unwrap();
+        let patch = desktank_sim::Rect {
+            x0: 74,
+            y0: 34,
+            x1: 87,
+            y1: 47,
+        };
+        w.fill_rect(patch, flake, desktank_sim::Brush::Replace)
+            .unwrap();
+        let mut card = InspectCard::default();
+        card.set(&w, Some(Inspected::Creature(id)));
+        assert_ne!(activity_of(&card), "Eating");
+        let mut shown = false;
+        for _ in 0..(5 * TICKS_PER_SECOND) {
+            w.tick();
+            card.refresh(&w, false);
+            if activity_of(&card) == "Eating" {
+                shown = true;
+                break;
+            }
+        }
+        assert!(w.creature(id).unwrap().eaten() > 0, "it never bit a flake");
+        assert!(shown, "a fed fish never showed Eating on its card");
+    }
+
+    #[test]
+    fn a_surface_feeder_shows_eating_through_the_hold() {
+        let mut w = world();
+        let betta = w.species().id("betta").unwrap();
+        // A new betta is hungry and skims the surface just after a breath.
+        let id = w.add_creature(betta, 80, 10).unwrap();
+        let flake = w.materials().id("flake_food").unwrap();
+        let patch = desktank_sim::Rect {
+            x0: 74,
+            y0: w.surface_row() + 1,
+            x1: 87,
+            y1: w.surface_row() + 6,
+        };
+        w.fill_rect(patch, flake, desktank_sim::Brush::Replace)
+            .unwrap();
+        let mut card = InspectCard::default();
+        card.set(&w, Some(Inspected::Creature(id)));
+        let mut shown = false;
+        for _ in 0..(8 * TICKS_PER_SECOND) {
+            w.tick();
+            card.refresh(&w, false);
+            if activity_of(&card) == "Eating" {
+                shown = true;
+                break;
+            }
+        }
+        assert!(w.creature(id).unwrap().eaten() > 0, "it never bit a flake");
+        assert!(shown, "a surface feeder never showed Eating on its card");
+    }
+
+    #[test]
+    fn a_change_of_activity_shows_only_once_it_has_lasted() {
+        let mut card = InspectCard::default();
+        let tick = 1_000;
+        // The first reading shows at once.
+        assert_eq!(card.steady(tick, Activity::Swimming), Activity::Swimming);
+        // A flicker (gone before the hold) never shows, however often.
+        for t in 0..10 {
+            let a = if t % 2 == 0 {
+                Activity::Resting
+            } else {
+                Activity::Swimming
+            };
+            assert_eq!(card.steady(tick + t, a), Activity::Swimming);
+        }
+        // A change that holds shows after the hold, and not before.
+        let start = tick + 100;
+        assert_eq!(card.steady(start, Activity::Hiding), Activity::Swimming);
+        assert_eq!(
+            card.steady(start + ACTIVITY_HOLD - 1, Activity::Hiding),
+            Activity::Swimming
+        );
+        assert_eq!(
+            card.steady(start + ACTIVITY_HOLD, Activity::Hiding),
+            Activity::Hiding
+        );
+        // Going back needs the hold as well.
+        assert_eq!(
+            card.steady(start + ACTIVITY_HOLD + 1, Activity::Swimming),
+            Activity::Hiding
+        );
+        // Pinning the card to another creature starts afresh.
+        let (w, [a, b, _]) = school();
+        card.set(&w, Some(Inspected::Creature(a)));
+        assert!(card.activity.is_some());
+        card.set(&w, Some(Inspected::Creature(b)));
+        let first = w.creature_activity(w.creature(b).unwrap());
+        assert_eq!(activity_of(&card), first.label());
     }
 
     /// A creature's live page for a card with these name settings.
