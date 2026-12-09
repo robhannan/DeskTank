@@ -90,8 +90,9 @@ fn lodged(w: &World, food: MaterialId) -> Vec<(usize, usize)> {
 fn lodged_food_eaten(seed: u64, plant: &str, limit: u32) -> Result<f64, String> {
     let mut w = thicket(seed, plant);
     let (worm, water) = (id(&w, "bloodworm"), id(&w, "water"));
-    // A ledge catches food that falls through the canopy, keeping some
-    // food between the stems and above the bed.
+    // Food falls past plants in other bands and rolls off leaves (#613), so
+    // little lodges in the canopy itself. A ledge catches it between the
+    // stems above the bed, which is the reach this test checks.
     let rock = id(&w, "rock");
     let ledge = 60;
     w.fill_rect(
@@ -134,20 +135,23 @@ fn lodged_food_eaten(seed: u64, plant: &str, limit: u32) -> Result<f64, String> 
     w.set_time_ratio(desktank_sim::MAX_TIME_RATIO);
     run(&mut w, 18);
     w.set_time_ratio(1.0);
-    let total = u32::try_from(stuck.len()).unwrap();
+    // Every worm left is one of the lodged ones (the rest were cleared):
+    // done when none is left, wherever a lodged one may have slipped to.
+    let left = |w: &World| -> Vec<(usize, usize)> {
+        w.cells()
+            .iter()
+            .enumerate()
+            .filter(|&(_, cell)| cell.material == worm)
+            .map(|(i, _)| (i % w.width(), i / w.width()))
+            .collect()
+    };
     for t in 18..limit {
-        if w.creatures().iter().map(Creature::eaten).sum::<u32>() == total {
+        if left(&w).is_empty() {
             return Ok(f64::from(t) / f64::from(TICKS_PER_SECOND));
         }
         w.tick();
     }
-    let left: Vec<_> = w
-        .cells()
-        .iter()
-        .enumerate()
-        .filter(|&(_, cell)| cell.material == worm)
-        .map(|(i, _)| (i % w.width(), i / w.width()))
-        .collect();
+    let left = left(&w);
     Err(format!("{plant}: food left at {left:?}"))
 }
 

@@ -203,3 +203,26 @@ fn hashed_food_bands_round_trip_and_replay() {
     assert_eq!(loaded.state_hash(), world.state_hash());
     assert_eq!(replay.state_hash(), world.state_hash());
 }
+
+#[test]
+fn a_plant_run_longer_than_the_reach_holds_banded_food() {
+    let mut world = tank(1, 20);
+    world.set_build_band(Some(3));
+    // Nine cells: one more than a particle passes.
+    fill(
+        &mut world,
+        Rect {
+            x0: 0,
+            y0: 5,
+            x1: 1,
+            y1: 14,
+        },
+        "stem",
+    );
+    world.set_build_band(Some(6));
+    write(&mut world, 0, 0, "sinking_pellet");
+    for _ in 0..190 {
+        world.tick();
+    }
+    assert_particle(&world, 0, 4, "sinking_pellet", Some(6));
+}
