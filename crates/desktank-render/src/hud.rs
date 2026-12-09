@@ -313,7 +313,7 @@ pub struct PaletteShape {
     pub items: usize,
     /// Number of slots in the morph row (0: no morph row).
     pub morphs: usize,
-    /// Whether the brush size row ([`SIZE_SLOTS`] slots) takes the morph
+    /// Whether the brush size row (`SIZE_SLOTS` slots) takes the morph
     /// row's place; `morphs` is 0 then.
     pub size: bool,
     /// Whether the Settings slot ends the tab row.
