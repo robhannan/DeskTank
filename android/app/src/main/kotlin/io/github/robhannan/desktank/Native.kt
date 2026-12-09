@@ -226,8 +226,8 @@ internal object Native {
 
     /**
      * The margins where the system takes swipes (its back, home and recents gestures), in
-     * surface pixels, at [density] pixels per dp. A touch that starts inside them never reaches
-     * the tank. Rust keeps a bottom band at least 32 dp tall while the system takes swipes there.
+     * surface pixels, at [density] pixels per dp. Rust uses them to hold edge-starting strokes
+     * and keeps a bottom band at least 32 dp tall while the system takes swipes there.
      */
     @JvmStatic external fun gestureInsets(id: Long, left: Int, top: Int, right: Int, bottom: Int, density: Float)
 
@@ -304,10 +304,13 @@ internal object Native {
      */
     const val TOUCH_HOLD_MS = 100L
 
+    /** The longer hold for system-gesture edges (Rust's EDGE_COMMIT_DELAY). */
+    const val TOUCH_EDGE_HOLD_MS = 180L
+
     /**
      * A [touch] action that isn't a pointer: the hold has passed. Posted on the UI thread at the
-     * first finger's down time plus [TOUCH_HOLD_MS], so it reaches Rust after every input event
-     * delivered before it and a finger held still still starts its stroke.
+     * first finger's down time plus [TOUCH_HOLD_MS] and [TOUCH_EDGE_HOLD_MS], so each tick
+     * reaches Rust after every input event delivered before it.
      */
     const val TOUCH_HOLD_TICK = 100
 

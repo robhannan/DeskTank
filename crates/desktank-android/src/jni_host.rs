@@ -601,12 +601,9 @@ impl Host {
 
     fn touch_input(&mut self, host: Drawable, event: TouchEvent, at: Duration) {
         self.prepare_active(host);
-        // A swipe that starts in the system's gesture margins is the
-        // system's: it never reaches the tank or the palette, not even as a
-        // long press or a tap that closes it. One that starts on a palette
-        // slot or a card in a side margin may only tap it, as it lifts: the
-        // system cancels a swipe there. The settings window takes taps
-        // anywhere (a tap outside it closes it).
+        // Edge starts on the tank get extra time for Android to claim a
+        // swipe. Side HUD targets still act on lift, and the open palette
+        // only takes edge taps on its own slots and cards.
         let mut admission = Admission::Taken;
         if self.settings_for(host.id).is_none() {
             let edges = self
@@ -614,9 +611,6 @@ impl Host {
                 .get(&host.id)
                 .copied()
                 .unwrap_or_default();
-            if event.in_system_edge(edges, host.size) {
-                self.touch_actions(host.size, |touch, emit| touch.cancel_placement(emit));
-            }
             let on_hud = if let TouchEvent::Down { point, .. } = event {
                 self.on_hud(host, point)
             } else {
@@ -624,6 +618,9 @@ impl Host {
             };
             admission = self.edge_filter.admit(event, edges, host.size, on_hud);
             if admission == Admission::Ignored {
+                if matches!(event, TouchEvent::Down { .. }) {
+                    self.touch_actions(host.size, |touch, emit| touch.cancel_placement(emit));
+                }
                 return;
             }
         }
@@ -647,7 +644,9 @@ impl Host {
             }
         } else if let Some(session) = self.palette_for(host.id) {
             // A palette tap acts as it lifts, so a tap-only gesture needs nothing more.
-            if let Some(ModalAction::Tap(point)) = session.touch.handle(event, false) {
+            if !matches!(admission, Admission::Edge(_))
+                && let Some(ModalAction::Tap(point)) = session.touch.handle(event, false)
+            {
                 self.palette_tap(host, point);
             }
         } else if admission == Admission::TapOnly {
@@ -668,7 +667,11 @@ impl Host {
                     brush.stroke_start(tank.world())
                 });
             self.touch_actions(host.size, |touch, emit| {
-                touch.handle(event, at, start, emit);
+                if let Admission::Edge(edge) = admission {
+                    touch.handle_edge(event, at, start, edge, emit);
+                } else {
+                    touch.handle(event, at, start, emit);
+                }
             });
         }
     }

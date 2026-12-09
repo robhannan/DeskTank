@@ -335,40 +335,30 @@ over the keyguard while charging).
   - The full-screen Activity forwards touch actions with pointer IDs,
     surface pixel coordinates and monotonic event times. Rust applies §3.5's
     gestures using an 8 dp slop and a 500 ms long-press deadline.
-    A touch that starts inside the system gesture insets (`systemGestures()`
-    and `mandatorySystemGestures()`, sent with the safe area; while the system
-    takes bottom swipes the bottom band is at least 32 dp, since some devices
-    report a thin home-bar inset and a swipe along the bottom switches apps)
-    belongs to the system and is ignored until it lifts, and so is every other finger that lands before all have lifted: no
-    stroke, no inspect, no palette tap (the settings window still takes taps there), so a swipe between apps never edits
-    the tank. The exception is a first finger on the HUD (a palette slot or
-    card, or the inspect card) inside a side margin, where the portrait
-    palette's column sits: Android leaves a tap there to the app and claims
-    a swipe with `ACTION_CANCEL`, so that gesture may only tap, acting as it
-    lifts within the slop; it never strokes, presses or long-presses, and any
-    other finger that lands during it is the HUD's too. The bottom band takes
-    no HUD taps: the HUD fits above it. The menu button and the tool badge are
-    the Activity's own views and take their touches directly. `ACTION_CANCEL`, the Activity pausing and window focus loss end a
-    gesture with a leave alone: no release, so a netted creature isn't
-    lifted out and a magnifier tap doesn't change its zoom, and any ghost
-    goes. A stroke or scoop is held back for 100 ms after the first finger
-    lands, so a swipe the system claims with `ACTION_CANCEL` soon after it
-    starts leaves no change; then it presses where it started and replays
-    the finger's path in order. The hold ends on the first event (by
-    `MotionEvent` event time) at or past it, or on lift, never on the render
-    thread's clock, so a cancel or a second finger Android sent inside it
-    still counts however late the busy UI thread delivers it. For a finger
-    held still the Activity posts a tick on the UI thread at the down time
-    plus 100 ms, through the same touch path, so it follows every input
-    event delivered before it; only a cancel the system sends after that
-    (or that hasn't reached the app's input channel by then) comes too late.
-    The net isn't held: it catches the creature under the finger as the
-    drag starts, and a cancel lets it go where it is. Nor is a placement
-    tool: its ghost follows from the first touch and nothing changes until
-    the lift. A tap that lifts
-    sooner still applies on lift. The HUD (palette, cards, settings) fits
-    above the bottom gesture band, so none of its slots sits where touches
-    are ignored.
+    Android reports its system gesture margins with the safe area
+    (`systemGestures()` and `mandatorySystemGestures()`). While the system
+    takes bottom swipes, Rust keeps that band at least 32 dp tall to cover
+    quick-switch swipes on devices that report a thin home-bar inset.
+    Edge taps apply on lift, and a still press can inspect after 500 ms.
+    Edge-starting strokes and scoops wait 180 ms before applying. A drag in
+    a system swipe direction (inward from a side, up or across from the bottom)
+    waits for the first finger to lift, and Rust drops fast swipes in those
+    directions even if Android delivers a lift. Accepted strokes press where
+    they started and replay the buffered path in order. Android retains its
+    gesture regions without exclusions.
+    `ACTION_CANCEL`, pause and focus loss drop pending strokes and any
+    placement ghost. They end active gestures without the release that
+    would finish them. An ordinary stroke or scoop has a 100 ms hold;
+    the net outside the margins starts when the finger crosses the slop.
+    Placement previews follow the finger from the first touch and place on
+    an accepted lift, including within the margins. The Activity posts
+    ticks at both hold deadlines on the UI thread. Rust uses
+    `MotionEvent` timestamps and these ticks to resolve the hold in input
+    order.
+    The HUD fits above the bottom band. On a portrait palette slot or a card
+    in a side margin, only a tap that lifts within the slop acts.
+    The menu button and tool badge take touches through the Activity's own
+    views.
   - The tool in hand shows as its 16×16 palette face (`palette_face`, at the
     UI size) in a badge beside the menu button, inside the safe area; with
     no tool only the menu icon shows. "No tool" (🚫, a red ring with a slash) is the first slot of
