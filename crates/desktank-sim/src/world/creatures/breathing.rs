@@ -309,6 +309,18 @@ impl World {
         at_air
     }
 
+    /// Whether `c` is within its skim of the surface just after a breath,
+    /// looking for floating food (a chase breaks it off).
+    pub(super) fn skimming(&self, k: &Kind, c: &Creature) -> bool {
+        // Its own rhythm: 80–125% of the time between breaths, and a skim
+        // of 2–4 s.
+        let between = self.between_breaths(k, c);
+        let skim = self.quirks(c).scale(salt::SKIM, 67, 133, SKIM);
+        k.breathes_air
+            && c.quarry.is_none()
+            && c.next_breath.saturating_sub(self.tick) > between - skim
+    }
+
     /// Takes a breath if one is due and there is air above `c`; otherwise,
     /// while searching and if `seek` (see [`World::must_surface`]; else the
     /// needs choice sends it), where to swim for one. Just after a breath,
@@ -320,10 +332,6 @@ impl World {
         skip_skim: bool,
         seek: bool,
     ) -> Option<(i32, i32, i32)> {
-        // Its own rhythm: 80–125% of the time between breaths, and a skim
-        // of 2–4 s.
-        let between = self.between_breaths(k, c);
-        let skim = self.quirks(c).scale(salt::SKIM, 67, 133, SKIM);
         if self.tick >= c.next_breath && !self.breathe(k, c) {
             return if seek && self.seeking_air(k, c) {
                 self.gap_target(k, c)
@@ -333,10 +341,7 @@ impl World {
         }
         // A skim is optional: a chase (an intruder to drive off, prey)
         // breaks it off.
-        if !skip_skim
-            && c.quarry.is_none()
-            && c.next_breath.saturating_sub(self.tick) > between - skim
-        {
+        if !skip_skim && self.skimming(k, c) {
             let tx = c
                 .food
                 .map_or(c.tx, |i| centre_of(to_i64(i as usize % self.width)));

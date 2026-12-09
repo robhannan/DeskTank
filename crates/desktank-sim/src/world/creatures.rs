@@ -58,7 +58,8 @@
 //!   and predation in [`breeding`].
 //! - **Habits** of a few species (waste, eating corpses, a home with a
 //!   carpet patch) are in [`habits`].
-//! - **Names** and the inspect card are in [`naming`].
+//! - **Names** and the inspect card are in [`naming`]; what a creature is
+//!   doing, in words, is in [`activity`].
 //! - **Schooling** (loose, irregular, splitting and rejoining) is in
 //!   [`school`]: a school follows its lead, or a sub-lead while it is
 //!   split, and a fright ripples through it from fish to fish. Shoalers
@@ -72,6 +73,7 @@
 //!   kept to [`MAX_LIVE_FOOD`] beside the population cap, eaten whole by
 //!   species whose diet holds the food they count as (see [`live`]).
 
+mod activity;
 mod bottom;
 mod breathing;
 mod breeding;
@@ -107,6 +109,7 @@ use crate::plants::Part;
 use crate::rng::chunk_stream;
 use crate::save::{SaveError, v6, v9};
 use crate::species::{RestSpot, Species, SpeciesId, SpeciesTable, Temperament, Zone};
+pub use activity::Activity;
 pub use breeding::{
     BREED_CHECK_SECONDS, CONCEIVE_ODDS, Clutch, MAX_CLUTCHES, MUTATION_PER_MILLE, PREY_ENERGY,
     REVERSION_PER_MILLE, SETTLE_TICKS, STRIKE_ODDS,
