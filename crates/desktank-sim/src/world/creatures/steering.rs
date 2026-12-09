@@ -403,7 +403,7 @@ impl World {
         true
     }
 
-    /// Take hold of a plant the shrimp has reached or side glass with
+    /// Take hold of a plant the shrimp has swum to or side glass with
     /// edible film above it. Both checks stay within reach of its body.
     fn start_surface_browse(&self, k: &Kind, c: &mut Creature) -> bool {
         let Some(body) = body(k, 0, c.x, c.y, self.width, self.height) else {
@@ -420,6 +420,7 @@ impl World {
                         self.plants.part(self.cells[i].material).is_some()
                             && self.blocks(i, Some(band))
                     })
+                    && self.fits(k, 0, c.x, c.y + ONE, band)
             } else {
                 self.side_glass_algae()
                     [body.y0.saturating_sub(12) / FIELD_SCALE..body.y0 / FIELD_SCALE]
