@@ -850,6 +850,7 @@ impl World {
             p.satiety = FULL;
             p.energy = p.energy.saturating_add(PREY_ENERGY).min(ENERGY_RESERVE);
             p.eaten += 1;
+            p.doing.bitten(self.tick, super::activity::Bite::Eat);
         }
         if eaten.is_empty() {
             return false;

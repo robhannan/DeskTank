@@ -347,6 +347,9 @@ pub struct Creature {
     /// The pane it crawls, if any (see [`panes`]).
     pane: Pane,
     needs: needs::State,
+    /// What it last did, kept only to word its Activity (see [`activity`]).
+    /// Not saved and not hashed, and nothing in the simulation reads it.
+    doing: activity::Doing,
 }
 
 /// What a creature added by a host, a script or a test is like (see
@@ -1166,6 +1169,7 @@ impl World {
             woken: 0,
             pane: Pane::Off,
             needs: needs::State::at_spawn(base.needs),
+            doing: activity::Doing::default(),
         };
         if base.breathes_air {
             probe.next_breath = self.first_breath(&base, &probe);
@@ -1546,6 +1550,7 @@ impl World {
                 woken: 0,
                 pane: Pane::Off,
                 needs: needs::State::default(),
+                doing: activity::Doing::default(),
             });
         }
         let corpses = self.load_corpses(saved.corpses)?;
@@ -1925,7 +1930,10 @@ impl World {
         }
         // A burrower in the bed digs, holds or digs out, and does nothing
         // else (see `bottom`).
-        if k.burrow_every > 0 && self.burrow(&k, c, c.hungry()) {
+        if k.burrow_every > 0 {
+            c.doing.buried = self.burrow(&k, c, c.hungry());
+        }
+        if c.doing.buried {
             c.satiety = c.satiety.saturating_sub(self.hunger_step());
             c.pitch = 0;
             return (c.x, c.y) != (before.0, before.1);
@@ -2712,17 +2720,32 @@ impl World {
         let Some(reach) = self.feeding_reach(k, c) else {
             return false;
         };
+        let bite = self.take_bite(k, c, reach);
+        if let Some(bite) = bite {
+            c.doing.bitten(self.tick, bite);
+        }
+        bite.is_some()
+    }
+
+    /// The bite `c` takes within `reach`, if any food is there.
+    fn take_bite(&mut self, k: &Kind, c: &mut Creature, reach: Rect) -> Option<activity::Bite> {
         for y in reach.y0..reach.y1 {
             for x in reach.x0..reach.x1 {
                 if self.edible_material_cell(k, y * self.width + x) {
                     self.eat_cell(c, x, y);
-                    return true;
+                    return Some(activity::Bite::Eat);
                 }
             }
         }
-        (k.grazes_algae && self.graze_algae(k, reach, c))
-            || (k.eats_corpses && self.bite_corpse(reach, c))
-            || (k.is_bottom_shrimp && self.graze_sponge(reach, c))
+        if k.grazes_algae && self.graze_algae(k, reach, c) {
+            Some(activity::Bite::Graze)
+        } else if k.eats_corpses && self.bite_corpse(reach, c) {
+            Some(activity::Bite::Eat)
+        } else if k.is_bottom_shrimp && self.graze_sponge(reach, c) {
+            Some(activity::Bite::Graze)
+        } else {
+            None
+        }
     }
 
     fn feeding_reach(&self, k: &Kind, c: &Creature) -> Option<Rect> {

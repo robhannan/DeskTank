@@ -277,6 +277,14 @@ impl World {
         Some((n.x, n.y, speed))
     }
 
+    /// Whether `c`'s quarry is prey (see `is_prey`: live food it eats, or a
+    /// creature no longer than its prey size) rather than an intruder to
+    /// drive off; `None` with no quarry, or one it no longer senses.
+    pub(super) fn chasing_prey(&self, k: &Kind, c: &Creature) -> Option<bool> {
+        let n = self.near(c.quarry?)?;
+        Some(self.is_prey(k, c, n))
+    }
+
     /// A drive-off uses the usual quarry and rest timers, distinct from a hunt.
     pub(super) fn driving_intruder(&self, k: &Kind, c: &Creature) -> bool {
         c.quarry

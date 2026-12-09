@@ -291,14 +291,20 @@ impl World {
         }
     }
 
+    /// Whether there is air just above `c`'s body: its top row is the water's
+    /// top row.
+    pub(super) fn at_air(&self, c: &Creature) -> bool {
+        let b = self.creature_body(c);
+        b.y0 > 0
+            && (b.x0..b.x1)
+                .any(|x| self.cells[(b.y0 - 1) * self.width + x].material == self.creatures.air)
+    }
+
     /// Takes a breath if there is air just above `c`'s body (the next is
     /// due in its own time between breaths; a gulper's observation is
     /// cleared instead). Returns whether it did.
     pub(super) fn breathe(&self, k: &Kind, c: &mut Creature) -> bool {
-        let b = self.creature_body(c);
-        let at_air = b.y0 > 0
-            && (b.x0..b.x1)
-                .any(|x| self.cells[(b.y0 - 1) * self.width + x].material == self.creatures.air);
+        let at_air = self.at_air(c);
         if at_air {
             if k.gulps_air {
                 c.needs.air = 0;
