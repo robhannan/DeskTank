@@ -20,7 +20,7 @@
 //! (it is neither saved, hashed nor compared).
 
 use super::needs::Action;
-use super::{Creature, Kind, TICKS_PER_SECOND, World, Zone};
+use super::{Creature, Kind, ONE, TICKS_PER_SECOND, World, Zone};
 
 /// Ticks a bite still shows as eating (or grazing): longer than the
 /// inspect card's hold on a change, so a creature that was fed shows it.
@@ -309,10 +309,13 @@ impl World {
         // 0 means free (not held up to the first tick).
         let held = c.held_until != 0 && c.held_until >= self.tick;
         let suffocating = self.out_of_air(k, c);
+        // Unknown (just loaded, or carried by the net): a burrower is in the
+        // bed if substrate covers its body or its body is dug in below the
+        // ground beside it.
         let burrowed = k.burrow_every > 0
             && c.doing
                 .buried
-                .unwrap_or_else(|| self.covered(k, c) == Some(true));
+                .unwrap_or_else(|| self.covered(k, c) == Some(true) || self.sunk_depth(c) >= ONE);
         let (asleep, afraid) = (c.asleep, c.fear > 0);
         // What outranks the rest is settled first: the rest isn't worked out
         // for a creature that one of these decides.
@@ -551,7 +554,7 @@ mod tests {
 
     mod in_a_world {
         use super::super::super::breathing::URGENT;
-        use super::super::super::{CreatureId, Creatures, FULL, ONE};
+        use super::super::super::{CreatureId, Creatures, FULL};
         use super::*;
         use crate::grid::Rect;
         use crate::{MaterialTable, SpeciesTable, WorldConfig};

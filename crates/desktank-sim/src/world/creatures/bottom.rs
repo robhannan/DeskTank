@@ -890,8 +890,17 @@ mod tests {
             // The card words a dig-in from the flag the update keeps, with
             // no scan of the bed.
             if w.sunk_depth(c) >= ONE {
-                assert!(c.doing.buried == Some(true), "buried loach at tick {}", w.tick);
+                assert!(
+                    c.doing.buried == Some(true),
+                    "buried loach at tick {}",
+                    w.tick
+                );
                 assert_eq!(w.creature_activity(c), crate::Activity::Burrowing);
+                // A loaded loach (or one the net put down in the bed) has
+                // no flag yet: the card works it out from its place.
+                let mut loaded = c.clone();
+                loaded.doing.buried = None;
+                assert_eq!(w.creature_activity(&loaded), crate::Activity::Burrowing);
             }
             changed |= cells(&w) != before;
             heap |= heaped(&w);

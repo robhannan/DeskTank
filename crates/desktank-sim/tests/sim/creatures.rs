@@ -460,6 +460,14 @@ fn same_seed_and_script_give_the_same_state_hash() {
     assert_eq!(a.creatures(), b.creatures());
     assert_ne!(a.state_hash(), c.state_hash());
     assert!(a.creatures().iter().map(Creature::eaten).sum::<u32>() > 0);
+    // What a creature last did (for the inspect card) is not part of it:
+    // one that ate lately still equals its reloaded self.
+    let loaded = desktank_sim::save::decode(
+        &desktank_sim::save::encode(&a),
+        MaterialTable::builtin().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(loaded.creatures(), a.creatures());
     // The hash covers the creatures: moving one changes it.
     let mut d = make(9);
     let first = d.creatures()[0].id();

@@ -1075,6 +1075,36 @@ mod tests {
     }
 
     #[test]
+    fn a_surface_feeder_shows_eating_through_the_hold() {
+        let mut w = world();
+        let betta = w.species().id("betta").unwrap();
+        // A new betta is hungry and skims the surface just after a breath.
+        let id = w.add_creature(betta, 80, 10).unwrap();
+        let flake = w.materials().id("flake_food").unwrap();
+        let patch = desktank_sim::Rect {
+            x0: 74,
+            y0: w.surface_row() + 1,
+            x1: 87,
+            y1: w.surface_row() + 6,
+        };
+        w.fill_rect(patch, flake, desktank_sim::Brush::Replace)
+            .unwrap();
+        let mut card = InspectCard::default();
+        card.set(&w, Some(Inspected::Creature(id)));
+        let mut shown = false;
+        for _ in 0..(8 * TICKS_PER_SECOND) {
+            w.tick();
+            card.refresh(&w, false);
+            if activity_of(&card) == "Eating" {
+                shown = true;
+                break;
+            }
+        }
+        assert!(w.creature(id).unwrap().eaten() > 0, "it never bit a flake");
+        assert!(shown, "a surface feeder never showed Eating on its card");
+    }
+
+    #[test]
     fn a_change_of_activity_shows_only_once_it_has_lasted() {
         let mut card = InspectCard::default();
         let tick = 1_000;
