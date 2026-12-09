@@ -106,6 +106,20 @@ impl Brush {
                 let cell = self.cell(tank, size, p);
                 self.tools.moved(tank.world_mut(), cell)
             }
+            TouchAction::PreviewStroke(button, p) => {
+                if button == Button::Secondary
+                    || matches!(
+                        self.tools.tool(),
+                        Tool::Pour | Tool::Scoop | Tool::Glue | Tool::Plant(_)
+                    )
+                {
+                    tank.set_cursor(Some(BrushPreview {
+                        cell: self.cell(tank, size, p),
+                        radius: self.tools.radius(),
+                    }));
+                }
+                return false;
+            }
             TouchAction::Release(button) => {
                 self.dismissed = false;
                 // Only ordinary strokes contribute to the paint log.
@@ -310,6 +324,20 @@ mod tests {
         brush.apply(Press(Button::Primary, p), tank, SIZE);
         brush.apply(Release(Button::Primary), tank, SIZE);
         brush.apply(Leave, tank, SIZE);
+    }
+
+    #[test]
+    fn canceling_a_brush_outline_keeps_the_world_intact() {
+        let (mut tank, mut brush, _) = tank();
+        let before = tank.world().state_hash();
+        let point = at(&tank, WATER);
+        assert!(!brush.apply(
+            TouchAction::PreviewStroke(Button::Primary, point),
+            &mut tank,
+            SIZE
+        ));
+        assert!(!brush.apply(Leave, &mut tank, SIZE));
+        assert_eq!(tank.world().state_hash(), before);
     }
 
     fn card_point(tank: &Tank) -> (f64, f64) {

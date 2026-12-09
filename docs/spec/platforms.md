@@ -339,12 +339,18 @@ over the keyguard while charging).
     (`systemGestures()` and `mandatorySystemGestures()`). While the system
     takes bottom swipes, Rust keeps that band at least 32 dp tall to cover
     quick-switch swipes on devices that report a thin home-bar inset.
-    Edge taps apply on lift, and a still press can inspect after 500 ms.
-    Edge-starting strokes and scoops wait 180 ms before applying. A drag in
-    a system swipe direction (inward from a side, up or across from the bottom)
-    waits for the first finger to lift, and Rust drops fast swipes in those
-    directions even if Android delivers a lift. Accepted strokes press where
-    they started and replay the buffered path in order. Android retains its
+    Edge taps, strokes and scoops apply when all fingers lift, and a still
+    press can inspect after 500 ms. The brush outline can appear 180 ms
+    after the first touch. Mostly horizontal side drags in either direction,
+    downward top drags that can reveal the bars, and all bottom-band drags
+    wait for a move at least 180 ms after the drag took that direction before
+    showing the outline. Corner touches use all applicable bands.
+    Rust drops flicks averaging at least 500 dp/s that lift within 180 ms
+    of crossing the slop and travel horizontally from a side, down from the
+    top, or up or across from the bottom. A side touch that crosses the slop
+    over 250 ms after landing is past the Back timeout. A slower top-down
+    stroke can apply on a clean lift. Accepted strokes press where they
+    started and replay the buffered path in order. Android retains its
     gesture regions without exclusions.
     `ACTION_CANCEL`, pause and focus loss drop pending strokes and any
     placement ghost. They end active gestures without the release that
@@ -354,7 +360,8 @@ over the keyguard while charging).
     an accepted lift, including within the margins. The Activity posts
     ticks at both hold deadlines on the UI thread. Rust uses
     `MotionEvent` timestamps and these ticks to resolve the hold in input
-    order.
+    order. A second finger landing in a margin during an interior tank
+    gesture is ignored for scooping. It still abandons a placement preview.
     The HUD fits above the bottom band. On a portrait palette slot or a card
     in a side margin, only a tap that lifts within the slop acts.
     The menu button and tool badge take touches through the Activity's own
@@ -385,8 +392,9 @@ over the keyguard while charging).
     picking a material or tool closes the palette, while a creature or
     plant keeps it open so its card can be read and a morph picked. The
     card names the focused slot, and a brief label names a selection that
-    closes the palette. A tap on the tank outside it, or Back, closes it
-    without painting. Inspecting (the Inspect tool, or a long press with
+    closes the palette. Back or a tap outside the palette and clear of the
+    gesture margins closes it without painting. An edge tap outside the
+    palette keeps it open. Inspecting (the Inspect tool, or a long press with
     any tool but a placement tool, whose ghost a long press only holds in
     place, §2.5) pins the same inspect card as the web and desktop
     (`Tank::set_inspected`, SPEC §2.5): a tap on the card turns its page,
