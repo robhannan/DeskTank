@@ -5052,6 +5052,8 @@ mod tests {
                 x1: 124,
                 y1: 42,
             };
+            // Built in the front band, the ledge fills every depth band.
+            w.set_build_band(Some(0));
             w.fill_rect(ledge, rock, crate::Brush::Replace).unwrap();
             assert!(w.set_anchored(w.body_at(70, 25).unwrap(), true));
             let food_cells = [69, 72, 84];

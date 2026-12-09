@@ -145,21 +145,34 @@ impl Body {
     }
 }
 
+/// Shorter side of a body's bounding box: the thickness stand-in while its
+/// shape is not rebuilt yet (see [`World::refresh_edit_bands`]).
 fn bounds_short_side(bounds: Rect) -> usize {
     (bounds.x1 - bounds.x0).min(bounds.y1 - bounds.y0)
 }
 
-/// One band per four cells of the shorter reference dimension, rounded up
-/// (at least one, at most all of them).
-pub(super) fn band_width(short_side: usize) -> u8 {
-    let width = short_side.div_ceil(4).clamp(1, usize::from(DEPTH_BANDS));
+/// One band per four cells of thickness (or of a device's shorter side),
+/// rounded up (at least one, at most all of them).
+pub(super) fn band_width(thickness: usize) -> u8 {
+    let width = thickness.div_ceil(4).clamp(1, usize::from(DEPTH_BANDS));
     u8::try_from(width).unwrap_or(DEPTH_BANDS)
 }
 
+/// Bands a body not built in a chosen band always leaves free, so a fish
+/// can swim past it however big it is.
+const SWIM_LANE: u8 = 2;
+
 /// A body's depth range: from the band it was built in (`chosen`, its front
 /// band) if it has one, else around a band derived from the seed and id.
-fn body_bands(seed: u64, id: u16, short_side: usize, chosen: Option<u8>) -> (u8, u8) {
-    let width = band_width(short_side);
+/// Its width follows its `thickness` ([`shape::thickness`]); a body with no
+/// chosen band leaves [`SWIM_LANE`] bands free.
+fn body_bands(seed: u64, id: u16, thickness: usize, chosen: Option<u8>) -> (u8, u8) {
+    let cap = if chosen.is_some() {
+        DEPTH_BANDS
+    } else {
+        DEPTH_BANDS - SWIM_LANE
+    };
+    let width = band_width(thickness).min(cap);
     if let Some(front) = chosen {
         let front = front.min(DEPTH_BANDS - 1);
         return (front, (front + width - 1).min(DEPTH_BANDS - 1));
@@ -342,8 +355,12 @@ impl World {
         anchored
     }
 
-    // While edits await the next physics tick, use the current bounds. This
-    // also gives a freshly painted body its depth while the tank is paused.
+    // While edits await the next physics tick, use the current bounds: the
+    // shape (and its thickness) is rebuilt at the next tick, and measuring
+    // the cells on every added cell would cost a pass over them each time.
+    // This also gives a freshly painted body its depth while the tank is
+    // paused (as wide as its box until it next ticks, at most
+    // `DEPTH_BANDS - SWIM_LANE` bands unless built in a chosen band).
     fn refresh_edit_bands(&mut self, id: u16) {
         let Some(b) = self.bodies.get_mut(&id) else {
             return;
@@ -637,7 +654,7 @@ impl World {
             })
             .collect();
         let (shape, anchor) = Shape::new(&cells);
-        let bands = body_bands(self.seed, id, shape.short_side(), b.chosen_front);
+        let bands = body_bands(self.seed, id, shape.thickness(), b.chosen_front);
         if b.bands.0 != bands.0 {
             // Retained cells may change the front band they send to the
             // renderer without changing their material or outline.
@@ -994,13 +1011,13 @@ impl World {
             if front >= DEPTH_BANDS {
                 return Err(SaveError::Invalid(format!("body {id}: band {front}")));
             }
-            let short_side = if b.pending == Pending::None {
-                b.shape.short_side()
+            let thickness = if b.pending == Pending::None {
+                b.shape.thickness()
             } else {
                 bounds_short_side(b.bounds)
             };
             b.chosen_front = Some(front);
-            b.bands = body_bands(self.seed, id, short_side, b.chosen_front);
+            b.bands = body_bands(self.seed, id, thickness, b.chosen_front);
         }
         Ok(())
     }
@@ -1042,8 +1059,8 @@ impl World {
                 .collect::<Result<Vec<_>, _>>()?;
             let shape = Shape::from_v1(b.shape)?;
             let bounds = rect_from_v1(b.bounds, self.width, self.height)?;
-            let short_side = if pending == Pending::None {
-                shape.short_side()
+            let thickness = if pending == Pending::None {
+                shape.thickness()
             } else {
                 bounds_short_side(bounds)
             };
@@ -1063,7 +1080,7 @@ impl World {
                     pending,
                     awake: b.awake,
                     held_until: b.held_until,
-                    bands: body_bands(self.seed, id, short_side, None),
+                    bands: body_bands(self.seed, id, thickness, None),
                     chosen_front: None,
                     shape,
                     anchor: b.anchor,

@@ -207,10 +207,21 @@
       clipped outside the core. Drawing over a spot again changes nothing.
       The same seed and strokes give the same stone, which saves keep as
       masks and bodies keep through every move.
-    - **Depth.** A body occupies one band per four cells of its shorter
-      reference dimension, rounded up and capped at eight. The world seed
-      and body ID determine its placement. Motion and rotation preserve
-      this range. Reshaping or splitting a body recalculates it.
+    - **Depth.** A body occupies one band per four cells of its
+      thickness, rounded up. Thickness is the diameter of the widest disc
+      of cells that fits inside the reference shape (twice the largest
+      distance to an empty cell, less one, in exact integer maths), so a
+      long limb, a branching tree or a stick laid at 45° is as deep as its
+      thickest part, not its bounding box, and a solid block of side `n`
+      or a round boulder keeps its width.
+      A body built in a chosen band is capped at eight bands; any other
+      body at six, leaving two bands free for fish to swim past. The world
+      seed and body ID determine its placement. Motion and rotation
+      preserve this range. Reshaping or splitting a body recalculates it.
+      Until its next tick a body with pending edits uses its bounding box's
+      shorter side as its thickness. Saves don't store the bands: they
+      follow from the shape on load. Devices are rectangles and use their
+      shorter side.
     - **Motion.** Gravity accelerates released bodies. Displaced fluid supplies
       buoyancy and drag. Translation advances one cell at a time within a tick
       to detect obstacles. A body can tip around its support, transfer momentum

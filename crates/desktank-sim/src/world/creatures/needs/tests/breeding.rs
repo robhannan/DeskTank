@@ -528,8 +528,10 @@ fn with_no_mate_there_is_no_courting_and_the_urge_holds() {
 
 /// A rock wall sixty cells thick from the floor to the top, with the tank
 /// to either side of it: nothing on one side is within reach of the other.
+/// It is built in the front band, which lets a body fill every depth band.
 fn wall_off(world: &mut World) {
     let rock = world.materials().id("rock").unwrap();
+    world.set_build_band(Some(0));
     let wall = Rect {
         x0: 90,
         y0: 0,

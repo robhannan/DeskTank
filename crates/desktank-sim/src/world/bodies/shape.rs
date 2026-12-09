@@ -114,6 +114,104 @@ pub(super) struct Shape {
     /// Farthest cell corner from the centre of mass, in whole cells
     /// (rounded up): the reach of any rotation.
     radius: i64,
+    /// How thick the thickest part is, in cells (see [`thickness`]); it
+    /// sets the body's depth. Derived from `grid`, never saved.
+    thickness: usize,
+}
+
+/// How many cells thick the thickest part of a bitmap is: the diameter of
+/// the widest disc of cells that fits inside it, from the largest distance
+/// to an empty cell (the bitmap's edge counts as empty; a cell touching it
+/// is 1 away), as `2 · distance − 1`. A body's depth follows this rather
+/// than its bounding box, which a long limb, a branching tree or a stick
+/// laid at 45° would balloon: a tall tree with thin limbs is thin, a trunk
+/// sets the width of what it carries, a boulder keeps its diameter and a
+/// solid block of side `n` keeps `n`. Euclidean (not chessboard) distance
+/// keeps it the same for a stick at any angle and for a round body. The
+/// distance is exact integer maths (Felzenszwalb's transform, two linear
+/// passes), so every platform agrees, and runs when the shape is built and
+/// never per tick.
+pub(super) fn thickness(w: usize, h: usize, filled: impl Fn(usize) -> bool) -> usize {
+    // One empty cell all round, so the edge counts as empty.
+    let (pw, ph) = (w + 2, h + 2);
+    let far = 1_i64 << 40;
+    let mut d = vec![0_i64; pw * ph];
+    for y in 0..h {
+        for x in 0..w {
+            if filled(y * w + x) {
+                d[(y + 1) * pw + x + 1] = far;
+            }
+        }
+    }
+    let mut scratch = Transform::new(pw.max(ph));
+    let (mut line, mut out) = (Vec::new(), Vec::new());
+    for x in 0..pw {
+        line.clear();
+        line.extend((0..ph).map(|y| d[y * pw + x]));
+        scratch.run(&line, &mut out);
+        for (y, &v) in out.iter().enumerate() {
+            d[y * pw + x] = v;
+        }
+    }
+    let mut widest = 0;
+    for y in 1..=h {
+        scratch.run(&d[y * pw..(y + 1) * pw], &mut out);
+        for (x, &v) in out[1..=w].iter().enumerate() {
+            if filled((y - 1) * w + x) {
+                widest = widest.max(v);
+            }
+        }
+    }
+    // 2 · √widest − 1, rounded down.
+    usize::try_from((isqrt(4 * widest) - 1).max(0)).unwrap_or(0)
+}
+
+/// Scratch for the one-dimensional squared-distance transform.
+struct Transform {
+    /// Parabolas of the lower envelope, and the first cell each is lowest.
+    v: Vec<usize>,
+    z: Vec<i64>,
+}
+
+impl Transform {
+    fn new(n: usize) -> Self {
+        Self {
+            v: vec![0; n],
+            z: vec![i64::MIN; n],
+        }
+    }
+
+    /// `out[x] = min over q of (x − q)² + f[q]`.
+    fn run(&mut self, f: &[i64], out: &mut Vec<i64>) {
+        let sq = |q: usize| to_i64(q) * to_i64(q);
+        let mut k = 0;
+        self.v[0] = 0;
+        for q in 1..f.len() {
+            let start = loop {
+                let p = self.v[k];
+                // The first cell where parabola `q` is no higher than `p`.
+                let num = (f[q] + sq(q)) - (f[p] + sq(p));
+                let start = -(-num).div_euclid(2 * to_i64(q - p));
+                if start <= self.z[k] {
+                    k -= 1;
+                } else {
+                    break start;
+                }
+            };
+            k += 1;
+            self.v[k] = q;
+            self.z[k] = start;
+        }
+        out.clear();
+        let mut j = 0;
+        for x in 0..f.len() {
+            while j < k && self.z[j + 1] <= to_i64(x) {
+                j += 1;
+            }
+            let q = self.v[j];
+            out.push((to_i64(x) - to_i64(q)).pow(2) + f[q]);
+        }
+    }
 }
 
 impl Shape {
@@ -121,9 +219,9 @@ impl Shape {
         (self.w, self.h)
     }
 
-    /// Shorter bitmap dimension in cells, before the shape is turned.
-    pub(super) fn short_side(&self) -> usize {
-        self.w.min(self.h)
+    /// Thickness of the thickest part, in cells (see [`thickness`]).
+    pub(super) fn thickness(&self) -> usize {
+        self.thickness
     }
 
     /// The shape of `cells` (world `(x, y, variant, mask)`, non-empty);
@@ -174,6 +272,11 @@ impl Shape {
             com,
             inertia,
             radius: isqrt(r2max).div_euclid(ONE) + 1,
+            thickness: 0,
+        };
+        let shape = Self {
+            thickness: thickness(w, h, |k| shape.grid[k] != 0),
+            ..shape
         };
         (shape, (to_i64(x0), to_i64(y0)))
     }
@@ -214,6 +317,7 @@ impl Shape {
         Ok(Self {
             w,
             h,
+            thickness: thickness(w, h, |k| s.grid[k] != 0),
             grid: s.grid,
             masks: Vec::new(),
             n: s.n,
@@ -554,6 +658,66 @@ mod tests {
         assert_eq!(sin(0), 0);
         assert_eq!(sin(TURN / 4), TRIG_ONE);
         assert_eq!(cos(TURN / 2), -TRIG_ONE);
+    }
+
+    /// [`thickness`] by comparing every cell with every empty cell.
+    fn brute_thickness(w: usize, h: usize, filled: &[bool]) -> usize {
+        let (w, h) = (to_i64(w), to_i64(h));
+        let at = |x: i64, y: i64| {
+            (0..w).contains(&x)
+                && (0..h).contains(&y)
+                && filled[usize::try_from(y * w + x).unwrap()]
+        };
+        let mut widest = 0;
+        for y in 0..h {
+            for x in 0..w {
+                if !at(x, y) {
+                    continue;
+                }
+                let mut near = i64::MAX;
+                for ey in -1..=h {
+                    for ex in -1..=w {
+                        if !at(ex, ey) {
+                            near = near.min((ex - x).pow(2) + (ey - y).pow(2));
+                        }
+                    }
+                }
+                widest = widest.max(near);
+            }
+        }
+        usize::try_from((isqrt(4 * widest) - 1).max(0)).unwrap()
+    }
+
+    #[test]
+    fn thickness_matches_the_brute_force_distance() {
+        let mut state = 0x9E37_79B9_u32;
+        for round in 0..60_usize {
+            let (w, h) = (1 + round % 13, 1 + round * 7 % 17);
+            let density = 40 + round * 3 % 55;
+            let filled: Vec<bool> = (0..w * h)
+                .map(|_| {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (state >> 16) as usize % 100 < density
+                })
+                .collect();
+            assert_eq!(
+                thickness(w, h, |k| filled[k]),
+                brute_thickness(w, h, &filled),
+                "{w}×{h} at {density}%"
+            );
+        }
+    }
+
+    #[test]
+    fn thickness_is_the_side_of_a_block_and_the_width_of_a_bar() {
+        for side in 1..=24_usize {
+            // An odd block keeps its side; an even one its side less one,
+            // which rounds to the same band count.
+            assert_eq!(thickness(side, side, |_| true), 2 * side.div_ceil(2) - 1);
+        }
+        // A bar's length does not matter, nor does the bitmap around it.
+        assert_eq!(thickness(40, 5, |_| true), 5);
+        assert_eq!(thickness(5, 40, |_| true), 5);
     }
 
     fn disc_and_bar() -> Vec<(usize, usize, u8, u16)> {

@@ -1330,13 +1330,16 @@ test("creature cap setting and refused spawn messages", async ({ page }) => {
   await expect(capStock).toHaveText("(0/60)");
 
   // Deep inside a solid block reports no room (on the right: the species card
-  // is in the bottom-left).
+  // is in the bottom-left). Built from the front band, the block fills every
+  // depth band; without a chosen band it would leave a swimming lane.
   const [bx, by] = [Math.round(w * 0.85), Math.round(h * 0.8)];
   await choose(page, "Rock");
   await page.locator("#brush").fill("24");
   await page.locator("#brush").dispatchEvent("input");
+  await page.evaluate(() => window.desktank.tank.setBuilding(true, 0, false));
   let blocked = await cellPoint(page, bx, by);
   await page.mouse.click(blocked.x, blocked.y);
+  await page.evaluate(() => window.desktank.tank.setBuilding(false, 0, false));
   await choose(page, "Neon tetra");
   blocked = await cellPoint(page, bx, by);
   await page.mouse.click(blocked.x, blocked.y);

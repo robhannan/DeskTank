@@ -281,8 +281,10 @@ fn a_fish_short_of_room_roams_to_make_it_and_stops_when_it_has() {
 fn pocket_tank(seed: u64, gap: usize) -> (World, CreatureId) {
     let (mut world, id) = open_tank("common_goldfish", (400, 160), seed, 200, 80);
     let rock = world.materials().id("rock").unwrap();
-    // A rigid body spans the depth bands its short side covers, so walls
-    // 32 cells thick hold a fish in every band.
+    // A rigid body spans the depth bands its thickness covers, and leaves
+    // two free unless it is built in a chosen band: built in the front
+    // band, walls 32 cells thick hold a fish in every band.
+    world.set_build_band(Some(0));
     for x0 in [200 - gap / 2 - 32, 200 + gap / 2] {
         let rect = Rect {
             x0,

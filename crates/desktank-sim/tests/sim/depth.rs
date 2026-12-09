@@ -548,3 +548,117 @@ fn a_swimmer_can_move_in_front_of_a_back_band_bed() {
     }
     assert!(front && back);
 }
+
+/// Paints `cells` as one glued body of `material` (in the build band
+/// `band`, if any) and returns how many depth bands it occupies once it has
+/// settled.
+fn painted_bands(w: &mut World, material: &str, band: Option<u8>, cells: &[(usize, usize)]) -> u8 {
+    let rigid = id(w, material);
+    w.set_build_band(band);
+    let mut stroke = None;
+    for &(x, y) in cells {
+        let (_, body) = w
+            .paint_into(
+                i64::try_from(x).unwrap(),
+                i64::try_from(y).unwrap(),
+                0,
+                rigid,
+                Brush::Replace,
+                stroke,
+            )
+            .unwrap();
+        stroke = body;
+    }
+    let body = w.body_at(cells[0].0, cells[0].1).unwrap();
+    assert_eq!(w.bodies().count(), 1, "one stroke is one body");
+    w.set_anchored(body, true);
+    let at = cells[0].1 * w.width() + cells[0].0;
+    // Pending (judged by its bounding box until the next tick) and settled
+    // (by its thickness) bodies both come back from a save as they were.
+    let mut bands = (0, 0);
+    for _ in 0..2 {
+        bands = w.rigid_bands(at).unwrap();
+        let loaded = save::decode(&save::encode(w), MaterialTable::builtin().unwrap()).unwrap();
+        assert_eq!(loaded.rigid_bands(at), Some(bands));
+        w.tick();
+    }
+    bands.1 - bands.0 + 1
+}
+
+fn rect_cells(x0: usize, y0: usize, x1: usize, y1: usize) -> Vec<(usize, usize)> {
+    (y0..y1)
+        .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+        .collect()
+}
+
+/// A stick `len` long and about `thick` across, along a diagonal: each row
+/// is shifted a cell, and `thick · √2` cells wide.
+fn diagonal_stick(len: usize, thick: usize) -> Vec<(usize, usize)> {
+    let span = (thick * 1414).div_ceil(1000);
+    (0..len)
+        .flat_map(|i| (i..i + span).map(move |x| (10 + x, 10 + i)))
+        .collect()
+}
+
+#[test]
+fn a_rigid_body_is_as_deep_as_it_is_thick() {
+    for thick in [2, 4, 6, 8, 12] {
+        let mut flat = world(160, 160, 7);
+        let level = painted_bands(
+            &mut flat,
+            "driftwood",
+            None,
+            &rect_cells(10, 60, 70, 60 + thick),
+        );
+        let mut tilted = world(160, 160, 7);
+        let slope = painted_bands(&mut tilted, "driftwood", None, &diagonal_stick(60, thick));
+        // Laying a stick at 45° must not fatten it (its bounding box is
+        // about 14 cells for even a thin one).
+        assert!(
+            level.abs_diff(slope) <= 1,
+            "{thick} thick: {level} flat, {slope} tilted"
+        );
+    }
+    // A solid block keeps one band per four cells.
+    for (side, bands) in [(4, 1), (9, 3), (12, 3), (16, 4), (20, 5)] {
+        let mut w = world(64, 64, 7);
+        let got = painted_bands(
+            &mut w,
+            "rock",
+            None,
+            &rect_cells(10, 10, 10 + side, 10 + side),
+        );
+        assert_eq!(got, bands, "{side}×{side} block");
+    }
+}
+
+#[test]
+fn a_branching_tree_is_not_as_deep_as_its_bounding_box() {
+    // A 6-wide trunk 70 tall with a 6-thick, 24-long limb every 14 rows,
+    // alternately left and right: about 54 × 70 cells.
+    let mut cells = rect_cells(30, 10, 36, 80);
+    for (n, y) in (14..70).step_by(14).enumerate() {
+        let (x0, x1) = if n % 2 == 0 { (6, 30) } else { (36, 60) };
+        cells.extend(rect_cells(x0, y, x1, y + 6));
+    }
+    let mut w = world(120, 120, 7);
+    let bands = painted_bands(&mut w, "driftwood", None, &cells);
+    // The bounding box's short side (54) would have filled every band.
+    assert!(bands <= 3, "a 6-cell-limbed tree spans {bands} bands");
+}
+
+#[test]
+fn only_a_body_built_in_a_chosen_band_can_fill_every_band() {
+    for seed in 0..8 {
+        let mut w = world(120, 120, seed);
+        let bands = painted_bands(&mut w, "rock", None, &rect_cells(10, 10, 70, 70));
+        assert_eq!(
+            bands,
+            DEPTH_BANDS - 2,
+            "seed {seed}: a huge block, no band chosen"
+        );
+    }
+    let mut w = world(120, 120, 7);
+    let bands = painted_bands(&mut w, "rock", Some(0), &rect_cells(10, 10, 70, 70));
+    assert_eq!(bands, DEPTH_BANDS, "a huge block built in the front band");
+}
