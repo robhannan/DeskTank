@@ -844,20 +844,19 @@ impl Tools {
                 s.action,
                 Action::Pour | Action::Plant | Action::Scoop | Action::Glue(_)
             ),
-            None => self.paints_with_brush(world),
+            None => self.uses_brush(world),
         };
         let (x, y) = self.pointer?;
         painting.then_some((x, y, self.radius))
     }
 
-    /// Whether the selected tool paints with the brush disc: pour, scoop,
-    /// glue and seeds. A plant slot placing a piece or whole plant doesn't.
+    /// Whether the selected tool paints with the brush (pour, scoop, glue,
+    /// or a plant slot pouring seeds), so its size matters. A placed piece
+    /// or whole plant, the net and the rest have no brush.
     #[must_use]
-    pub fn paints_with_brush(&self, world: &World) -> bool {
+    pub fn uses_brush(&self, world: &World) -> bool {
         match self.tool {
             Tool::Pour | Tool::Scoop | Tool::Glue => true,
-            // Only seeds pour with the brush; a placed piece or whole
-            // plant has none.
             Tool::Plant(_) => self.plant_propagule(world) == Some(Propagule::Seeds),
             _ => false,
         }
@@ -2055,6 +2054,21 @@ mod tests {
         assert!(!t.resize(1));
         t.resize(-1000);
         assert_eq!(t.radius(), MIN_RADIUS);
+    }
+
+    #[test]
+    fn only_the_painting_tools_use_the_brush() {
+        let w = world();
+        let mut t = Tools::new(id(&w, "sand"));
+        assert!(t.uses_brush(&w), "pour");
+        for tool in [Tool::Scoop, Tool::Glue] {
+            t.select(PaletteItem::Tool(tool));
+            assert!(t.uses_brush(&w), "{tool:?}");
+        }
+        for tool in [Tool::Net, Tool::Inspect, Tool::Hand, Tool::Magnify] {
+            t.select(PaletteItem::Tool(tool));
+            assert!(!t.uses_brush(&w), "{tool:?}");
+        }
     }
 
     #[test]

@@ -616,8 +616,14 @@ impl Running {
                     self.pick_morph(slot);
                     return;
                 }
-                // The desktop palette has no Settings slot.
-                Some(PaletteHit::Settings) => return,
+                // The desktop palette has no Settings slot or size row (the
+                // wheel sizes its brush).
+                Some(
+                    PaletteHit::Settings
+                    | PaletteHit::Smaller
+                    | PaletteHit::Brush
+                    | PaletteHit::Larger,
+                ) => return,
                 None if p.contains(px, py) => return,
                 None => {}
             }
@@ -1178,6 +1184,7 @@ impl Running {
                 selected,
                 morphs,
                 settings: false,
+                size: None,
                 focus: None,
             }));
         }

@@ -33,13 +33,18 @@ internal class TankPalette(
             // A chosen tool is saved here, as Rust reports it, not on the main thread: a pause
             // that lands first would drop the session and lose the choice.
             if (event.startsWith("tool\t")) saveChosenTool(event)
+            if (event.startsWith("brush\t")) saveBrushRadius(event)
             main.post {
                 if (session !== current) return@post
                 when (event) {
                     // The inspect card went up or away: Back dismisses it while it is up.
                     "pinned" -> inspectChanged(true)
                     "unpinned" -> inspectChanged(false)
-                    else -> if (event.startsWith("tool\t")) tool(event) else if (isOpen) handle(event)
+                    else -> if (event.startsWith("tool\t")) {
+                        tool(event)
+                    } else if (!event.startsWith("brush\t") && isOpen) {
+                        handle(event)
+                    }
                 }
             }
         })
@@ -49,6 +54,11 @@ internal class TankPalette(
     private fun saveChosenTool(event: String) {
         val parts = event.split('\t')
         if (parts.size >= 4 && parts[3] == "1") Native.saveTool(activity.applicationContext, parts[1])
+    }
+
+    /** `brush` and the radius in cells, after a pinch or the palette's size row changed it. */
+    private fun saveBrushRadius(event: String) {
+        event.substringAfter('\t').toIntOrNull()?.let { Native.saveBrushRadius(activity.applicationContext, it) }
     }
 
     private fun tool(event: String) {

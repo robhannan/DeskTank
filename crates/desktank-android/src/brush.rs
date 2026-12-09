@@ -3,10 +3,54 @@
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
 use desktank_render::{BrushPreview, Inspected, Magnifier, Tank};
-use desktank_sim::tools::{Button, Inspection, Outcome, PaletteItem, Tool, Tools};
+use desktank_sim::tools::{
+    Button, DEFAULT_RADIUS, Inspection, MAX_RADIUS, MIN_RADIUS, Outcome, PaletteItem, Tool, Tools,
+};
 use desktank_sim::{MaterialId, World};
 
+use crate::palette_ui::SizeStep;
 use crate::touch::{StrokeStart, TouchAction};
+
+/// The brush sizes (radius, in cells) the palette's smaller and larger
+/// slots step through: fine near a single cell, coarser as it grows, so a
+/// few taps reach any size up to [`MAX_RADIUS`].
+const SIZE_STEPS: [u32; 10] = [MIN_RADIUS, 1, 2, 3, 4, 6, 8, 12, 16, MAX_RADIUS];
+
+/// The radius `step` takes a brush of `radius` to, within
+/// [`MIN_RADIUS`]..=[`MAX_RADIUS`]: the next size on the palette's ladder
+/// (a radius between two rungs, as a pinch leaves it, moves to the nearer
+/// rung in that direction), or the default for a reset.
+pub(crate) fn step_radius(radius: u32, step: SizeStep) -> u32 {
+    match step {
+        SizeStep::Smaller => SIZE_STEPS
+            .into_iter()
+            .rev()
+            .find(|&r| r < radius)
+            .unwrap_or(MIN_RADIUS),
+        SizeStep::Larger => SIZE_STEPS
+            .into_iter()
+            .find(|&r| r > radius)
+            .unwrap_or(MAX_RADIUS),
+        SizeStep::Reset => DEFAULT_RADIUS,
+    }
+}
+
+/// The radius a pinch gives a brush that was `base` when the fingers landed,
+/// once they are `ratio` times as far apart as then. The brush is `base + 1`
+/// cells wide at its edge (a radius of 0 is one cell), and it scales with
+/// the spread like the picture under a pinch does, so doubling the spread
+/// doubles it; the result is held to [`MIN_RADIUS`]..=[`MAX_RADIUS`], and
+/// anything that isn't a positive finite ratio leaves it as it was.
+pub(crate) fn pinch_radius(base: u32, ratio: f64) -> u32 {
+    if !(ratio.is_finite() && ratio > 0.0) {
+        return base.clamp(MIN_RADIUS, MAX_RADIUS);
+    }
+    let width = f64::from(base.min(MAX_RADIUS) + 1) * ratio;
+    // Clamped to the brush's limits first, so the cast is exact.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let radius = (width.round() - 1.0).clamp(f64::from(MIN_RADIUS), f64::from(MAX_RADIUS)) as u32;
+    radius
+}
 
 pub struct Brush {
     tools: Tools,
@@ -17,6 +61,10 @@ pub struct Brush {
     /// The press dismissed the inspect card by tapping empty water, so
     /// dragging on over water doesn't pin a card again.
     dismissed: bool,
+    /// The radius when the fingers of a pinch in progress landed.
+    pinch_base: Option<u32>,
+    /// The radius last handed to the shim to save ([`Brush::radius_to_save`]).
+    saved_radius: u32,
 }
 
 impl Brush {
@@ -26,7 +74,38 @@ impl Brush {
             stroke_cells: 0,
             on_card: false,
             dismissed: false,
+            pinch_base: None,
+            saved_radius: DEFAULT_RADIUS,
         }
+    }
+
+    /// Takes the radius the shim saved, held to the brush's limits.
+    pub fn restore_radius(&mut self, radius: u32) {
+        self.set_radius(radius);
+        self.saved_radius = self.tools.radius();
+    }
+
+    /// The new radius if it has changed since the last time this was asked
+    /// and no pinch is under way (so one pinch is saved once, when it ends).
+    pub fn radius_to_save(&mut self) -> Option<u32> {
+        let radius = self.tools.radius();
+        (self.pinch_base.is_none() && radius != self.saved_radius).then(|| {
+            self.saved_radius = radius;
+            radius
+        })
+    }
+
+    /// Steps the brush size from the palette's size row. Returns whether it
+    /// changed.
+    pub fn step_size(&mut self, step: SizeStep) -> bool {
+        self.set_radius(step_radius(self.tools.radius(), step))
+    }
+
+    fn set_radius(&mut self, radius: u32) -> bool {
+        let current = i64::from(self.tools.radius());
+        let wanted = i64::from(radius.clamp(MIN_RADIUS, MAX_RADIUS));
+        let steps = i32::try_from(wanted - current).unwrap_or(0);
+        self.tools.resize(steps)
     }
 
     pub fn tools(&self) -> &Tools {
@@ -38,12 +117,15 @@ impl Brush {
     /// creature has swum by the end of the hold; a cancel that follows only
     /// lets it go where it is ([`TouchAction::Leave`]), so the tank keeps
     /// nothing from a swipe the system claims. A placement tool shows its
-    /// ghost at once and places on lift. Every other tool is held back.
+    /// ghost at once and places on lift. Every other tool is held back, and a
+    /// painting tool's two-finger pinch sizes its brush.
     pub fn stroke_start(&self, world: &World) -> StrokeStart {
         if self.tools.places_on_lift(world) {
             StrokeStart::Placement
         } else if self.tools.tool() == Tool::Net {
             StrokeStart::Immediate
+        } else if self.tools.uses_brush(world) {
+            StrokeStart::Brush
         } else {
             StrokeStart::Held
         }
@@ -84,6 +166,7 @@ impl Brush {
         let outcome = match action {
             TouchAction::BeginPlacement(p) => {
                 self.stroke_cells = 0;
+                self.pinch_base = None;
                 if let Some(cell) = self.placement_cell(tank, size, p) {
                     self.tools.begin_placement(tank.world(), cell);
                 }
@@ -96,9 +179,14 @@ impl Brush {
                 }
                 return false;
             }
+            TouchAction::Pinch { centre, ratio } => {
+                self.pinch(tank, size, centre, ratio);
+                return false;
+            }
             TouchAction::Press(button, p) => {
                 self.stroke_cells = 0;
                 self.dismissed = false;
+                self.pinch_base = None;
                 let cell = self.cell(tank, size, p);
                 self.tools.press(tank.world_mut(), button, cell)
             }
@@ -107,7 +195,7 @@ impl Brush {
                 self.tools.moved(tank.world_mut(), cell)
             }
             TouchAction::PreviewStroke(button, p) => {
-                if button == Button::Secondary || self.tools.paints_with_brush(tank.world()) {
+                if button == Button::Secondary || self.tools.uses_brush(tank.world()) {
                     tank.set_cursor(Some(BrushPreview {
                         cell: self.cell(tank, size, p),
                         radius: self.tools.radius(),
@@ -133,6 +221,7 @@ impl Brush {
             TouchAction::Leave => {
                 self.on_card = false;
                 self.dismissed = false;
+                self.pinch_base = None;
                 self.tools.leave(tank.world_mut());
                 Outcome::None
             }
@@ -162,6 +251,22 @@ impl Brush {
             }
             Outcome::None | Outcome::AddRefused { .. } | Outcome::Zoomed(_) => false,
         }
+    }
+
+    /// Sizes the brush for a pinch, `ratio` times as wide as when it began,
+    /// and shows the brush outline at its new size where the fingers are. It
+    /// paints nothing: no press ever reached the tools.
+    fn pinch(&mut self, tank: &mut Tank, size: (u32, u32), centre: (f64, f64), ratio: f64) {
+        if !self.tools.uses_brush(tank.world()) {
+            return;
+        }
+        let base = *self.pinch_base.get_or_insert(self.tools.radius());
+        self.set_radius(pinch_radius(base, ratio));
+        let cell = self.cell(tank, size, centre);
+        tank.set_cursor(Some(BrushPreview {
+            cell,
+            radius: self.tools.radius(),
+        }));
     }
 
     /// Handles a touch on the inspect card, which takes its whole gesture:
@@ -721,6 +826,171 @@ mod tests {
             }
             assert_eq!(tank.world().state_hash(), before);
         }
+    }
+
+    #[test]
+    fn a_pinch_maps_the_spread_to_a_radius_within_the_limits() {
+        // The brush is `radius + 1` wide, scaled by how far the fingers spread.
+        assert_eq!(pinch_radius(3, 1.0), 3, "no spread, no change");
+        assert_eq!(pinch_radius(3, 2.0), 7);
+        assert_eq!(pinch_radius(3, 0.5), 1);
+        assert_eq!(pinch_radius(0, 1.0), 0);
+        assert_eq!(pinch_radius(0, 4.0), 3);
+        assert_eq!(pinch_radius(24, 0.5), 12);
+        // Held to the shared limits.
+        assert_eq!(pinch_radius(3, 1000.0), MAX_RADIUS);
+        assert_eq!(pinch_radius(3, 0.001), MIN_RADIUS);
+        assert_eq!(pinch_radius(1000, 1.0), MAX_RADIUS);
+        // A ratio that isn't one leaves the brush as it was.
+        for ratio in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(pinch_radius(5, ratio), 5, "{ratio}");
+        }
+        // Spreading never shrinks it.
+        let mut last = 0;
+        for tenth in 1..400 {
+            let radius = pinch_radius(3, f64::from(tenth) / 10.0);
+            assert!(radius >= last);
+            last = radius;
+        }
+    }
+
+    #[test]
+    fn the_size_row_steps_up_and_down_a_ladder_within_the_limits() {
+        use SizeStep::{Larger, Reset, Smaller};
+        assert_eq!(step_radius(DEFAULT_RADIUS, Larger), 4);
+        assert_eq!(step_radius(DEFAULT_RADIUS, Smaller), 2);
+        assert_eq!(step_radius(5, Larger), 6, "between rungs, the next one up");
+        assert_eq!(step_radius(5, Smaller), 4, "and the next one down");
+        assert_eq!(step_radius(MAX_RADIUS, Larger), MAX_RADIUS);
+        assert_eq!(step_radius(MIN_RADIUS, Smaller), MIN_RADIUS);
+        assert_eq!(
+            step_radius(500, Smaller),
+            MAX_RADIUS,
+            "a stale radius is brought in"
+        );
+        assert_eq!(step_radius(20, Reset), DEFAULT_RADIUS);
+        // Every size is reachable from either end in a handful of taps.
+        let (mut up, mut taps) = (MIN_RADIUS, 0);
+        while up < MAX_RADIUS {
+            let next = step_radius(up, Larger);
+            assert!(next > up);
+            (up, taps) = (next, taps + 1);
+        }
+        assert!(taps <= 10, "{taps}");
+        let mut down = MAX_RADIUS;
+        while down > MIN_RADIUS {
+            let next = step_radius(down, Smaller);
+            assert!(next < down);
+            down = next;
+        }
+    }
+
+    #[test]
+    fn a_pinch_sizes_the_brush_previews_it_and_never_paints() {
+        let (mut tank, mut brush, _) = tank();
+        let mut touch = Touch::default();
+        let before = tank.world().state_hash();
+        assert_eq!(brush.stroke_start(tank.world()), StrokeStart::Brush);
+        let (a, b) = (at(&tank, (20, 20)), at(&tank, (30, 20)));
+        let apart = |gap: f64| (b.0 + gap, b.1);
+        drive(&mut touch, &mut brush, &mut tank, down(1, a), 0);
+        drive(&mut touch, &mut brush, &mut tank, down(2, b), 10);
+        // The fingers end up twice as far apart as they landed.
+        let start = b.0 - a.0;
+        drive(
+            &mut touch,
+            &mut brush,
+            &mut tank,
+            TouchEvent::Move {
+                id: 2,
+                point: apart(start),
+            },
+            50,
+        );
+        let radius = brush.tools().radius();
+        assert_eq!(radius, pinch_radius(DEFAULT_RADIUS, 2.0));
+        // The outline follows the fingers at its new size, with nothing poured.
+        let cursor = tank.cursor().expect("the brush is previewed");
+        assert_eq!(cursor.radius, radius);
+        assert!(radius > DEFAULT_RADIUS);
+        assert_eq!(tank.world().state_hash(), before, "a pinch paints nothing");
+        // Saved once, when it ends.
+        assert_eq!(brush.radius_to_save(), None, "not mid-pinch");
+        drive(
+            &mut touch,
+            &mut brush,
+            &mut tank,
+            TouchEvent::Up { id: 2, point: b },
+            100,
+        );
+        drive(
+            &mut touch,
+            &mut brush,
+            &mut tank,
+            TouchEvent::Up { id: 1, point: a },
+            110,
+        );
+        assert_eq!(brush.radius_to_save(), Some(radius));
+        assert_eq!(brush.radius_to_save(), None, "only once");
+        assert_eq!(
+            tank.cursor(),
+            None,
+            "the outline goes when the fingers lift"
+        );
+        assert_eq!(tank.world().state_hash(), before);
+        assert_eq!(brush.tools().radius(), radius);
+    }
+
+    #[test]
+    fn one_finger_still_paints_at_the_pinched_size() {
+        let (mut tank, mut brush, _) = tank();
+        brush.restore_radius(0);
+        let sand = tank.world().materials().id("sand").unwrap();
+        let count = |tank: &Tank| {
+            let world = tank.world();
+            (0..world.height())
+                .flat_map(|y| (0..world.width()).map(move |x| (x, y)))
+                .filter(|&(x, y)| world.cell(x, y).is_some_and(|c| c.material == sand))
+                .count()
+        };
+        tap_cell(&mut brush, &mut tank, WATER);
+        let small = count(&tank);
+        assert!(small >= 1);
+        brush.restore_radius(5);
+        let other = (20, 10);
+        tap_cell(&mut brush, &mut tank, other);
+        assert!(count(&tank) - small > small, "a bigger brush pours more");
+    }
+
+    #[test]
+    fn tools_without_a_brush_ignore_a_pinch() {
+        let (mut tank, mut brush, _) = tank();
+        brush.select(PaletteItem::Tool(Tool::Net), &mut tank);
+        let before = tank.world().state_hash();
+        let pinch = TouchAction::Pinch {
+            centre: at(&tank, WATER),
+            ratio: 3.0,
+        };
+        assert!(!brush.apply(pinch, &mut tank, SIZE));
+        assert_eq!(brush.tools().radius(), DEFAULT_RADIUS);
+        assert_eq!(tank.cursor(), None);
+        assert_eq!(tank.world().state_hash(), before);
+        assert_eq!(brush.stroke_start(tank.world()), StrokeStart::Immediate);
+    }
+
+    #[test]
+    fn the_saved_radius_is_held_to_the_limits_and_saved_only_when_it_changes() {
+        let (_, mut brush, _) = tank();
+        assert_eq!(brush.radius_to_save(), None, "the default is not news");
+        brush.restore_radius(1000);
+        assert_eq!(brush.tools().radius(), MAX_RADIUS);
+        assert_eq!(brush.radius_to_save(), None, "restoring is not a change");
+        assert!(brush.step_size(SizeStep::Smaller));
+        assert_eq!(brush.radius_to_save(), Some(16));
+        assert!(brush.step_size(SizeStep::Reset));
+        assert_eq!(brush.radius_to_save(), Some(DEFAULT_RADIUS));
+        assert!(!brush.step_size(SizeStep::Reset), "already there");
+        assert_eq!(brush.radius_to_save(), None);
     }
 
     #[test]

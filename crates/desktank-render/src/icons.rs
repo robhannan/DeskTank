@@ -276,6 +276,52 @@ const CYCLE: Glyph = Glyph {
     inks: &[(b'a', [0xf4, 0xe9, 0xc8]), (b'b', [0x7f, 0xd6, 0xb0])],
 };
 
+/// The size row's first slot: a minus.
+const MINUS: Glyph = Glyph {
+    rows: [
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "..oooooooooooo..",
+        "..oaaaaaaaaaao..",
+        "..oaaaaaaaaaao..",
+        "..oooooooooooo..",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+    ],
+    inks: &[(b'a', [0xf4, 0xe9, 0xc8])],
+};
+
+/// The size row's last slot: a plus.
+const PLUS: Glyph = Glyph {
+    rows: [
+        "................",
+        "................",
+        "......oooo......",
+        "......oaao......",
+        "......oaao......",
+        "......oaao......",
+        "..oooooaaooooo..",
+        "..oaaaaaaaaaao..",
+        "..oaaaaaaaaaao..",
+        "..oooooaaooooo..",
+        "......oaao......",
+        "......oaao......",
+        "......oaao......",
+        "......oooo......",
+        "................",
+        "................",
+    ],
+    inks: &[(b'a', [0xf4, 0xe9, 0xc8])],
+};
+
 /// `c` scaled by `k`/256, saturating.
 fn scale(c: [u8; 3], k: u32) -> [u8; 3] {
     c.map(|v| u8::try_from(u32::from(v) * k / 256).unwrap_or(u8::MAX))
@@ -354,6 +400,45 @@ const ICON_INK: [u8; 3] = crate::hud::ICON_FG;
 /// The Settings slot's face.
 pub(crate) fn gear() -> Face {
     glyph(&GEAR)
+}
+
+/// A size-row slot's face: slot 0 a minus, slot 2 a plus, slot 1 a disc
+/// as wide as a brush of `radius` cells, scaled down to fit (a one-cell
+/// brush is a dot, the largest nearly fills the face).
+pub(crate) fn size(slot: usize, radius: u32) -> Face {
+    match slot {
+        0 => glyph(&MINUS),
+        1 => disc(radius),
+        _ => glyph(&PLUS),
+    }
+}
+
+/// The disc of a brush `radius` cells wide on the size row's middle slot.
+fn disc(radius: u32) -> Face {
+    // Radius 0..=MAX_RADIUS maps to a diameter of 2..=14 pixels.
+    let radius = radius.min(desktank_sim::tools::MAX_RADIUS);
+    let diameter = 2 + 12 * radius / desktank_sim::tools::MAX_RADIUS;
+    let reach = f64::from(diameter) / 2.0;
+    let fill = crate::hud::OPEN;
+    let mut face = [BG; SIDE * SIDE];
+    // The face's centre lies between its two middle pixels.
+    let centre = 7.5;
+    for (i, px) in face.iter_mut().enumerate() {
+        let (x, y) = (
+            f64::from(u8::try_from(i % SIDE).unwrap_or(0)) - centre,
+            f64::from(u8::try_from(i / SIDE).unwrap_or(0)) - centre,
+        );
+        let d = x.hypot(y);
+        if d <= reach {
+            // A dot has no room for a rim.
+            *px = if diameter >= 6 && d > reach - 1.0 {
+                outline(fill)
+            } else {
+                fill
+            };
+        }
+    }
+    face
 }
 
 /// A morph-row slot's face: `morph`'s look of species `id`, or the
@@ -1196,9 +1281,26 @@ mod tests {
     }
 
     #[test]
+    fn the_size_disc_grows_with_the_radius_and_stays_inside_its_face() {
+        use desktank_sim::tools::{MAX_RADIUS, MIN_RADIUS};
+        let ink = |radius| size(1, radius).iter().filter(|&&p| p != BG).count();
+        let mut last = 0;
+        for radius in MIN_RADIUS..=MAX_RADIUS {
+            let drawn = ink(radius);
+            assert!(drawn >= last, "radius {radius}");
+            last = drawn;
+        }
+        assert!(ink(MIN_RADIUS) >= 1, "the smallest brush is still a dot");
+        assert!(ink(MAX_RADIUS) > 100, "the largest nearly fills the face");
+        assert_eq!(size(1, 1000), size(1, MAX_RADIUS), "past the limit");
+        assert!(size(0, 5).iter().filter(|&&p| p != BG).count() > 10);
+        assert_ne!(size(0, 5), size(2, 5), "minus and plus differ");
+    }
+
+    #[test]
     fn glyphs_are_sixteen_square_and_use_only_their_inks() {
         for g in [
-            &SCOOP, &NO_TOOL, &NET, &INSPECT, &GLUE, &MAGNIFY, &GEAR, &CYCLE,
+            &SCOOP, &NO_TOOL, &NET, &INSPECT, &GLUE, &MAGNIFY, &GEAR, &CYCLE, &MINUS, &PLUS,
         ] {
             for row in g.rows {
                 assert_eq!(row.len(), SIDE, "{row}");

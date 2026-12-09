@@ -109,6 +109,9 @@ enum Callback {
     ForgetGestureInsets,
     /// The saved tool (see [`palette_ui::item_spec`]), from the shim's preferences.
     Tool(Option<String>),
+    /// The saved brush radius ([`palette_ui::saved_radius`]), from the shim's
+    /// preferences.
+    BrushRadius(Option<u32>),
     /// The active-tool badge was tapped: put the tool down.
     PutToolDown,
     /// OLED mode on or off for the shared tank.
@@ -364,6 +367,9 @@ struct Host {
     selected: Option<PaletteItem>,
     /// The tool saved in the shim's preferences, until a tank can resolve it.
     saved_tool: Option<String>,
+    /// The brush radius saved in the shim's preferences, and the last one
+    /// told to it: a new tank's brush starts with it.
+    saved_radius: Option<u32>,
     /// The system gesture margins of each host's surface.
     gesture_insets: HashMap<HostId, HudInsets>,
     /// The touches the margins keep from the tank.
@@ -443,6 +449,7 @@ impl Host {
             inspect_pinned: false,
             selected: None,
             saved_tool: None,
+            saved_radius: None,
             gesture_insets: HashMap::new(),
             edge_filter: EdgeFilter::default(),
             card_touch: ModalTouch::default(),
@@ -517,6 +524,7 @@ impl Host {
             | Callback::GestureInsets(_)
             | Callback::ForgetGestureInsets
             | Callback::Tool(_)
+            | Callback::BrushRadius(_)
             | Callback::PutToolDown) => {
                 self.palette_command(id, palette, previous);
                 return;
@@ -997,6 +1005,12 @@ impl Host {
                 self.saved_tool = spec;
                 self.restore_tool();
             }
+            Callback::BrushRadius(radius) => {
+                self.saved_radius = radius;
+                if let (Some(radius), Some(brush)) = (radius, &mut self.brush) {
+                    brush.restore_radius(radius);
+                }
+            }
             Callback::PutToolDown => {
                 if self.is_app(id) {
                     self.palette_action(id, Action::Select(PaletteItem::Tool(Tool::Hand)));
@@ -1120,6 +1134,12 @@ impl Host {
                     self.sync_tool(false);
                 }
             }
+            Action::Size(step) => {
+                if let Some(brush) = &mut self.brush {
+                    brush.step_size(step);
+                }
+                self.save_radius();
+            }
             Action::Settings => {
                 self.close_palette(id);
                 self.palette_event(id, "settings");
@@ -1226,7 +1246,7 @@ impl Host {
             // Tests (and anyone tapping by position) read where the slots are.
             if let Some(l) = tank.palette_layout(active.size) {
                 log::info!(
-                    "palette: layout origin={},{} scale={} tabs={} subs={} items={} morphs={} settings={} portrait={} slot={} pitch={} density={:.3}",
+                    "palette: layout origin={},{} scale={} tabs={} subs={} items={} morphs={} size={} settings={} portrait={} slot={} pitch={} density={:.3}",
                     l.origin.0,
                     l.origin.1,
                     l.scale,
@@ -1234,6 +1254,7 @@ impl Host {
                     l.subs,
                     l.items,
                     l.morphs,
+                    u8::from(l.size),
                     u8::from(l.settings),
                     u8::from(l.orientation == PaletteOrientation::Vertical),
                     PaletteLayout::SLOT,
@@ -1396,7 +1417,13 @@ impl Host {
         self.shape = TankShape::from_grid(world.width(), world.height());
         TANK_IS_TALL.store(self.shape == TankShape::Tall, Ordering::Relaxed);
         self.brush = match scene::material(&world, "sand") {
-            Ok(sand) => Some(Brush::new(sand)),
+            Ok(sand) => {
+                let mut brush = Brush::new(sand);
+                if let Some(radius) = self.saved_radius {
+                    brush.restore_radius(radius);
+                }
+                Some(brush)
+            }
             Err(e) => {
                 log::error!("touch tools unavailable: {e}");
                 None
@@ -1490,6 +1517,21 @@ impl Host {
             if edited && let Some(persist) = &mut self.persistence {
                 persist.mark_edited();
             }
+        }
+        // A pinch resizes the brush: tell the shim once it ends.
+        self.save_radius();
+    }
+
+    /// Tells the shim the brush radius if it has changed, so it saves it.
+    fn save_radius(&mut self) {
+        let Some(radius) = self.brush.as_mut().and_then(Brush::radius_to_save) else {
+            return;
+        };
+        self.saved_radius = Some(radius);
+        log::info!("brush: radius {radius}");
+        let event = palette_ui::brush_event(radius);
+        for listener in self.palette_listeners.values() {
+            listener.send(&event);
         }
     }
 
@@ -2019,6 +2061,22 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_setTool<'local>(
         Ok(())
     })
     .resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// `Native.setBrushRadius(id, radius)`: the brush radius the shim saved
+/// (negative: none saved).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_setBrushRadius<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    radius: jint,
+) {
+    forward(
+        &mut env,
+        id,
+        Callback::BrushRadius(palette_ui::saved_radius(radius)),
+    );
 }
 
 /// `Native.putToolDown(id)`: the badge was tapped; select no tool.

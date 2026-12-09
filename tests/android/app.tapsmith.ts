@@ -303,6 +303,95 @@ test("the active tool shows beside the menu button, tapping it puts the tool dow
   expect(await recordedFatals(logStart)).toEqual([]);
 });
 
+const radiusLog = (radius: number | string) =>
+  new RegExp(` I DeskTank\\s*: brush: radius (${radius})$`, "gm");
+const radiusPref = (radius: number | string) => new RegExp(`<int name="brush_radius" value="(${radius})" />`);
+
+test("the palette's size row sizes the brush and the size is saved", async ({ device }) => {
+  const television = await isTelevision();
+  // A new install: the brush has its default radius (3) and nothing is saved.
+  await shell("am", "force-stop", PACKAGE);
+  expect(await shell("pm", "clear", PACKAGE)).toContain("Success");
+  let started = await logcatTime();
+  expect(await shell("am", "start", "-W", "-n", ACTIVITY)).toContain("Status: ok");
+  await waitForFirstFrame("App", started, 120_000);
+  expect(await readPrefs()).not.toContain('name="brush_radius"');
+
+  // The size row (smaller, current size, larger) sits under the items of a
+  // painting tool. A TV pours sand; a phone has no tool in hand, so pick the
+  // scoop first (the Tools tab's second item).
+  let layout = await openPalette(device, television);
+  if (!television) {
+    expect(layout.size).toBe(false);
+    const picked = await logcatTime();
+    await tapAt(paletteSlot(layout, "tabs", 0));
+    await tapAt(paletteSlot(await nextLayout(picked), "items", 1));
+    await expect(device.getByDescription("Tank menu")).toBeVisible();
+    layout = await openPalette(device, false, "MENU");
+  }
+  expect(layout.size).toBe(true);
+  const shot = await device.takeScreenshot();
+  if (!shot.success) throw new Error(`screenshot failed: ${shot.errorMessage}`);
+  await writeFile(`${OUT}/palette-size-row.png`, shot.data);
+
+  // A remote's focus: down from the items onto the size row, then to its last
+  // slot. Steps then move it along the row.
+  const [smaller, current, larger] = [0, 1, 2];
+  let focus = larger;
+  if (television) {
+    await key("DPAD_DOWN", "DPAD_RIGHT", "DPAD_RIGHT", "DPAD_RIGHT");
+  }
+  // Presses a size slot and waits for the brush radius it logs and saves.
+  const step = async (slot: number, radius: number) => {
+    const since = await logcatTime();
+    if (television) {
+      const move = slot > focus ? "DPAD_RIGHT" : "DPAD_LEFT";
+      await key(...Array<string>(Math.abs(slot - focus)).fill(move), "DPAD_CENTER");
+      focus = slot;
+    } else {
+      await tapAt(paletteSlot(layout, "size", slot));
+    }
+    await expect.poll(async () => (await logcat(since)).main, { timeout: SLOW }).toMatch(radiusLog(radius));
+    await expect.poll(() => readPrefs(), { timeout: SLOW }).toMatch(radiusPref(radius));
+  };
+  // The ladder is 0 1 2 3 4 6 8 12 16 24: Larger takes 3 to 4, Smaller back
+  // down to 2, the middle slot resets to 3, then Larger goes on to 6.
+  await step(larger, 4);
+  await step(smaller, 3);
+  await step(smaller, 2);
+  await step(current, 3);
+  await step(larger, 4);
+  await step(larger, 6);
+  expect(await recordedFatals(logStart)).toEqual([]);
+
+  // The saved size is used after a restart: Larger from 6 goes on to 8, not
+  // from the default 3 to 4.
+  await shell("am", "force-stop", PACKAGE);
+  started = await logcatTime();
+  expect(await shell("am", "start", "-W", "-n", ACTIVITY)).toContain("Status: ok");
+  const surface = await waitForFirstFrame("App", started, 120_000);
+  layout = await openPalette(device, television, "MENU");
+  expect(layout.size).toBe(true);
+  focus = larger;
+  if (television) await key("DPAD_DOWN", "DPAD_RIGHT", "DPAD_RIGHT", "DPAD_RIGHT");
+  await step(larger, 8);
+  await key("BACK");
+
+  // A single finger still strokes (a scoop erases only what is there, so any count). (The two-finger pinch is
+  // covered by the unit tests: Tapsmith's pinch is not a real two-pointer
+  // gesture on the emulator, so it can't drive it.)
+  if (!television) {
+    await expect(device.getByDescription("Tank menu")).toBeVisible();
+    const swiped = await logcatTime();
+    const y = String(Math.round(surface.height * 0.4));
+    const x = (fraction: number) => String(Math.round(surface.width * fraction));
+    await shell("input", "touchscreen", "swipe", x(0.35), y, x(0.65), y, "350");
+    await expect.poll(async () => (await logcat(swiped)).main, { timeout: SLOW })
+      .toMatch(/ I DeskTank\s*: touch: (?:poured|scooped) \d+ cells/);
+  }
+  expect(await recordedFatals(logStart)).toEqual([]);
+});
+
 test("Settings opens from the palette's gear slot and its toggles persist", async ({ device }) => {
   const television = await isTelevision();
   // A fresh start, so there is a first frame to wait for.

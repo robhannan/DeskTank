@@ -41,6 +41,8 @@ internal object Native {
     const val UI_SIZE_STEPS = 4
     /** The tool in hand, as Rust names it (`kind:name`); none saved means the platform default. */
     const val TOOL = "tool"
+    /** The brush radius in cells, shared by every tool that paints; none saved means Rust's default. */
+    const val BRUSH_RADIUS = "brush_radius"
 
     val presets: List<Preset> by lazy {
         tankPresets().lineSequence().mapNotNull { line ->
@@ -98,7 +100,14 @@ internal object Native {
 
     /** Passes the saved tool to Rust, which falls back to its default if there is none. */
     fun applyTool(context: Context, id: Long) {
-        setTool(id, preferences(context).getString(TOOL, null))
+        val prefs = preferences(context)
+        setTool(id, prefs.getString(TOOL, null))
+        // Rust holds it to the brush's limits, so a stale value can't break it.
+        setBrushRadius(id, if (prefs.contains(BRUSH_RADIUS)) prefs.getInt(BRUSH_RADIUS, -1) else -1)
+    }
+
+    fun saveBrushRadius(context: Context, radius: Int) {
+        preferences(context).edit().putInt(BRUSH_RADIUS, radius).apply()
     }
 
     fun saveTool(context: Context, spec: String) {
@@ -196,6 +205,8 @@ internal object Native {
 
     @JvmStatic private external fun setTool(id: Long, spec: String?)
 
+    @JvmStatic private external fun setBrushRadius(id: Long, radius: Int)
+
     /** The badge beside the menu button was tapped: select no tool. */
     @JvmStatic external fun putToolDown(id: Long)
 
@@ -287,7 +298,9 @@ internal object Native {
      * outside it, or a picked tool) or `settings` (its Settings slot). Rust has already
      * closed the palette. It also reports `pinned` and `unpinned` for the inspect card, and
      * `tool\tspec\tface\tchosen`: the tool in hand (see [TOOL]), its 16×16 face as 768 hex
-     * digits of RGB (empty for no tool), and whether it was just picked, so it is saved. Null or
+     * digits of RGB (empty for no tool), and whether it was just picked, so it is saved. It
+     * reports `brush\tradius` when a pinch or the size row changes the brush (see [BRUSH_RADIUS]),
+     * which the palette saves. Null or
      * [stopped] clears the listener.
      */
     @JvmStatic external fun setPaletteListener(id: Long, listener: Consumer<String>?)

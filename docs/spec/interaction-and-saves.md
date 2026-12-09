@@ -135,7 +135,8 @@
     tank; a click closes it until another species is selected.
 - **Tools:**
   - **pour** the selected material: left-drag, with the scroll wheel
-    setting brush size;
+    setting brush size (on Android a two-finger pinch and the palette's size
+    row do, platforms §3.6);
   - **scoop**: erase cells with right-drag;
   - **glue** (D17): click or drag over rigid bodies to glue them in place
     (static) or free them. The first body a stroke touches is toggled and

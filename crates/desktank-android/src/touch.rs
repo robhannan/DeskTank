@@ -56,6 +56,13 @@ pub enum TouchAction {
     Release(Button),
     Leave,
     InspectAt(Point),
+    /// Two fingers are pinching a painting tool's brush: `ratio` is how far
+    /// apart they are now over how far apart they landed, `centre` where
+    /// they are. It presses nothing, so a pinch never paints.
+    Pinch {
+        centre: Point,
+        ratio: f64,
+    },
 }
 
 /// How a one-finger drag with the tool in hand starts.
@@ -72,6 +79,19 @@ pub enum StrokeStart {
     /// and it places on lift. It needs no hold, since nothing changes
     /// before the lift and a cancel only drops the ghost.
     Placement,
+    /// A painting tool: held back like [`StrokeStart::Held`], and two
+    /// fingers that move apart or together size its brush (a [`Pinch`])
+    /// instead of scooping at once; two that move together still scoop.
+    ///
+    /// [`Pinch`]: TouchAction::Pinch
+    Brush,
+}
+
+impl StrokeStart {
+    /// Whether a drag is held back until the system has had its chance.
+    fn is_held(self) -> bool {
+        matches!(self, Self::Held | Self::Brush)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -92,6 +112,19 @@ enum Mode {
     Placement,
     Stroke,
     Scoop,
+    /// Two fingers of a painting tool, not yet a pinch or a scoop: nothing
+    /// reaches the tank until they have spread or closed (a pinch), moved
+    /// across the screen together (a scoop) or lifted (a tap).
+    Pair {
+        /// How far apart the fingers landed.
+        distance: f64,
+        /// Their midpoint when they landed.
+        centre: Point,
+    },
+    /// A pinch: `distance` is how far apart the fingers landed.
+    Pinch {
+        distance: f64,
+    },
     #[default]
     Done,
 }
@@ -109,6 +142,8 @@ pub struct Touch {
     /// How this gesture's one-finger drag starts, from its first finger.
     start: StrokeStart,
     edge: Option<EdgeTouch>,
+    /// The density-scaled slop of this gesture's first finger.
+    slop: f64,
 }
 
 impl Touch {
@@ -285,6 +320,7 @@ impl Touch {
                         COMMIT_DELAY
                     };
                 self.start = start;
+                self.slop = TOUCH_SLOP * density;
                 self.mode = Mode::Pending {
                     start: point,
                     slop: TOUCH_SLOP * density,
@@ -295,6 +331,18 @@ impl Touch {
                 let centre = midpoint(*a, *b);
                 let held = !self.can_commit(at);
                 match self.mode {
+                    // A painting tool waits to learn whether this is a pinch.
+                    Mode::Pending { .. } | Mode::Held { .. } | Mode::Stroke
+                        if self.start == StrokeStart::Brush =>
+                    {
+                        if matches!(self.mode, Mode::Stroke) {
+                            emit(TouchAction::Release(Button::Primary));
+                        }
+                        self.mode = Mode::Pair {
+                            distance: separation(*a, *b).max(1.0),
+                            centre,
+                        };
+                    }
                     // Hold back the scoop. Let go of an already pressed net.
                     Mode::Pending { .. } | Mode::Held { .. } | Mode::Stroke if held => {
                         if matches!(self.mode, Mode::Stroke) {
@@ -335,7 +383,7 @@ impl Touch {
         if let Mode::Pending { start, slop, .. } = self.mode
             && (point.0 - start.0).hypot(point.1 - start.1) >= slop
         {
-            if !self.can_commit(at) && (self.start == StrokeStart::Held || self.edge.is_some()) {
+            if !self.can_commit(at) && (self.start.is_held() || self.edge.is_some()) {
                 self.mode = Mode::Held {
                     button: Button::Primary,
                     start,
@@ -351,7 +399,41 @@ impl Touch {
             [(_, a), (_, b), ..] => Some(midpoint(*a, *b)),
             _ => None,
         };
+        if let (Mode::Pair { distance, centre }, [(_, a), (_, b), ..]) =
+            (&self.mode, self.fingers.as_slice())
+        {
+            let (spread, middle) = (separation(*a, *b), midpoint(*a, *b));
+            let (grown, drifted) = ((spread - distance).abs(), separation(middle, *centre));
+            if grown >= self.slop && grown >= drifted {
+                self.mode = Mode::Pinch {
+                    distance: *distance,
+                };
+            } else if drifted >= self.slop {
+                // Two fingers moving together: the scoop it would have been.
+                let start = *centre;
+                if self.can_commit(at) {
+                    self.mode = Mode::Scoop;
+                    emit(TouchAction::Press(Button::Secondary, start));
+                    emit(TouchAction::Move(middle));
+                } else {
+                    self.mode = Mode::Held {
+                        button: Button::Secondary,
+                        start,
+                        path: vec![middle],
+                    };
+                }
+                return;
+            }
+        }
         match &mut self.mode {
+            Mode::Pinch { distance } => {
+                if let [(_, a), (_, b), ..] = self.fingers.as_slice() {
+                    emit(TouchAction::Pinch {
+                        centre: midpoint(*a, *b),
+                        ratio: separation(*a, *b) / *distance,
+                    });
+                }
+            }
             Mode::Placement => emit(TouchAction::MovePlacement(point)),
             Mode::Held { button, path, .. } => {
                 let sample = match *button {
@@ -381,6 +463,11 @@ impl Touch {
         self.fingers.remove(index);
         // Android can cancel the remaining contact after a pointer lifts.
         if self.edge.is_some() && !self.fingers.is_empty() {
+            // A pair that loses a finger is no longer a two-finger tap: the
+            // other finger mustn't carry the scoop off to wherever it lifts.
+            if matches!(self.mode, Mode::Pair { .. }) {
+                self.mode = Mode::Done;
+            }
             return;
         }
         match self.mode {
@@ -392,6 +479,12 @@ impl Touch {
                 emit(TouchAction::MovePlacement(point));
                 emit(TouchAction::Release(Button::Primary));
             }
+            // Lifted before it was a pinch or a drag: a tap with two
+            // fingers, which scoops where they were.
+            Mode::Pair { centre, .. } => {
+                emit(TouchAction::Press(Button::Secondary, centre));
+                emit(TouchAction::Release(Button::Secondary));
+            }
             Mode::Held { .. } | Mode::Stroke | Mode::Scoop => {
                 // A clean lift applies the buffered stroke, if there is one.
                 self.commit(&mut emit);
@@ -401,7 +494,8 @@ impl Touch {
                     _ => {}
                 }
             }
-            Mode::Done => {}
+            // A pinch has pressed nothing to release.
+            Mode::Pinch { .. } | Mode::Done => {}
         }
         self.mode = Mode::Done;
         if self.fingers.is_empty() {
@@ -637,6 +731,10 @@ fn gesture_edges((x, y): Point, edges: HudInsets, (width, height): (u32, u32)) -
     }
 }
 
+fn separation(a: Point, b: Point) -> f64 {
+    (a.0 - b.0).hypot(a.1 - b.1)
+}
+
 fn midpoint(a: Point, b: Point) -> Point {
     (f64::midpoint(a.0, b.0), f64::midpoint(a.1, b.1))
 }
@@ -759,6 +857,146 @@ mod tests {
             assert_eq!(send(&mut touch, moved(7, START), 775), []);
             assert_eq!(send(&mut touch, up(2), 800), []);
             assert_eq!(send(&mut touch, up(7), 850), [Leave]);
+        }
+    }
+
+    use TouchAction::Pinch;
+
+    fn brush_send(touch: &mut Touch, event: TouchEvent, ms: u64) -> Vec<TouchAction> {
+        send_with(touch, event, ms, StrokeStart::Brush)
+    }
+
+    #[test]
+    fn two_fingers_spreading_or_closing_on_a_painting_tool_pinch_and_press_nothing() {
+        // Slop is 8 × density 2.
+        for (second, ratios) in [((260.0, 100.0), [1.6, 2.0]), ((140.0, 100.0), [0.4, 0.2])] {
+            let mut touch = Touch::default();
+            let first = (100.0, 100.0);
+            assert_eq!(brush_send(&mut touch, down(7, first), 100), []);
+            // The fingers land 100 apart.
+            assert_eq!(brush_send(&mut touch, down(2, (200.0, 100.0)), 150), []);
+            assert_eq!(touch.deadline(), None, "the long press is over");
+            // Inside the slop: nothing yet.
+            assert_eq!(brush_send(&mut touch, moved(2, (210.0, 100.0)), 160), []);
+            let centre = |x: f64| f64::midpoint(first.0, x);
+            assert_eq!(
+                brush_send(&mut touch, moved(2, second), 200),
+                [Pinch {
+                    centre: (centre(second.0), 100.0),
+                    ratio: ratios[0]
+                }]
+            );
+            let third = (100.0 + 100.0 * ratios[1], 100.0);
+            assert_eq!(
+                brush_send(&mut touch, moved(2, third), 250),
+                [Pinch {
+                    centre: (centre(third.0), 100.0),
+                    ratio: ratios[1]
+                }]
+            );
+            // Lifting a finger ends it without a press, a release or a scoop.
+            assert_eq!(brush_send(&mut touch, up(2), 300), []);
+            assert_eq!(brush_send(&mut touch, moved(7, (90.0, 100.0)), 310), []);
+            assert_eq!(brush_send(&mut touch, up(7), 320), [Leave]);
+        }
+    }
+
+    #[test]
+    fn a_pinch_lets_go_of_a_stroke_already_pressed_and_never_paints_more() {
+        let mut touch = Touch::default();
+        brush_send(&mut touch, down(7, START), 100);
+        assert_eq!(
+            brush_send(&mut touch, moved(7, (60.0, 40.0)), 250),
+            [Press(Primary, START), Move((60.0, 40.0))]
+        );
+        assert_eq!(
+            brush_send(&mut touch, down(2, (160.0, 40.0)), 300),
+            [Release(Primary)]
+        );
+        let actions = brush_send(&mut touch, moved(2, (260.0, 40.0)), 350);
+        assert_eq!(
+            actions,
+            [Pinch {
+                centre: (160.0, 40.0),
+                ratio: 2.0
+            }]
+        );
+        assert_eq!(brush_send(&mut touch, moved(7, (70.0, 40.0)), 360).len(), 1);
+        assert_eq!(brush_send(&mut touch, up(2), 400), []);
+        assert_eq!(brush_send(&mut touch, up(7), 410), [Leave]);
+    }
+
+    #[test]
+    fn two_fingers_moving_together_on_a_painting_tool_still_scoop() {
+        let mut touch = Touch::default();
+        brush_send(&mut touch, down(7, (100.0, 100.0)), 100);
+        brush_send(&mut touch, down(2, (200.0, 100.0)), 400);
+        // The spread changes by less than the slop, the midpoint by more.
+        assert_eq!(
+            brush_send(&mut touch, moved(7, (100.0, 150.0)), 450),
+            [Press(Secondary, (150.0, 100.0)), Move((150.0, 125.0))]
+        );
+        assert_eq!(
+            brush_send(&mut touch, moved(2, (200.0, 150.0)), 500),
+            [Move((150.0, 150.0))]
+        );
+        assert_eq!(brush_send(&mut touch, up(2), 550), [Release(Secondary)]);
+        assert_eq!(brush_send(&mut touch, up(7), 560), [Leave]);
+    }
+
+    #[test]
+    fn a_scoop_drag_inside_the_hold_waits_for_the_system() {
+        let mut touch = Touch::default();
+        brush_send(&mut touch, down(7, (100.0, 100.0)), 100);
+        brush_send(&mut touch, down(2, (200.0, 100.0)), 120);
+        assert_eq!(brush_send(&mut touch, moved(7, (100.0, 150.0)), 140), []);
+        // A cancel in the hold leaves the tank as it was.
+        let mut cancelled = Touch::default();
+        brush_send(&mut cancelled, down(7, (100.0, 100.0)), 100);
+        brush_send(&mut cancelled, down(2, (200.0, 100.0)), 120);
+        brush_send(&mut cancelled, moved(7, (100.0, 150.0)), 140);
+        assert_eq!(brush_send(&mut cancelled, TouchEvent::Cancel, 150), [Leave]);
+        assert_eq!(
+            brush_send(&mut touch, TouchEvent::Tick, 200),
+            [Press(Secondary, (150.0, 100.0)), Move((150.0, 125.0))]
+        );
+    }
+
+    #[test]
+    fn two_fingers_that_tap_on_a_painting_tool_scoop_once() {
+        let mut touch = Touch::default();
+        brush_send(&mut touch, down(7, (100.0, 100.0)), 100);
+        assert_eq!(brush_send(&mut touch, down(2, (200.0, 100.0)), 150), []);
+        assert_eq!(
+            brush_send(&mut touch, up(2), 200),
+            [Press(Secondary, (150.0, 100.0)), Release(Secondary)]
+        );
+        assert_eq!(brush_send(&mut touch, up(7), 210), [Leave]);
+    }
+
+    #[test]
+    fn a_cancel_mid_pinch_only_leaves() {
+        let mut touch = Touch::default();
+        brush_send(&mut touch, down(7, (100.0, 100.0)), 100);
+        brush_send(&mut touch, down(2, (200.0, 100.0)), 150);
+        brush_send(&mut touch, moved(2, (300.0, 100.0)), 200);
+        assert_eq!(brush_send(&mut touch, TouchEvent::Cancel, 250), [Leave]);
+        assert_eq!(brush_send(&mut touch, moved(2, (400.0, 100.0)), 260), []);
+    }
+
+    #[test]
+    fn other_tools_two_fingers_scoop_at_once_as_before() {
+        for start in [StrokeStart::Held, StrokeStart::Immediate] {
+            let mut touch = Touch::default();
+            send_with(&mut touch, down(7, (100.0, 100.0)), 100, start);
+            assert_eq!(
+                send_with(&mut touch, down(2, (200.0, 100.0)), 400, start),
+                [Press(Secondary, (150.0, 100.0))]
+            );
+            assert_eq!(
+                send_with(&mut touch, moved(2, (300.0, 100.0)), 450, start),
+                [Move((200.0, 100.0))]
+            );
         }
     }
 
@@ -1066,6 +1304,7 @@ mod tests {
             items: 20,
             morphs: 0,
             settings: true,
+            size: false,
         };
         let surface = (1080, 2170);
         let grid = Layout::fit((64, 140), surface);
@@ -1556,6 +1795,67 @@ mod tests {
                 Release(Secondary),
                 Leave
             ]
+        );
+    }
+
+    #[test]
+    fn a_brush_scoop_from_an_edge_waits_for_a_clean_lift() {
+        let mut tank = EdgeTank::default();
+        let mut actions = tank.send_with(down(1, (30.0, 1000.0)), 0, StrokeStart::Brush);
+        actions.extend(tank.send_with(down(2, (300.0, 1000.0)), 50, StrokeStart::Brush));
+        actions.extend(tank.send_with(moved(1, (30.0, 1100.0)), 300, StrokeStart::Brush));
+        actions.extend(tank.send_with(moved(2, (300.0, 1100.0)), 300, StrokeStart::Brush));
+        assert!(
+            !actions.iter().any(|a| matches!(a, Press(..))),
+            "pressed during the edge hold: {actions:?}"
+        );
+        assert_eq!(
+            tank.send_with(TouchEvent::Cancel, 330, StrokeStart::Brush),
+            [Leave]
+        );
+    }
+
+    #[test]
+    fn a_brush_pinch_from_an_edge_resizes_live_and_never_presses() {
+        let mut tank = EdgeTank::default();
+        let mut actions = tank.send_with(down(1, (30.0, 1000.0)), 0, StrokeStart::Brush);
+        actions.extend(tank.send_with(down(2, (300.0, 1000.0)), 50, StrokeStart::Brush));
+        actions.extend(tank.send_with(moved(2, (600.0, 1000.0)), 300, StrokeStart::Brush));
+        assert!(
+            actions.iter().any(|a| matches!(a, Pinch { .. })),
+            "{actions:?}"
+        );
+        assert!(
+            !actions.iter().any(|a| matches!(a, Press(..))),
+            "{actions:?}"
+        );
+    }
+
+    #[test]
+    fn an_edge_pair_that_loses_a_finger_does_not_scoop_where_the_other_lifts() {
+        let mut tank = EdgeTank::default();
+        let mut actions = tank.send_with(down(1, (30.0, 1000.0)), 0, StrokeStart::Brush);
+        actions.extend(tank.send_with(down(2, (60.0, 1000.0)), 20, StrokeStart::Brush));
+        actions.extend(tank.send_with(
+            TouchEvent::Up {
+                id: 1,
+                point: (30.0, 1000.0),
+            },
+            40,
+            StrokeStart::Brush,
+        ));
+        actions.extend(tank.send_with(moved(2, (700.0, 400.0)), 400, StrokeStart::Brush));
+        actions.extend(tank.send_with(
+            TouchEvent::Up {
+                id: 2,
+                point: (700.0, 400.0),
+            },
+            450,
+            StrokeStart::Brush,
+        ));
+        assert!(
+            !actions.iter().any(|a| matches!(a, Press(..))),
+            "{actions:?}"
         );
     }
 
