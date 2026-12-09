@@ -55,6 +55,10 @@ pub const MAX_SPEED: f32 = 16.0;
 pub const MAX_REACH: u8 = 4;
 /// Longest lifespan a species may give, in real days (20 years).
 pub const MAX_LIFESPAN_DAYS: u32 = 7300;
+/// Default world seconds between breaths for an air-breather.
+const DEFAULT_BREATH_INTERVAL_SECONDS: u32 = 20;
+/// The range of [`Species::breath_interval_seconds`] for air-breathers.
+const BREATH_INTERVAL_SECONDS: std::ops::RangeInclusive<u32> = 10..=600;
 /// The range of [`Species::air_tolerance_seconds`]: half a minute to two
 /// hours.
 const AIR_TOLERANCE_SECONDS: std::ops::RangeInclusive<u32> = 30..=7200;
@@ -247,6 +251,9 @@ pub struct Species {
     pub min_depth: usize,
     /// Whether it needs to reach air at the surface to breathe.
     pub breathes_air: bool,
+    /// World seconds between breaths before individual variation (0 for
+    /// species that don't need air).
+    pub breath_interval_seconds: u32,
     /// For an air-breather, world seconds it lasts once a breath is due
     /// and it can't reach air (0 for the rest): it builds up stress
     /// towards [`crate::STRESS_LIMIT`] over this time and dies of
@@ -702,6 +709,8 @@ struct SpeciesDef {
     #[serde(default)]
     breathes_air: bool,
     #[serde(default)]
+    breath_interval_seconds: Option<u32>,
+    #[serde(default)]
     air_tolerance_seconds: Option<u32>,
     #[serde(default)]
     gulps_air: bool,
@@ -1102,6 +1111,13 @@ fn validate(
             ));
         }
     }
+    if let Some(seconds) = d.breath_interval_seconds
+        && !(d.breathes_air && BREATH_INTERVAL_SECONDS.contains(&seconds))
+    {
+        return Err(invalid(
+            "breath_interval_seconds must be 10..=600 and is only for an air-breather",
+        ));
+    }
     if d.gulps_air
         && (d.breathes_air || d.zone == Zone::Surfaces || d.needs.is_none_or(|w| w.air == 0))
     {
@@ -1295,6 +1311,12 @@ fn validate(
         bands: d.bands,
         min_depth: d.min_depth,
         breathes_air: d.breathes_air,
+        breath_interval_seconds: if d.breathes_air {
+            d.breath_interval_seconds
+                .unwrap_or(DEFAULT_BREATH_INTERVAL_SECONDS)
+        } else {
+            0
+        },
         air_tolerance_seconds: d.air_tolerance_seconds.unwrap_or(0),
         gulps_air: d.gulps_air,
         temperament: d.temperament,
@@ -2094,6 +2116,8 @@ mod tests {
         // Frogs need air far sooner than the labyrinth fish.
         for frog in ["african_dwarf_frog", "common_frog"] {
             let frog = t.get(t.id(frog).unwrap()).unwrap();
+            assert!(frog.breath_interval_seconds < gourami.breath_interval_seconds);
+            assert!(frog.breath_interval_seconds < betta.breath_interval_seconds);
             assert!(frog.air_tolerance_seconds * 4 <= gourami.air_tolerance_seconds);
             assert!(frog.air_tolerance_seconds * 4 <= betta.air_tolerance_seconds);
         }
@@ -2653,6 +2677,43 @@ mod tests {
         ] {
             assert!(
                 matches!(with(bad), Err(SpeciesError::Invalid { .. })),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_an_air_breather_has_a_breath_interval() {
+        let m = materials();
+        let with = |extra: &str| {
+            SpeciesTable::from_toml_sources(
+                &[&OK.replace("diet = [", &format!("{extra}\ndiet = ["))],
+                &m,
+            )
+        };
+        let interval = |extra: &str| {
+            with(extra)
+                .unwrap()
+                .get(SpeciesId(9))
+                .unwrap()
+                .breath_interval_seconds
+        };
+        let breather = "breathes_air = true\nair_tolerance_seconds = 180";
+        assert_eq!(interval(""), 0);
+        assert_eq!(interval(breather), 20);
+        for seconds in [10, 120, 600] {
+            assert_eq!(
+                interval(&format!("{breather}\nbreath_interval_seconds = {seconds}")),
+                seconds
+            );
+        }
+        for bad in [
+            "breath_interval_seconds = 120".to_owned(),
+            format!("{breather}\nbreath_interval_seconds = 9"),
+            format!("{breather}\nbreath_interval_seconds = 601"),
+        ] {
+            assert!(
+                matches!(with(&bad), Err(SpeciesError::Invalid { .. })),
                 "{bad}"
             );
         }

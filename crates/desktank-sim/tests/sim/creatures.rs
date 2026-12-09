@@ -222,13 +222,20 @@ fn zone_fractions(seed: u64, minutes: u32) -> Vec<(String, f64)> {
         .filter(|s| !s.live_food)
         .map(|s| (s.id, s.name.clone()))
         .collect();
-    for (k, (s, _)) in ids.iter().enumerate() {
+    for (k, (s, name)) in ids.iter().enumerate() {
         // Two of each fit under the population cap, but one blinker (30×22 cells).
-        let one = w.species().get(*s).unwrap().name == "blinker";
+        let one = name == "blinker";
+        // Bettas claim a territory before they first rise to breathe. Let
+        // them claim near the middle of their zone instead of at its edge.
+        let y = if name == "betta" {
+            let (top, bottom) = w.zone_rows(*s).unwrap();
+            i64::try_from(usize::midpoint(top, bottom)).unwrap()
+        } else {
+            60
+        };
         for j in 0..if one { 1 } else { 2_i64 } {
-            // Start everyone mid-tank, out of most zones.
             let x = 20 + j * 36 + i64::try_from(k).unwrap() * 2;
-            w.add_creature(*s, x, 60).unwrap();
+            w.add_creature(*s, x, y).unwrap();
         }
     }
     let mut inside = vec![0_u64; 256];
@@ -741,7 +748,8 @@ fn air_visits_and_skims(name: &str) {
     let mut skimmed = false;
     let mut ate_at_surface = false;
     let mut start_x = 0;
-    for _ in 0..2_400 {
+    // Allow three breath intervals of up to 150 s plus time to surface.
+    for _ in 0..9 * 60 * TICKS_PER_SECOND {
         w.tick();
         let c = w.creature(fish).unwrap();
         let b = w.creature_body(c);
@@ -760,6 +768,9 @@ fn air_visits_and_skims(name: &str) {
                 }
             }
             skimmed |= (x - start_x).abs() >= 4;
+        }
+        if visits >= 3 && skimmed && ate_at_surface {
+            break;
         }
     }
     assert!(
@@ -1973,7 +1984,8 @@ fn frogs_return_to_air_between_dives() {
         let frog = w.add_creature(species(&w, name), 60, 50).unwrap();
         let mut dives = 0;
         let mut submerged = true;
-        for _ in 0..2400 {
+        // Allow three intervals of up to 75 s plus time to reach the surface.
+        for _ in 0..5 * 60 * TICKS_PER_SECOND {
             w.tick();
             let top = w.creature_body(w.creature(frog).unwrap()).y0;
             if top > w.surface_row() + 2 {
@@ -1981,6 +1993,9 @@ fn frogs_return_to_air_between_dives() {
             } else if submerged && top == w.surface_row() {
                 dives += 1;
                 submerged = false;
+                if dives >= 3 {
+                    break;
+                }
             }
         }
         assert!(dives >= 3, "{name} surfaced {dives} times");

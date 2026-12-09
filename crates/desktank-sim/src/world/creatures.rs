@@ -579,6 +579,8 @@ struct Kind {
     /// Whether it swims up for a gulp of air now and then, without needing
     /// one (see [`breathing`]).
     gulps_air: bool,
+    /// Base ticks between breaths (0: it doesn't need air).
+    breath_interval: u64,
     /// Stress per second once out of air (0: it doesn't breathe air).
     air_stress: u32,
     /// Ticks an air-breather lasts once out of air (0: it doesn't need it).
@@ -786,6 +788,7 @@ impl Creatures {
                 zone: s.zone,
                 breathes_air: s.breathes_air,
                 gulps_air: s.gulps_air,
+                breath_interval: u64::from(s.breath_interval_seconds) * u64::from(TICKS_PER_SECOND),
                 air_stress: breathing::air_stress(s.air_tolerance_seconds),
                 air_tolerance: u64::from(s.air_tolerance_seconds) * u64::from(TICKS_PER_SECOND),
                 reach: usize::from(s.reach),
@@ -1162,7 +1165,7 @@ impl World {
             needs: needs::State::at_spawn(base.needs),
         };
         if base.breathes_air {
-            probe.next_breath = self.first_breath(&probe);
+            probe.next_breath = self.first_breath(&base, &probe);
         }
         let k = self.grown_kind(&probe).unwrap_or(base);
         let (fx, fy) = (centre_of(x), centre_of(y));
@@ -4093,7 +4096,8 @@ mod tests {
                 .unwrap();
             let kind = world.plant_species().id("hygrophila").unwrap();
             let from = world.plant_species().get(kind).unwrap().default_propagule();
-            for x in (30..=90).step_by(6) {
+            // One patch gives it somewhere to seek out after surfacing.
+            for x in (48..=72).step_by(6) {
                 world.paint_plant(x, 57, 0, kind, from).unwrap();
             }
             for _ in 0..10 * 60 * TICKS_PER_SECOND {
@@ -4106,7 +4110,7 @@ mod tests {
             let due = world.tick + u64::from(id.0 % 20);
             world.creature_mut(id).unwrap().next_breath = due;
             let mut covered = 0;
-            for tick in 0..3 * 60 * TICKS_PER_SECOND {
+            for tick in 0..6 * 60 * TICKS_PER_SECOND {
                 world.tick();
                 if tick.is_multiple_of(TICKS_PER_SECOND)
                     && world.creature_in_cover(world.creature(id).unwrap())

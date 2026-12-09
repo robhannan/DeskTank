@@ -23,11 +23,12 @@ maturity_days = 120
 # touches (T9 part 2).
 prey_cm = 2.5
 breathes_air = true
+# A breath falls due after about two world minutes, with individual variation.
+breath_interval_seconds = 120
 # World seconds it lasts without air past a breath it misses (after a
-# 45-second grace for the trip up, it then dies of suffocation). A labyrinth fish: it must gulp air to thrive, but its gills
-# still take some oxygen from the water, so kept from the surface it
-# weakens over hours, not minutes. Fifteen minutes here, several times a
-# frog's.
+# 45-second grace for the trip up). Its gills still take some oxygen
+# from the water, so it tolerates fifteen minutes here, several times a
+# frog's tolerance.
 air_tolerance_seconds = 900
 temperament = "territorial"
 curious = true
@@ -44,10 +45,10 @@ space_cm = 12
 
 [needs]
 # Puts defence of its surface patch ahead of a meal when both are pressing.
-# A breath that has just fallen due (an Air deficit of 50) is worth about
-# 70: it comes after a drive-off and after a meal within about 40 cells,
-# but before a farther one. Once it is 30 s overdue it goes up whatever
-# else it wants.
+# Air enters the choice once a breath is due, when a deficit of 50 is
+# worth about 70. It comes after a drive-off and a meal within about 40
+# cells, and before a farther meal. Once the breath is 30 s overdue it
+# goes up whatever else it wants.
 hunger = 125
 territory = 170
 air = 140
