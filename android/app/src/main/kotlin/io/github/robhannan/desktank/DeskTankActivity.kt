@@ -217,8 +217,8 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
 
     /**
      * The margins where the system takes swipes (its back gesture and the home bar's swipes,
-     * mandatory ones included): a touch that starts there isn't the tank's. Rust widens a thin
-     * bottom band.
+     * mandatory ones included). Rust gives Android longer to claim swipes that start here
+     * and widens a thin bottom band.
      */
     @Suppress("DEPRECATION") // systemGestureInsets and mandatorySystemGestureInsets on API 29
     private fun readGestureInsets(insets: WindowInsets): SafeArea = when {
@@ -471,6 +471,7 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                     touchHandler.removeCallbacks(holdTick)
                     touchHandler.postAtTime(holdTick, event.downTime + Native.TOUCH_HOLD_MS)
+                    touchHandler.postAtTime(holdTick, event.downTime + Native.TOUCH_EDGE_HOLD_MS)
                 }
             }
             MotionEvent.ACTION_MOVE ->

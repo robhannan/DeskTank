@@ -15,6 +15,13 @@ const LONG_PRESS: Duration = Duration::from_millis(500);
 /// Kotlin posts a [`TouchEvent::Tick`] this long after the first finger's
 /// down time (`TOUCH_HOLD_MS` in `Native.kt`).
 const COMMIT_DELAY: Duration = Duration::from_millis(100);
+/// How long to hold back feedback for an edge drag and how long a flick
+/// can last past the slop. The Activity posts a second tick at this delay
+/// from the down time (`TOUCH_EDGE_HOLD_MS` in `Native.kt`).
+const EDGE_COMMIT_DELAY: Duration = Duration::from_millis(180);
+const EDGE_SWIPE_SPEED_DP_PER_SECOND: f64 = 500.0;
+/// `SystemUI`'s maximum time to start a back swipe after touching a side.
+const BACK_SWIPE_TIMEOUT: Duration = Duration::from_millis(250);
 pub(super) const TOUCH_SLOP: f64 = 8.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -39,21 +46,11 @@ pub enum TouchEvent {
     Tick,
 }
 
-impl TouchEvent {
-    pub fn in_system_edge(self, edges: HudInsets, size: (u32, u32)) -> bool {
-        match self {
-            Self::Down { point, .. } | Self::Move { point, .. } | Self::Up { point, .. } => {
-                inside_edges(point, edges, size)
-            }
-            Self::Cancel | Self::Tick => false,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TouchAction {
     Press(Button, Point),
     Move(Point),
+    PreviewStroke(Button, Point),
     BeginPlacement(Point),
     MovePlacement(Point),
     Release(Button),
@@ -99,20 +96,19 @@ enum Mode {
     Done,
 }
 
-/// Recognizes the tank's gestures from Android's touches. The hold ends on
-/// the first event whose event time has reached it (a [`TouchEvent::Tick`]
-/// for a finger held still), never on the render thread's clock: a cancel
-/// Android sent inside the hold arrives before that event however late the
-/// busy UI thread delivers it, so it always drops the held stroke.
+/// Recognizes the tank's gestures from Android's touches. Holds use input
+/// event time so a cancel sent inside the hold always drops the held stroke.
+/// Edge strokes can show an outline after the hold and apply on clean lift.
 #[derive(Debug, Default)]
 pub struct Touch {
     // In order of arrival: the first two fingers define the scoop midpoint.
     fingers: Vec<(PointerId, Point)>,
     mode: Mode,
-    /// When this gesture's hold ends, in event time.
+    /// When this gesture's hold ends, for a commit or an edge preview.
     commit_at: Duration,
     /// How this gesture's one-finger drag starts, from its first finger.
     start: StrokeStart,
+    edge: Option<EdgeTouch>,
 }
 
 impl Touch {
@@ -153,10 +149,40 @@ impl Touch {
             Button::Primary => Mode::Stroke,
             Button::Secondary => Mode::Scoop,
         };
+        self.edge = None;
         emit(TouchAction::Press(button, start));
         for point in path {
             emit(TouchAction::Move(point));
         }
+    }
+
+    pub fn handle_edge(
+        &mut self,
+        event: TouchEvent,
+        at: Duration,
+        start: StrokeStart,
+        edges: GestureEdges,
+        emit: impl FnMut(TouchAction),
+    ) {
+        if self.fingers.is_empty()
+            && let TouchEvent::Down { id, point, density } = event
+        {
+            self.edge = Some(EdgeTouch {
+                edges,
+                first_id: Some(id),
+                start: point,
+                down_at: at,
+                density,
+                slop_at: None,
+                navigation_at: None,
+            });
+        }
+        self.handle(event, at, start, emit);
+    }
+
+    fn can_commit(&self, at: Duration) -> bool {
+        // The absence of a cancel on this sample cannot settle an edge drag.
+        self.edge.is_none() && at >= self.commit_at
     }
 
     pub fn handle(
@@ -170,19 +196,65 @@ impl Touch {
             self.cancel(emit);
             return;
         }
+        if let Some(edge) = &mut self.edge
+            && let TouchEvent::Move { id, point } | TouchEvent::Up { id, point } = event
+            && edge.first_id == Some(id)
+        {
+            edge.track(point, at);
+            if matches!(event, TouchEvent::Up { .. }) {
+                // Android can reuse the pointer ID while another contact is down.
+                edge.first_id = None;
+                if edge.quick_swipe(point, at) {
+                    self.mode = Mode::Done;
+                }
+            }
+        }
         // An input event may be queued across a deadline while the render
         // thread is busy. Resolve it in event-time order.
         self.advance(at, &mut emit);
-        if at >= self.commit_at {
+        if self.can_commit(at) {
             self.commit(&mut emit);
         }
         match event {
             TouchEvent::Down { id, point, density } => {
                 self.down(id, point, density, at, start, emit);
             }
-            TouchEvent::Move { id, point } => self.moved(id, point, at, emit),
-            TouchEvent::Up { id, point } => self.up(id, point, emit),
-            TouchEvent::Cancel | TouchEvent::Tick => {}
+            TouchEvent::Move { id, point } => {
+                self.moved(id, point, at, &mut emit);
+                self.preview_edge_stroke(at, true, emit);
+            }
+            TouchEvent::Up { id, point } => {
+                // Some quick edge drags arrive with only a final sample.
+                if self.edge.is_some()
+                    && matches!(self.mode, Mode::Pending { .. } | Mode::Held { .. })
+                    && self
+                        .fingers
+                        .iter()
+                        .any(|&(finger, current)| finger == id && current != point)
+                {
+                    self.moved(id, point, at, &mut emit);
+                }
+                self.up(id, point, emit);
+            }
+            TouchEvent::Tick => self.preview_edge_stroke(at, false, emit),
+            TouchEvent::Cancel => {}
+        }
+    }
+
+    fn preview_edge_stroke(&self, at: Duration, moved: bool, mut emit: impl FnMut(TouchAction)) {
+        if let Some(edge) = &self.edge
+            && at >= self.commit_at
+            && edge.can_preview(at, moved)
+            && let Mode::Held {
+                button,
+                start,
+                path,
+            } = &self.mode
+        {
+            emit(TouchAction::PreviewStroke(
+                *button,
+                path.last().copied().unwrap_or(*start),
+            ));
         }
     }
 
@@ -206,7 +278,12 @@ impl Touch {
                 emit(TouchAction::BeginPlacement(point));
             }
             [_] => {
-                self.commit_at = at + COMMIT_DELAY;
+                self.commit_at = at
+                    + if self.edge.is_some() {
+                        EDGE_COMMIT_DELAY
+                    } else {
+                        COMMIT_DELAY
+                    };
                 self.start = start;
                 self.mode = Mode::Pending {
                     start: point,
@@ -216,10 +293,9 @@ impl Touch {
             }
             [(_, a), (_, b)] => {
                 let centre = midpoint(*a, *b);
-                let held = at < self.commit_at;
+                let held = !self.can_commit(at);
                 match self.mode {
-                    // Nothing scooped yet: the scoop is held back in its
-                    // place. A drag already pressed (the net) is let go.
+                    // Hold back the scoop. Let go of an already pressed net.
                     Mode::Pending { .. } | Mode::Held { .. } | Mode::Stroke if held => {
                         if matches!(self.mode, Mode::Stroke) {
                             emit(TouchAction::Release(Button::Primary));
@@ -235,6 +311,7 @@ impl Touch {
                             emit(TouchAction::Release(Button::Primary));
                         }
                         self.mode = Mode::Scoop;
+                        self.edge = None;
                         emit(TouchAction::Press(Button::Secondary, centre));
                     }
                     _ => self.cancel_placement(&mut emit),
@@ -258,7 +335,7 @@ impl Touch {
         if let Mode::Pending { start, slop, .. } = self.mode
             && (point.0 - start.0).hypot(point.1 - start.1) >= slop
         {
-            if at < self.commit_at && self.start == StrokeStart::Held {
+            if !self.can_commit(at) && (self.start == StrokeStart::Held || self.edge.is_some()) {
                 self.mode = Mode::Held {
                     button: Button::Primary,
                     start,
@@ -267,6 +344,7 @@ impl Touch {
                 return;
             }
             self.mode = Mode::Stroke;
+            self.edge = None;
             emit(TouchAction::Press(Button::Primary, start));
         }
         let centre = match self.fingers.as_slice() {
@@ -301,6 +379,10 @@ impl Touch {
             return;
         };
         self.fingers.remove(index);
+        // Android can cancel the remaining contact after a pointer lifts.
+        if self.edge.is_some() && !self.fingers.is_empty() {
+            return;
+        }
         match self.mode {
             Mode::Pending { start, .. } => {
                 emit(TouchAction::Press(Button::Primary, start));
@@ -311,7 +393,7 @@ impl Touch {
                 emit(TouchAction::Release(Button::Primary));
             }
             Mode::Held { .. } | Mode::Stroke | Mode::Scoop => {
-                // The system didn't claim a quick flick before it lifted: it's the tank's.
+                // A clean lift applies the buffered stroke, if there is one.
                 self.commit(&mut emit);
                 match self.mode {
                     Mode::Stroke => emit(TouchAction::Release(Button::Primary)),
@@ -323,6 +405,7 @@ impl Touch {
         }
         self.mode = Mode::Done;
         if self.fingers.is_empty() {
+            self.edge = None;
             emit(TouchAction::Leave);
         }
     }
@@ -334,6 +417,7 @@ impl Touch {
     /// A stroke still held back is dropped unpressed, so a swipe the system
     /// claims soon after it starts leaves the tank as it was.
     pub fn cancel(&mut self, mut emit: impl FnMut(TouchAction)) {
+        self.edge = None;
         if !self.fingers.is_empty() {
             self.mode = Mode::Done;
             self.fingers.clear();
@@ -341,7 +425,7 @@ impl Touch {
         }
     }
 
-    /// An extra finger or a system margin abandons the placement. Keep
+    /// An extra finger or a system swipe abandons the placement. Keep
     /// tracking the contacts until they lift so the gesture cannot restart.
     pub fn cancel_placement(&mut self, emit: impl FnOnce(TouchAction)) {
         if matches!(self.mode, Mode::Placement) {
@@ -352,11 +436,14 @@ impl Touch {
 }
 
 /// What becomes of a touch event at the system's gesture margins.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Admission {
     /// The tank (or the open palette) takes it.
+    #[default]
     Taken,
-    /// The system may take this gesture: nothing sees it.
+    /// The first finger started at an edge; the tank gives Android time to claim it.
+    Edge(GestureEdges),
+    /// An extra contact in the margins or a HUD touch in a top or bottom band.
     Ignored,
     /// The gesture started on the HUD inside a side margin. Android leaves a
     /// tap there to the app and claims a swipe (cancelling it), so only a
@@ -364,26 +451,82 @@ pub enum Admission {
     TapOnly,
 }
 
-/// Drops the touches that start where the system takes swipes (the back,
-/// home and recents gestures), so a swipe between apps never edits the tank.
-/// A finger that starts clear of the margins is the tank's even if it
-/// wanders into them, and one that starts inside them is ignored until it
-/// lifts. A gesture whose first finger starts inside them is the system's
-/// whole: every other finger that lands before they have all lifted is
-/// ignored too, so a second finger can't pour while the swipe is under way.
-/// The one exception is a first finger on the HUD inside a side margin (the
-/// portrait palette's column sits in the back-gesture edge): its gesture is
-/// [`Admission::TapOnly`], so a tap on a slot there still works.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct GestureEdges {
+    side: bool,
+    top: bool,
+    bottom: bool,
+}
+
+/// The first contact's system gesture bands and movement in event time.
+#[derive(Debug)]
+struct EdgeTouch {
+    edges: GestureEdges,
+    first_id: Option<PointerId>,
+    start: Point,
+    down_at: Duration,
+    density: f64,
+    slop_at: Option<Duration>,
+    navigation_at: Option<Duration>,
+}
+
+impl EdgeTouch {
+    fn track(&mut self, point: Point, at: Duration) {
+        let (dx, dy) = (point.0 - self.start.0, point.1 - self.start.1);
+        // Android decides whether a drag is its own as it first crosses the
+        // slop, so only that first direction marks a navigation shape: a
+        // drag that starts along a side and then turns keeps its outline.
+        if self.slop_at.is_none() && dx.hypot(dy) >= TOUCH_SLOP * self.density {
+            self.slop_at = Some(at);
+            if self.edges.bottom
+                || (self.edges.side && dx.abs() >= dy.abs())
+                || (self.edges.top && dy >= dx.abs())
+            {
+                self.navigation_at = Some(at);
+            }
+        }
+    }
+
+    fn can_preview(&self, at: Duration, moved: bool) -> bool {
+        self.navigation_at
+            .is_none_or(|started| moved && at.saturating_sub(started) >= EDGE_COMMIT_DELAY)
+    }
+
+    /// Discard short, fast navigation flicks that lift before Android claims
+    /// them. Continued drags are accepted on lift at any speed.
+    fn quick_swipe(&self, point: Point, at: Duration) -> bool {
+        let Some(slop_at) = self.slop_at else {
+            return false;
+        };
+        if at.saturating_sub(slop_at) > EDGE_COMMIT_DELAY {
+            return false;
+        }
+        let (dx, dy) = (point.0 - self.start.0, point.1 - self.start.1);
+        let horizontal = dx.abs() >= dy.abs();
+        let back = self.edges.side
+            && horizontal
+            && slop_at.saturating_sub(self.down_at) <= BACK_SWIPE_TIMEOUT;
+        let bars = self.edges.top && dy >= dx.abs();
+        let launcher = self.edges.bottom && (dy <= 0.0 || horizontal);
+        let travel = dx.abs().max(dy.abs());
+        (back || bars || launcher)
+            && travel >= TOUCH_SLOP * self.density
+            && travel
+                >= EDGE_SWIPE_SPEED_DP_PER_SECOND
+                    * self.density
+                    * at.saturating_sub(self.down_at).as_secs_f64()
+    }
+}
+
+/// Routes an entire gesture according to where its first finger lands.
+/// A drag can cross into a margin, but an extra edge contact cannot turn
+/// an ordinary tank drag into a scoop. Side HUD targets may accept taps.
 #[derive(Debug, Default)]
 pub struct EdgeFilter {
     /// Every finger that is down, in arrival order.
     down: Vec<PointerId>,
     ignored: Vec<PointerId>,
-    /// The first finger of this gesture started inside the margins.
-    system_gesture: bool,
-    /// The first finger of this gesture started on the HUD inside a side
-    /// margin (and clear of the top and bottom bands).
-    hud_edge: bool,
+    admission: Admission,
 }
 
 impl EdgeFilter {
@@ -397,11 +540,7 @@ impl EdgeFilter {
         size: (u32, u32),
         on_hud: bool,
     ) -> Admission {
-        let admitted = if self.hud_edge {
-            Admission::TapOnly
-        } else {
-            Admission::Taken
-        };
+        let admitted = self.admission;
         match event {
             TouchEvent::Down { id, point, .. } => {
                 if self.down.contains(&id) {
@@ -413,17 +552,18 @@ impl EdgeFilter {
                 }
                 let first = self.down.is_empty();
                 self.down.push(id);
-                let band = inside_bands(point, edges, size);
-                let at_side = inside_sides(point, edges, size);
+                let edges = gesture_edges(point, edges, size);
+                let at_edge = edges != GestureEdges::default();
                 if first {
-                    self.hud_edge = on_hud && at_side && !band;
-                    self.system_gesture = (at_side || band) && !self.hud_edge;
-                    if self.hud_edge {
-                        return Admission::TapOnly;
-                    }
+                    self.admission = match (at_edge, on_hud) {
+                        (false, _) => Admission::Taken,
+                        (true, false) => Admission::Edge(edges),
+                        (true, true) if edges.top || edges.bottom => Admission::Ignored,
+                        (true, true) => Admission::TapOnly,
+                    };
+                    return self.admission;
                 }
-                let ignore = at_side || band || self.system_gesture;
-                if ignore {
+                if at_edge && !matches!(admitted, Admission::Edge(_)) {
                     self.ignored.push(id);
                     Admission::Ignored
                 } else {
@@ -431,14 +571,14 @@ impl EdgeFilter {
                 }
             }
             TouchEvent::Move { id, .. } => {
-                if self.system_gesture || self.ignored.contains(&id) {
+                if self.ignored.contains(&id) {
                     Admission::Ignored
                 } else {
                     admitted
                 }
             }
             TouchEvent::Up { id, .. } => {
-                let ignored = self.system_gesture || self.ignored.contains(&id);
+                let ignored = self.ignored.contains(&id);
                 self.down.retain(|&finger| finger != id);
                 self.ignored.retain(|&ignored| ignored != id);
                 if self.down.is_empty() {
@@ -488,24 +628,13 @@ pub fn hud_area(safe: HudInsets, gestures: HudInsets) -> HudInsets {
     }
 }
 
-fn inside_edges(point: Point, edges: HudInsets, size: (u32, u32)) -> bool {
-    inside_sides(point, edges, size) || inside_bands(point, edges, size)
-}
-
-/// Inside the left or right margin, where the system takes the back gesture.
-fn inside_sides(point: Point, edges: HudInsets, size: (u32, u32)) -> bool {
-    let x = point.0;
-    let width = f64::from(size.0);
-    (edges.left > 0 && x < f64::from(edges.left))
-        || (edges.right > 0 && x >= width - f64::from(edges.right))
-}
-
-/// Inside the top or bottom band.
-fn inside_bands(point: Point, edges: HudInsets, size: (u32, u32)) -> bool {
-    let y = point.1;
-    let height = f64::from(size.1);
-    (edges.top > 0 && y < f64::from(edges.top))
-        || (edges.bottom > 0 && y >= height - f64::from(edges.bottom))
+fn gesture_edges((x, y): Point, edges: HudInsets, (width, height): (u32, u32)) -> GestureEdges {
+    GestureEdges {
+        side: (edges.left > 0 && x < f64::from(edges.left))
+            || (edges.right > 0 && x >= f64::from(width) - f64::from(edges.right)),
+        top: edges.top > 0 && y < f64::from(edges.top),
+        bottom: edges.bottom > 0 && y >= f64::from(height) - f64::from(edges.bottom),
+    }
 }
 
 fn midpoint(a: Point, b: Point) -> Point {
@@ -516,7 +645,7 @@ fn midpoint(a: Point, b: Point) -> Point {
 mod tests {
     use super::*;
     use Button::{Primary, Secondary};
-    use TouchAction::{InspectAt, Leave, Move, Press, Release};
+    use TouchAction::{InspectAt, Leave, Move, Press, PreviewStroke, Release};
 
     const START: Point = (20.0, 40.0);
 
@@ -899,22 +1028,14 @@ mod tests {
         let along_bottom = (500.0, 2340.0);
         assert!(takes(&mut filter, down(1, along_bottom), thin, SURFACE));
         filter = EdgeFilter::default();
-        assert!(!takes(&mut filter, down(1, along_bottom), margins, SURFACE));
-        assert!(!takes(
-            &mut filter,
-            moved(1, (900.0, 2340.0)),
-            margins,
-            SURFACE
-        ));
-        assert!(!takes(
-            &mut filter,
-            TouchEvent::Up {
-                id: 1,
-                point: (900.0, 2340.0)
-            },
-            margins,
-            SURFACE
-        ));
+        assert_eq!(
+            filter.admit(down(1, along_bottom), margins, SURFACE, false),
+            Admission::Edge(GestureEdges {
+                bottom: true,
+                ..GestureEdges::default()
+            })
+        );
+        filter.admit(TouchEvent::Cancel, margins, SURFACE, false);
         assert!(takes(
             &mut filter,
             down(2, (500.0, 2311.0)),
@@ -1008,17 +1129,31 @@ mod tests {
     }
 
     #[test]
-    fn a_touch_starting_in_a_system_gesture_edge_is_ignored_until_it_lifts() {
+    fn the_first_fingers_edge_is_kept_until_it_lifts() {
         let mut filter = EdgeFilter::default();
-        // The back gesture's left edge, the right edge and the home bar.
-        for (id, point) in [
-            (1, (10.0, 500.0)),
-            (2, (1050.0, 500.0)),
-            (3, (500.0, 2350.0)),
+        let side = GestureEdges {
+            side: true,
+            ..GestureEdges::default()
+        };
+        let bottom = GestureEdges {
+            bottom: true,
+            ..GestureEdges::default()
+        };
+        for (id, point, edges) in [
+            (1, (10.0, 500.0), side),
+            (2, (1050.0, 500.0), side),
+            (3, (500.0, 2350.0), bottom),
         ] {
-            assert!(!admits(&mut filter, down(id, point)), "{point:?}");
-            assert!(!admits(&mut filter, moved(id, (500.0, 1000.0))));
-            assert!(!admits(&mut filter, TouchEvent::Up { id, point }));
+            for event in [
+                down(id, point),
+                moved(id, (500.0, 1000.0)),
+                TouchEvent::Up { id, point },
+            ] {
+                assert_eq!(
+                    filter.admit(event, EDGES, SURFACE, false),
+                    Admission::Edge(edges)
+                );
+            }
         }
         // The edge is a half-open margin: just clear of it is the tank's.
         assert!(admits(&mut filter, down(4, (40.0, 500.0))));
@@ -1034,7 +1169,6 @@ mod tests {
         let mut filter = EdgeFilter::default();
         assert!(admits(&mut filter, down(1, (500.0, 500.0))));
         let edge_move = moved(1, (5.0, 500.0));
-        assert!(edge_move.in_system_edge(EDGES, SURFACE));
         assert!(admits(&mut filter, edge_move));
         assert!(admits(
             &mut filter,
@@ -1044,8 +1178,12 @@ mod tests {
             }
         ));
 
-        assert!(!admits(&mut filter, down(2, (5.0, 500.0))));
-        assert!(admits(&mut filter, TouchEvent::Cancel));
+        let admission = filter.admit(down(2, (5.0, 500.0)), EDGES, SURFACE, false);
+        assert!(matches!(admission, Admission::Edge(_)));
+        assert_eq!(
+            filter.admit(TouchEvent::Cancel, EDGES, SURFACE, false),
+            admission
+        );
         // The cancel dropped every finger, so finger 2 starts afresh.
         assert!(admits(&mut filter, down(2, (500.0, 500.0))));
         // No margins at all (a TV or a three-button bar) filters nothing.
@@ -1055,30 +1193,6 @@ mod tests {
             HudInsets::default(),
             SURFACE
         ));
-    }
-
-    #[test]
-    fn a_gesture_that_starts_in_an_edge_stays_the_systems_until_every_finger_lifts() {
-        let mut filter = EdgeFilter::default();
-        let home_bar = (500.0, 2350.0);
-        let tank = (500.0, 1000.0);
-        assert!(!admits(&mut filter, down(1, home_bar)));
-        // A second finger taps the tank while the first is still down.
-        assert!(!admits(&mut filter, down(2, tank)));
-        assert!(!admits(&mut filter, moved(2, (520.0, 1010.0))));
-        assert!(!admits(&mut filter, TouchEvent::Up { id: 2, point: tank }));
-        // And a third, after the second lifted: the first is still down.
-        assert!(!admits(&mut filter, down(3, tank)));
-        assert!(!admits(&mut filter, moved(1, (500.0, 1500.0))));
-        assert!(!admits(&mut filter, TouchEvent::Up { id: 1, point: tank }));
-        // The third is still down, so the gesture isn't over.
-        assert!(!admits(&mut filter, down(4, tank)));
-        assert!(!admits(&mut filter, TouchEvent::Up { id: 3, point: tank }));
-        assert!(!admits(&mut filter, TouchEvent::Up { id: 4, point: tank }));
-        // Every finger is up: the next touch is the tank's.
-        assert!(admits(&mut filter, down(5, tank)));
-        assert!(admits(&mut filter, moved(5, (510.0, 1000.0))));
-        assert!(admits(&mut filter, TouchEvent::Up { id: 5, point: tank }));
     }
 
     #[test]
@@ -1107,41 +1221,409 @@ mod tests {
     /// A 24 dp back-gesture edge on each side at 2.75 px per dp.
     const BACK_EDGES: HudInsets = HudInsets {
         left: 66,
-        top: 0,
+        top: 66,
         right: 66,
         bottom: 88,
     };
 
+    #[derive(Default)]
+    struct EdgeTank {
+        filter: EdgeFilter,
+        touch: Touch,
+    }
+
+    impl EdgeTank {
+        fn send(&mut self, event: TouchEvent, ms: u64) -> Vec<TouchAction> {
+            self.send_with(event, ms, StrokeStart::Held)
+        }
+
+        fn send_with(
+            &mut self,
+            event: TouchEvent,
+            ms: u64,
+            start: StrokeStart,
+        ) -> Vec<TouchAction> {
+            let at = Duration::from_millis(ms);
+            let mut actions = Vec::new();
+            match self.filter.admit(event, BACK_EDGES, SURFACE, false) {
+                Admission::Edge(edge) => {
+                    self.touch
+                        .handle_edge(event, at, start, edge, |action| actions.push(action));
+                }
+                Admission::Taken => {
+                    self.touch
+                        .handle(event, at, start, |action| actions.push(action));
+                }
+                Admission::Ignored | Admission::TapOnly => unreachable!("{event:?}"),
+            }
+            actions
+        }
+    }
+
     #[test]
-    fn a_tank_stroke_starting_in_a_side_edge_is_still_ignored() {
-        let mut filter = EdgeFilter::default();
-        let mut touch = Touch::default();
+    fn a_quick_edge_tap_stamps_at_the_start() {
+        let mut tank = EdgeTank::default();
+        for point in [(30.0, 1000.0), (1050.0, 1000.0), (500.0, 2350.0)] {
+            assert_eq!(tank.send(down(1, point), 100), []);
+            assert_eq!(
+                tank.send(TouchEvent::Up { id: 1, point }, 130),
+                [Press(Primary, point), Release(Primary), Leave]
+            );
+        }
+    }
+
+    #[test]
+    fn a_still_edge_long_press_inspects_without_painting() {
+        let mut tank = EdgeTank::default();
+        let point = (500.0, 2350.0);
+        assert_eq!(tank.send(down(1, point), 100), []);
+        assert_eq!(tank.send(TouchEvent::Tick, 280), []);
         let mut actions = Vec::new();
-        let gesture = [
-            (down(1, (30.0, 1000.0)), 0),
-            (moved(1, (200.0, 1000.0)), 40),
-            (TouchEvent::Tick, 100),
-            (moved(1, (400.0, 1000.0)), 150),
-            (
+        assert_eq!(tank.touch.deadline(), Some(Duration::from_millis(600)));
+        tank.touch
+            .advance(Duration::from_millis(600), |action| actions.push(action));
+        assert_eq!(actions, [InspectAt(point)]);
+        assert_eq!(tank.send(TouchEvent::Up { id: 1, point }, 620), [Leave]);
+    }
+
+    #[test]
+    fn a_stroke_along_a_side_previews_after_the_hold_and_paints_on_lift() {
+        let mut tank = EdgeTank::default();
+        let start = (30.0, 1000.0);
+        assert_eq!(tank.send(down(1, start), 100), []);
+        assert_eq!(tank.send(moved(1, (35.0, 1040.0)), 140), []);
+        assert_eq!(tank.send(TouchEvent::Tick, 200), []);
+        assert_eq!(tank.send(moved(1, (40.0, 1090.0)), 240), []);
+        assert_eq!(
+            tank.send(TouchEvent::Tick, 280),
+            [PreviewStroke(Primary, (40.0, 1090.0))]
+        );
+        assert_eq!(
+            tank.send(
                 TouchEvent::Up {
                     id: 1,
-                    point: (400.0, 1000.0),
+                    point: (40.0, 1090.0)
                 },
-                200,
+                300
             ),
-        ];
-        for (event, ms) in gesture {
-            // Off the HUD, a side edge drops the whole gesture (a tick
-            // isn't a finger, and ends no hold the tank started).
-            let admission = filter.admit(event, BACK_EDGES, SURFACE, false);
-            if event != TouchEvent::Tick {
-                assert_eq!(admission, Admission::Ignored, "{event:?}");
-            }
-            if admission == Admission::Taken {
-                actions.extend(send(&mut touch, event, ms));
-            }
+            [
+                Press(Primary, start),
+                Move((35.0, 1040.0)),
+                Move((40.0, 1090.0)),
+                Release(Primary),
+                Leave
+            ]
+        );
+    }
+
+    #[test]
+    fn a_slow_inward_stroke_waits_for_a_clean_lift_and_replays_from_the_edge() {
+        let mut tank = EdgeTank::default();
+        let start = (30.0, 1000.0);
+        assert_eq!(tank.send(down(1, start), 100), []);
+        assert_eq!(tank.send(moved(1, (50.0, 1000.0)), 160), []);
+        assert_eq!(tank.send(TouchEvent::Tick, 280), []);
+        let point = (80.0, 1000.0);
+        assert_eq!(
+            tank.send(TouchEvent::Up { id: 1, point }, 300),
+            [
+                Press(Primary, start),
+                Move((50.0, 1000.0)),
+                Move(point),
+                Release(Primary),
+                Leave
+            ]
+        );
+    }
+
+    #[test]
+    fn fast_back_home_and_quick_switch_swipes_never_press_even_if_they_lift() {
+        let mut tank = EdgeTank::default();
+        for (start, end) in [
+            ((30.0, 1000.0), (200.0, 1000.0)),
+            ((1050.0, 1000.0), (880.0, 1000.0)),
+            ((500.0, 2350.0), (500.0, 2200.0)),
+            ((500.0, 2350.0), (700.0, 2350.0)),
+        ] {
+            assert_eq!(tank.send(down(1, start), 100), []);
+            assert_eq!(tank.send(moved(1, end), 140), []);
+            assert_eq!(tank.send(TouchEvent::Tick, 200), []);
+            assert_eq!(
+                tank.send(TouchEvent::Up { id: 1, point: end }, 210),
+                [Leave]
+            );
+            // A lift may be the first sample outside the slop.
+            assert_eq!(tank.send(down(1, start), 500), []);
+            assert_eq!(
+                tank.send(TouchEvent::Up { id: 1, point: end }, 540),
+                [Leave]
+            );
         }
-        assert_eq!(actions, []);
+    }
+
+    #[test]
+    fn top_and_corner_starts_recognize_every_applicable_swipe() {
+        let mut tank = EdgeTank::default();
+        for (start, end) in [
+            ((500.0, 40.0), (500.0, 240.0)),
+            ((20.0, 40.0), (220.0, 40.0)),
+            ((20.0, 40.0), (20.0, 240.0)),
+        ] {
+            assert_eq!(tank.send(down(1, start), 100), []);
+            assert_eq!(tank.send(moved(1, end), 140), []);
+            assert_eq!(
+                tank.send(TouchEvent::Up { id: 1, point: end }, 160),
+                [Leave]
+            );
+        }
+
+        let start = (500.0, 40.0);
+        let early = (500.0, 60.0);
+        let end = (500.0, 85.0);
+        assert_eq!(tank.send(down(1, start), 200), []);
+        assert_eq!(tank.send(moved(1, early), 260), []);
+        assert_eq!(tank.send(TouchEvent::Tick, 380), []);
+        assert_eq!(
+            tank.send(TouchEvent::Up { id: 1, point: end }, 410),
+            [
+                Press(Primary, start),
+                Move(early),
+                Move(end),
+                Release(Primary),
+                Leave
+            ]
+        );
+    }
+
+    #[test]
+    fn brisk_side_and_bottom_strokes_preview_after_the_window_and_paint_on_lift() {
+        let mut tank = EdgeTank::default();
+        for (start, first, next, end, lift_at) in [
+            (
+                (20.0, 1000.0),
+                (100.0, 1000.0),
+                (460.0, 1000.0),
+                (1020.0, 1000.0),
+                700,
+            ),
+            (
+                (100.0, 2350.0),
+                (180.0, 2350.0),
+                (480.0, 2350.0),
+                (920.0, 2350.0),
+                600,
+            ),
+        ] {
+            assert_eq!(tank.send(down(1, start), 100), []);
+            assert_eq!(tank.send(moved(1, first), 140), []);
+            assert_eq!(tank.send(TouchEvent::Tick, 280), []);
+            assert_eq!(
+                tank.send(moved(1, next), 320),
+                [PreviewStroke(Primary, next)]
+            );
+            assert_eq!(
+                tank.send(TouchEvent::Up { id: 1, point: end }, lift_at),
+                [
+                    Press(Primary, start),
+                    Move(first),
+                    Move(next),
+                    Move(end),
+                    Release(Primary),
+                    Leave
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_fast_side_drag_after_a_hold_is_paint_even_if_it_lifts_quickly() {
+        let mut tank = EdgeTank::default();
+        let start = (20.0, 1000.0);
+        let first = (280.0, 1000.0);
+        let end = (520.0, 1000.0);
+        assert_eq!(tank.send(down(1, start), 100), []);
+        assert_eq!(tank.send(TouchEvent::Tick, 280), []);
+        assert_eq!(tank.send(moved(1, first), 410), []);
+        assert_eq!(
+            tank.send(TouchEvent::Up { id: 1, point: end }, 460),
+            [
+                Press(Primary, start),
+                Move(first),
+                Move(end),
+                Release(Primary),
+                Leave
+            ]
+        );
+    }
+
+    #[test]
+    fn an_edge_swipe_canceled_after_the_tick_or_preview_does_not_paint() {
+        let mut tank = EdgeTank::default();
+        for (start, first) in [
+            ((20.0, 1000.0), (40.0, 1000.0)),
+            ((60.0, 1000.0), (40.0, 1000.0)),
+            ((500.0, 2350.0), (500.0, 2370.0)),
+        ] {
+            assert_eq!(tank.send(down(1, start), 100), []);
+            assert_eq!(tank.send(TouchEvent::Tick, 280), []);
+            assert_eq!(tank.send(moved(1, first), 300), []);
+            assert_eq!(tank.send(TouchEvent::Cancel, 310), [Leave]);
+        }
+
+        let start = (20.0, 1000.0);
+        let first = (40.0, 1000.0);
+        let next = (90.0, 1000.0);
+        assert_eq!(tank.send(down(1, start), 400), []);
+        assert_eq!(tank.send(moved(1, first), 450), []);
+        assert_eq!(tank.send(TouchEvent::Tick, 580), []);
+        assert_eq!(
+            tank.send(moved(1, next), 630),
+            [PreviewStroke(Primary, next)]
+        );
+        assert_eq!(tank.send(TouchEvent::Cancel, 640), [Leave]);
+    }
+
+    #[test]
+    fn an_immediate_tool_at_the_edge_waits_for_a_clean_lift() {
+        let mut tank = EdgeTank::default();
+        let start = (20.0, 1000.0);
+        let point = (20.0, 1070.0);
+        let net = StrokeStart::Immediate;
+        assert_eq!(tank.send_with(down(1, start), 100, net), []);
+        assert_eq!(tank.send_with(moved(1, point), 130, net), []);
+        assert_eq!(tank.send_with(TouchEvent::Cancel, 140, net), [Leave]);
+
+        assert_eq!(tank.send_with(down(1, start), 200, net), []);
+        assert_eq!(tank.send_with(moved(1, point), 240, net), []);
+        assert_eq!(
+            tank.send_with(TouchEvent::Up { id: 1, point }, 260, net),
+            [Press(Primary, start), Move(point), Release(Primary), Leave]
+        );
+    }
+
+    #[test]
+    fn a_cancel_drops_a_navigation_shaped_edge_scoop_even_after_the_hold() {
+        let mut tank = EdgeTank::default();
+        assert_eq!(tank.send(down(1, (500.0, 2350.0)), 100), []);
+        assert_eq!(tank.send(down(2, (600.0, 2300.0)), 125), []);
+        assert_eq!(tank.send(moved(1, (500.0, 2328.0)), 200), []);
+        assert_eq!(tank.send(TouchEvent::Tick, 280), []);
+        assert_eq!(
+            tank.send(
+                TouchEvent::Up {
+                    id: 2,
+                    point: (600.0, 2300.0)
+                },
+                300
+            ),
+            []
+        );
+        assert_eq!(tank.send(TouchEvent::Cancel, 330), [Leave]);
+        assert_eq!(tank.touch.deadline(), None);
+    }
+
+    #[test]
+    fn two_fingers_in_the_edge_preview_then_scoop_after_both_lift() {
+        let mut tank = EdgeTank::default();
+        assert_eq!(tank.send(down(1, (30.0, 1000.0)), 100), []);
+        assert_eq!(tank.send(down(2, (45.0, 1040.0)), 125), []);
+        assert_eq!(tank.send(moved(1, (30.0, 1020.0)), 180), []);
+        assert_eq!(
+            tank.send(TouchEvent::Tick, 280),
+            [PreviewStroke(Secondary, (37.5, 1030.0))]
+        );
+        assert_eq!(
+            tank.send(
+                TouchEvent::Up {
+                    id: 1,
+                    point: (30.0, 1020.0)
+                },
+                300
+            ),
+            []
+        );
+        assert_eq!(
+            tank.send(
+                TouchEvent::Up {
+                    id: 2,
+                    point: (45.0, 1040.0)
+                },
+                310
+            ),
+            [
+                Press(Secondary, (37.5, 1020.0)),
+                Move((37.5, 1030.0)),
+                Release(Secondary),
+                Leave
+            ]
+        );
+    }
+
+    #[test]
+    fn a_reused_pointer_id_does_not_inherit_the_edge_fingers_motion() {
+        let mut tank = EdgeTank::default();
+        let start = (30.0, 1000.0);
+        let middle = (200.0, 1000.0);
+        let next = (400.0, 1000.0);
+        assert_eq!(tank.send(down(1, start), 100), []);
+        assert_eq!(tank.send(down(2, middle), 120), []);
+        assert_eq!(
+            tank.send(
+                TouchEvent::Up {
+                    id: 1,
+                    point: start
+                },
+                130
+            ),
+            []
+        );
+        assert_eq!(tank.send(down(1, next), 140), []);
+        assert_eq!(tank.send(TouchEvent::Up { id: 1, point: next }, 150), []);
+        assert_eq!(
+            tank.send(
+                TouchEvent::Up {
+                    id: 2,
+                    point: middle
+                },
+                160
+            ),
+            [Press(Secondary, (300.0, 1000.0)), Release(Secondary), Leave]
+        );
+    }
+
+    #[test]
+    fn an_edge_placement_can_lift_in_the_band_but_a_swipe_leaves_only_a_preview() {
+        let mut tank = EdgeTank::default();
+        let placement = StrokeStart::Placement;
+        let start = (500.0, 2350.0);
+        assert_eq!(
+            tank.send_with(down(1, start), 100, placement),
+            [TouchAction::BeginPlacement(start)]
+        );
+        let point = (506.0, 2350.0);
+        assert_eq!(
+            tank.send_with(TouchEvent::Up { id: 1, point }, 140, placement),
+            [TouchAction::MovePlacement(point), Release(Primary), Leave]
+        );
+        assert_eq!(
+            tank.send_with(down(1, start), 200, placement),
+            [TouchAction::BeginPlacement(start)]
+        );
+        let end = (500.0, 2200.0);
+        assert_eq!(
+            tank.send_with(moved(1, end), 240, placement),
+            [TouchAction::MovePlacement(end)]
+        );
+        assert_eq!(tank.send_with(TouchEvent::Cancel, 250, placement), [Leave]);
+
+        assert_eq!(
+            tank.send_with(down(1, start), 300, placement),
+            [TouchAction::BeginPlacement(start)]
+        );
+        assert_eq!(
+            tank.send_with(TouchEvent::Up { id: 1, point: end }, 340, placement),
+            [Leave]
+        );
     }
 
     #[test]
