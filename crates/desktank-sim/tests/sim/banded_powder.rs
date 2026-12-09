@@ -33,6 +33,27 @@ fn assert_particle(world: &World, x: usize, y: usize, name: &str, band: Option<u
 }
 
 #[test]
+fn render_packing_distinguishes_front_band_powder_from_unbanded_powder() {
+    let mut world = tank(3, 1);
+    write(&mut world, 0, 0, "dead_plant");
+    world.set_build_band(Some(0));
+    write(&mut world, 1, 0, "sinking_pellet");
+    world.set_build_band(Some(DEPTH_BANDS - 1));
+    write(&mut world, 2, 0, "sinking_pellet");
+    let rect = Rect {
+        x0: 0,
+        y0: 0,
+        x1: 3,
+        y1: 1,
+    };
+    let mut packed = Vec::new();
+    assert!(world.render_bands(rect, &mut packed));
+    assert_eq!(packed, [0, 3 * DEPTH_BANDS, 4 * DEPTH_BANDS - 1]);
+    assert!(!world.plant_bands(rect, &mut packed));
+    assert_eq!(packed, [0; 3]);
+}
+
+#[test]
 fn debris_hops_towards_the_front_only_on_a_sloped_bed() {
     for sloped in [false, true] {
         let mut world = tank(1, 10);
