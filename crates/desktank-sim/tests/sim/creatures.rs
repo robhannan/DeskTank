@@ -916,7 +916,11 @@ fn nerites_crawl_the_front_and_back_panes_and_come_back_off() {
                     let (bw, bh) = w.creature_size(c);
                     assert_eq!(
                         (bw, bh),
-                        w.species().get(nerite).unwrap().pane_size().unwrap()
+                        w.species()
+                            .get(nerite)
+                            .unwrap()
+                            .pane_size(c.female(), c.carrying() > 0)
+                            .unwrap()
                     );
                 }
             }
@@ -934,6 +938,133 @@ fn nerites_crawl_the_front_and_back_panes_and_come_back_off() {
         "headed along and across: {turns:?}"
     );
     assert!(off_again >= 4, "came back off {off_again} times");
+}
+
+#[test]
+fn shrimp_graze_a_pane_and_return_to_the_bed() {
+    const TICKS: u32 = 240 * TICKS_PER_SECOND;
+    // The cherry's pane box is 6x3 cells; the Amano's, 9x4, is taller than
+    // its side box.
+    for (name, pane_box) in [("cherry_shrimp", (6, 3)), ("amano_shrimp", (9, 4))] {
+        let mut w = world(96, 64, 9);
+        sand_bed(&mut w, 6);
+        let film = w.algae_variety("diatoms").unwrap();
+        // Coat only glass, so any food eaten on the trip comes from its pane.
+        for pane in [GlassPane::Front, GlassPane::Back] {
+            for fy in 1..7 {
+                for fx in 0..12 {
+                    assert!(w.set_algae_glass(pane, fx, fy, film, 5));
+                }
+            }
+        }
+        let shrimp = w.add_creature(species(&w, name), 43, 56).unwrap();
+        let mut on_pane = 0;
+        let mut nibbles = 0;
+        let mut departures = 0;
+        let mut travelled = false;
+        for _ in 0..TICKS {
+            let c = w.creature(shrimp).unwrap();
+            let (old, eaten, centre) = (c.pane(), c.eaten(), c.centre());
+            w.tick();
+            let c = w.creature(shrimp).unwrap();
+            let pane = c.pane();
+            assert_eq!(solid_under(&w, c), None, "{name} in a solid cell");
+            if pane != Pane::Off {
+                let band = if pane == Pane::Front {
+                    0
+                } else {
+                    DEPTH_BANDS - 1
+                };
+                assert_eq!(c.band(), band);
+                let (bw, bh) = w.creature_size(c);
+                assert!(
+                    (bw, bh) == pane_box || (bw, bh) == (pane_box.1, pane_box.0),
+                    "{name} pane body {bw}x{bh}"
+                );
+                on_pane += 1;
+                if pane == old {
+                    travelled |= c.centre() != centre;
+                    nibbles += c.eaten() - eaten;
+                }
+            } else if old != Pane::Off {
+                departures += 1;
+                assert_eq!(c.turn(), 0);
+                // Onto the bed, or a half cell above it until its next step.
+                assert!(
+                    w.creature_body(c).y1 + 1 >= w.height() - 6,
+                    "{name} steps back onto the bed"
+                );
+            }
+        }
+        eprintln!(
+            "{name} on a pane {on_pane}/{TICKS} ticks, {nibbles} pane bites, {departures} departures"
+        );
+        assert!(on_pane > TICKS / 12 && on_pane < TICKS / 2, "{name}");
+        assert!(travelled && nibbles > 0 && departures > 0, "{name}");
+        // It is back on the bed (or a face) between trips, not stuck on glass.
+        let c = w.creature(shrimp).unwrap();
+        assert!(
+            w.in_zone(c) || c.pane() != Pane::Off || c.turn() != 0,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_berried_shrimp_keeps_her_pane_body_through_a_save() {
+    use desktank_sim::save;
+
+    let mut w = world(96, 64, 7);
+    sand_bed(&mut w, 6);
+    let cherry = species(&w, "cherry_shrimp");
+    let traits = Traits {
+        female: Some(true),
+        ..Traits::default()
+    };
+    let id = w.add_creature_with_traits(cherry, 43, 56, traits).unwrap();
+    while w.creature(id).unwrap().pane() == Pane::Off {
+        w.tick();
+        assert!(
+            w.tick_count() < 100 * u64::from(TICKS_PER_SECOND),
+            "no pane trip"
+        );
+    }
+    let c = w.creature(id).unwrap();
+    assert_eq!(w.creature_size(c), (7, 3));
+    let (pane, body) = (c.pane(), w.creature_body(c));
+    let version = w.creatures_version();
+    assert!(w.start_carrying(id, LIFE_DAY_TICKS));
+    assert!(w.creatures_version() > version);
+    let c = w.creature(id).unwrap();
+    assert_eq!(w.creature_body(c), body);
+    assert_eq!(solid_under(&w, c), None);
+
+    let shrimp = w.species().get(cherry).unwrap();
+    let morph = w.creature_morph(c);
+    let under =
+        |carrying| &shrimp.pane_looks[shrimp.pane_look(morph, true, carrying, true).unwrap()];
+    let egg = [0xf4, 0xa8, 0x30, 255];
+    assert!(!under(false).frames[0].contains(&egg));
+    assert!(under(true).frames[0].contains(&egg));
+    assert!(under(true).fine_frames[0].contains(&egg));
+
+    let bytes = save::encode(&w);
+    let mut loaded = save::decode(&bytes, MaterialTable::builtin().unwrap()).unwrap();
+    let c = loaded.creature(id).unwrap();
+    assert_eq!(c.pane(), pane);
+    assert_eq!(c.carrying(), LIFE_DAY_TICKS);
+    assert_eq!(loaded.creature_body(c), body);
+    assert_eq!(save::encode(&loaded), bytes);
+    let mut edited = w.clone();
+    let rock = edited.materials().id("rock").unwrap();
+    edited.set_build_band(Some(c.band()));
+    edited.fill_rect(body, rock, Brush::Replace).unwrap();
+    let edited = save::decode(&save::encode(&edited), MaterialTable::builtin().unwrap()).unwrap();
+    assert_eq!(solid_under(&edited, edited.creature(id).unwrap()), None);
+
+    run(&mut w, 80 * TICKS_PER_SECOND);
+    run(&mut loaded, 80 * TICKS_PER_SECOND);
+    assert_eq!(loaded.state_hash(), w.state_hash());
 }
 
 #[test]
@@ -1112,10 +1243,16 @@ fn shrimp_walk_the_substrate_and_hop_off_it_now_and_then() {
         let floor = w.height() - 6;
         let (mut on_bed, mut hops, mut highest, mut aloft) = (0, 0, floor, false);
         let mut range = (128, 0);
+        let mut off_pane = 0;
         for _ in 0..4_000 {
             w.tick();
             let c = w.creature(shrimp).unwrap();
             assert_eq!(solid_under(&w, c), None);
+            if c.pane() != Pane::Off {
+                aloft = false;
+                continue;
+            }
+            off_pane += 1;
             assert!(w.in_zone(c), "{name} left its zone");
             let b = w.creature_body(c);
             if b.y1 == floor {
@@ -1128,12 +1265,13 @@ fn shrimp_walk_the_substrate_and_hop_off_it_now_and_then() {
             highest = highest.min(b.y1);
             range = (range.0.min(c.cell().0), range.1.max(c.cell().0));
         }
-        eprintln!("{name}: {hops} hops, on the bed {on_bed}/4000, top {highest}");
-        // Mostly on the bed, with a hop every 6–10 s that lifts it a few
-        // cells and lands it again, and now and then a short swim
-        // (`swim_every`) a few cells higher.
-        assert!(on_bed > 2_400, "{name} on the bed {on_bed}/4000 ticks");
-        assert!(hops >= 15, "{name} hopped {hops} times in 200 s");
+        eprintln!(
+            "{name}: {hops} hops, on the bed {on_bed}/{off_pane} off-pane ticks, top {highest}"
+        );
+        // Between pane trips, mostly on the bed, with regular hops and
+        // an occasional swim (`swim_every`) a few cells higher.
+        assert!(off_pane > 2_000 && on_bed * 5 > off_pane * 3);
+        assert!(hops * 4_000 >= 15 * off_pane, "{name}: {hops} hops");
         assert!(
             floor - highest <= 10,
             "{name} hopped {} cells",
@@ -1233,7 +1371,8 @@ fn a_hop_never_lifts_a_shrimp_out_of_a_shallow_zone() {
         let mut out = 0;
         for _ in 0..6_000 {
             w.tick();
-            out += u32::from(!w.in_zone(w.creature(shrimp).unwrap()));
+            let c = w.creature(shrimp).unwrap();
+            out += u32::from(c.pane() == Pane::Off && !w.in_zone(c));
         }
         assert_eq!(out, 0, "{name} out of its zone on {out} ticks");
     }
@@ -1359,12 +1498,18 @@ fn shrimp_spend_time_above_a_fed_bed() {
             .unwrap();
         let shrimp = w.add_creature(species(&w, name), 39, 72).unwrap();
         let floor = w.height() - 6;
-        let (mut off_bed, mut on_face) = (0, 0);
+        let (mut off_bed, mut on_face, mut off_pane) = (0, 0, 0);
         let (mut eaten, mut film_bites) = (0, 0);
         for _ in 0..TICKS {
             w.tick();
             let c = w.creature(shrimp).unwrap();
             assert_eq!(solid_under(&w, c), None, "{name} in a solid cell");
+            if c.pane() != Pane::Off {
+                // Pane bites aren't film above the bed.
+                eaten = c.eaten();
+                continue;
+            }
+            off_pane += 1;
             let held = c.turn() != 0;
             let bottom = w.creature_body(c).y1;
             on_face += u32::from(held);
@@ -1375,13 +1520,15 @@ fn shrimp_spend_time_above_a_fed_bed() {
             }
             eaten = c.eaten();
         }
-        eprintln!("{name}: off bed {off_bed}/{TICKS}, on face {on_face}, film bites {film_bites}");
-        (name, off_bed, on_face, film_bites)
+        eprintln!(
+            "{name}: off bed {off_bed}/{off_pane} off-pane ticks, on face {on_face}, film bites {film_bites}"
+        );
+        (name, off_bed, off_pane, on_face, film_bites)
     });
-    for (name, off_bed, on_face, film_bites) in results {
+    for (name, off_bed, off_pane, on_face, film_bites) in results {
         assert!(
-            off_bed * 10 >= TICKS * 3,
-            "{name} off bed {off_bed}/{TICKS}"
+            off_pane > TICKS / 2 && off_bed * 10 >= off_pane * 3,
+            "{name} off bed {off_bed}/{off_pane}"
         );
         assert!(on_face > 0, "{name} never held a face");
         assert!(film_bites > 0, "{name} never grazed film above the bed");
@@ -1467,9 +1614,9 @@ fn hungry_shrimp_climb_a_rock_face_to_algae_and_drift_back_down() {
             w.tick();
             let c = w.creature(shrimp).unwrap();
             assert_eq!(solid_under(&w, c), None, "{name} in a solid cell");
-            if c.turn() != 0 {
+            if c.pane() == Pane::Off && c.turn() != 0 {
                 held += 1;
-            } else if held > 0 && w.creature_body(c).y1 == floor {
+            } else if c.pane() == Pane::Off && held > 0 && w.creature_body(c).y1 == floor {
                 landed = true;
             }
             if c.eaten() > eaten {
