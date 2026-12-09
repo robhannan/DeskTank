@@ -366,6 +366,20 @@ over the keyguard while charging).
     in a side margin, only a tap that lifts within the slop acts.
     The menu button and tool badge take touches through the Activity's own
     views.
+    With a painting tool in hand (pour, scoop, glue, or seeds) two
+    fingers wait to learn what they are before anything reaches the tank.
+    Moving apart or together by more than the 8 dp slop is a **pinch** that
+    sizes the brush: it presses nothing, so it never paints, and a stroke
+    already pressed by the first finger is let go as the second lands. The
+    radius is the one the fingers landed with, `radius + 1` scaled by how far
+    apart they are now over how far apart they landed (twice the spread, twice
+    the brush), held to the shared `Tools` limits (0 to 24 cells), and the
+    outline shows at the new size between the fingers. Fingers that instead
+    move across the screen together by the slop still scoop (starting where
+    they landed), and two that lift before either has moved scoop once, as a
+    two-finger tap does. With any other tool in hand two fingers scoop as
+    soon as the second lands, as before: the camera never pans or zooms
+    on a phone, so no other two-finger gesture is displaced.
   - The tool in hand shows as its 16×16 palette face (`palette_face`, at the
     UI size) in a badge beside the menu button, inside the safe area; with
     no tool only the menu icon shows. "No tool" (🚫, a red ring with a slash) is the first slot of
@@ -375,6 +389,19 @@ over the keyguard while charging).
     choice in its preferences (`tool`, as `kind:name`) as Rust reports it,
     even if the Activity pauses first, and hands it back at start. A creature
     shows the colour morph picked for it.
+  - The brush size is one setting shared by every painting tool. Besides the
+    pinch, the palette's last row (the morph row's place; a creature with
+    morphs has no brush) shows a minus, a disc as wide as the brush (its
+    radius scaled to the 16×16 face) and a plus while the open sub-category
+    holds a painting tool's selection. A tap or the remote's OK steps the
+    radius along 0 1 2 3 4 6 8 12 16 24 (a pinch can leave it between rungs);
+    the disc resets it to the default 3; the card names the slot ("Smaller
+    brush", "Brush size n", "Larger brush"). The D-pad moves onto the row and
+    along it like any other. The shim saves the radius in its preferences
+    (`brush_radius`) as Rust reports it (`brush<TAB>radius` on the palette
+    listener, after a palette step or when a pinch ends) and hands it back at
+    start; Rust holds it to the limits, so a stale value never breaks the
+    brush.
   - Tap the menu button (a pixel-art slot icon in the HUD's colours, at a
     whole device-pixel scale) on a phone or press OK or Menu on TV to open
     the tank tools: the HUD palette the desktop draws (`hud.rs`: tabs,

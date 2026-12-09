@@ -948,6 +948,7 @@ mod tests {
             items: 4,
             morphs: 0,
             settings: true,
+            size: false,
         };
         let palette = |ui: UiSize| PaletteLayout::fit_with(target, &g, shape, ui.apply(4));
         assert_eq!(UiSize::ALL.map(|ui| palette(ui).scale), [3, 4, 6, 8]);

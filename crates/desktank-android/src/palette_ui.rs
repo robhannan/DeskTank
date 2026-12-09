@@ -9,7 +9,7 @@ use desktank_render::{
     Card, PALETTE_SLOT_PIXELS, Palette, PaletteDir, PaletteHit, PaletteMorphs, PaletteOrientation,
 };
 use desktank_sim::World;
-use desktank_sim::tools::{PaletteItem, PaletteTab, Tool, Tools};
+use desktank_sim::tools::{MAX_RADIUS, MIN_RADIUS, PaletteItem, PaletteTab, Tool, Tools};
 
 /// Palette pixels are this many density-independent pixels apart: a slot is
 /// `SLOT_DP` wide at least where the surface has room for it.
@@ -36,10 +36,23 @@ pub(crate) enum Action {
     Select(PaletteItem),
     /// Pick the selected creature's colour morph: `None` stocks them in turn.
     Morph(Option<u8>),
+    /// Change the brush size from its row.
+    Size(SizeStep),
     /// Close the palette and open Settings.
     Settings,
     /// Close the palette.
     Close,
+}
+
+/// What a slot of the brush size row does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SizeStep {
+    /// The next size down.
+    Smaller,
+    /// The next size up.
+    Larger,
+    /// The size a new tank starts with.
+    Reset,
 }
 
 /// A key the palette takes.
@@ -166,6 +179,20 @@ pub(crate) fn tool_event(world: &World, tools: &Tools, item: PaletteItem, chosen
     )
 }
 
+/// The palette-listener event for the brush radius, which the shim saves
+/// with the other preferences.
+pub(crate) fn brush_event(radius: u32) -> String {
+    format!("brush\t{radius}")
+}
+
+/// The radius the shim saved as `raw` (negative: nothing saved), held to the
+/// brush's limits so a preference from another version never breaks it.
+pub(crate) fn saved_radius(raw: i32) -> Option<u32> {
+    u32::try_from(raw)
+        .ok()
+        .map(|radius| radius.clamp(MIN_RADIUS, MAX_RADIUS))
+}
+
 /// The open palette.
 pub(crate) struct PaletteUi {
     tree: Vec<PaletteTab>,
@@ -237,6 +264,18 @@ impl PaletteUi {
         })
     }
 
+    /// The brush size row: shown under the items while the sub-category
+    /// holding a brush tool's selection is open, as the morph row is.
+    fn size(
+        &self,
+        world: &World,
+        tools: &Tools,
+        selected: Option<(usize, usize, usize)>,
+    ) -> Option<u32> {
+        selected.filter(|&(t, sub, _)| (t, sub) == (self.open, self.open_sub))?;
+        tools.uses_brush(world).then(|| tools.radius())
+    }
+
     /// What to draw: the palette with its Settings slot and focus, and the
     /// card of the touched or focused slot.
     pub fn view(&self, world: &World, tools: &Tools) -> (Palette, Option<Preview>) {
@@ -261,6 +300,7 @@ impl PaletteUi {
             items: self.open_items().to_vec(),
             selected,
             morphs: self.morphs(world, tools, selected),
+            size: self.size(world, tools, selected),
             settings: true,
             focus: None,
         };
@@ -305,6 +345,9 @@ impl PaletteUi {
                 let card = Card::Creature(morphs.species, index.and_then(|i| u8::try_from(i).ok()));
                 return Some(Preview::Species(card, Some(name)));
             }
+            PaletteHit::Smaller => "Smaller brush".into(),
+            PaletteHit::Brush => format!("Brush size {}", tools.radius() + 1),
+            PaletteHit::Larger => "Larger brush".into(),
             PaletteHit::Settings => "Settings".into(),
         };
         Some(Preview::Label(label))
@@ -362,9 +405,18 @@ impl PaletteUi {
                     (false, k) => u8::try_from(k).map_or(Action::None, |m| Action::Morph(Some(m))),
                 }
             }
+            PaletteHit::Smaller => self.step_size(hit, SizeStep::Smaller),
+            PaletteHit::Brush => self.step_size(hit, SizeStep::Reset),
+            PaletteHit::Larger => self.step_size(hit, SizeStep::Larger),
             PaletteHit::Settings => Action::Settings,
             PaletteHit::Tab(_) | PaletteHit::Sub(_) => Action::None,
         }
+    }
+
+    /// A size slot: keeps the focus on it and asks for the step.
+    fn step_size(&mut self, hit: PaletteHit, step: SizeStep) -> Action {
+        self.focus = hit;
+        Action::Size(step)
     }
 
     /// Handles a key: arrows move the focus, OK activates it, Back closes.
@@ -493,6 +545,94 @@ mod tests {
             ui.key(Key::Select, &world, &tools, PaletteOrientation::Horizontal),
             Action::Settings
         );
+    }
+
+    #[test]
+    fn a_brush_tool_shows_the_size_row_under_its_items_and_other_tools_do_not() {
+        let (world, mut tools) = setup();
+        let ui = PaletteUi::new(&world, &tools, true);
+        let (palette, _) = ui.view(&world, &tools);
+        assert_eq!(palette.size, Some(tools.radius()), "pour has a brush");
+        assert!(palette.shape().size);
+        tools.resize(4);
+        assert_eq!(ui.view(&world, &tools).0.size, Some(tools.radius()));
+        for tool in [Tool::Scoop, Tool::Glue] {
+            tools.select(PaletteItem::Tool(tool));
+            let ui = PaletteUi::new(&world, &tools, true);
+            assert!(ui.view(&world, &tools).0.size.is_some(), "{tool:?}");
+        }
+        for tool in [Tool::Hand, Tool::Net, Tool::Inspect, Tool::Magnify] {
+            tools.select(PaletteItem::Tool(tool));
+            let ui = PaletteUi::new(&world, &tools, true);
+            assert_eq!(ui.view(&world, &tools).0.size, None, "{tool:?}");
+        }
+        // Browsing another tab shows no size row: it belongs to the selection.
+        tools.select(PaletteItem::Tool(Tool::Scoop));
+        let mut ui = PaletteUi::new(&world, &tools, true);
+        let other = (ui.open + 1) % ui.tree.len();
+        ui.open_tab(other, &tools);
+        assert_eq!(ui.view(&world, &tools).0.size, None);
+    }
+
+    #[test]
+    fn the_size_slots_step_the_brush_by_touch_and_by_remote() {
+        let (world, mut tools) = setup();
+        let mut ui = PaletteUi::new(&world, &tools, true);
+        assert_eq!(
+            ui.tap(PaletteHit::Smaller, &world, &tools),
+            Action::Size(SizeStep::Smaller)
+        );
+        assert_eq!(
+            ui.tap(PaletteHit::Larger, &world, &tools),
+            Action::Size(SizeStep::Larger)
+        );
+        assert_eq!(
+            ui.tap(PaletteHit::Brush, &world, &tools),
+            Action::Size(SizeStep::Reset)
+        );
+        // The remote: down from the items onto the row, then along it. OK
+        // steps and the focus stays on the slot.
+        let mut ui = PaletteUi::new(&world, &tools, true);
+        let key = |ui: &mut PaletteUi, k| ui.key(k, &world, &tools, PaletteOrientation::Horizontal);
+        key(&mut ui, Key::Move(PaletteDir::Down));
+        assert!(matches!(
+            ui.focus,
+            PaletteHit::Smaller | PaletteHit::Brush | PaletteHit::Larger
+        ));
+        for _ in 0..3 {
+            key(&mut ui, Key::Move(PaletteDir::Right));
+        }
+        assert_eq!(ui.focus, PaletteHit::Larger);
+        assert_eq!(key(&mut ui, Key::Select), Action::Size(SizeStep::Larger));
+        assert_eq!(ui.focus, PaletteHit::Larger);
+        key(&mut ui, Key::Move(PaletteDir::Left));
+        key(&mut ui, Key::Move(PaletteDir::Left));
+        assert_eq!(key(&mut ui, Key::Select), Action::Size(SizeStep::Smaller));
+        // The card names the slot under the focus.
+        let (_, card) = ui.view(&world, &tools);
+        assert_eq!(card, Some(Preview::Label("Smaller brush".into())));
+        tools.resize(2);
+        ui.tap(PaletteHit::Brush, &world, &tools);
+        assert_eq!(
+            ui.view(&world, &tools).1,
+            Some(Preview::Label(format!("Brush size {}", tools.radius() + 1)))
+        );
+    }
+
+    #[test]
+    fn the_brush_radius_survives_the_round_trip_through_the_shim() {
+        // Rust tells the shim `brush<TAB>radius`, which saves the number; the
+        // shim hands the number back as an int the next time it starts.
+        for radius in MIN_RADIUS..=MAX_RADIUS {
+            let event = brush_event(radius);
+            let saved: i32 = event.strip_prefix("brush\t").unwrap().parse().unwrap();
+            assert_eq!(saved_radius(saved), Some(radius));
+        }
+        assert_eq!(brush_event(7), "brush\t7");
+        // Nothing saved is the shim's -1; out-of-range values are brought in.
+        assert_eq!(saved_radius(-1), None);
+        assert_eq!(saved_radius(1000), Some(MAX_RADIUS));
+        assert_eq!(saved_radius(i32::MAX), Some(MAX_RADIUS));
     }
 
     #[test]

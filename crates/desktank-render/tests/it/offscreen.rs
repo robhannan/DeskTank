@@ -2120,6 +2120,7 @@ fn a_focused_palette_with_a_settings_slot_draws_at_the_preferred_scale() {
         selected: Some((fish, 0, 1)),
         morphs: None,
         settings: true,
+        size: None,
         focus: Some(PaletteHit::Item(2)),
     };
     let species = Card::of(items[1]).unwrap();
@@ -4172,6 +4173,7 @@ fn a_larger_ui_size_keeps_the_species_card_as_big_as_the_usual_one() {
             selected: None,
         }),
         settings: true,
+        size: None,
         focus: None,
     };
     let mut tank = Tank::new(world, TankConfig::default());

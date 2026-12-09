@@ -836,6 +836,12 @@ impl Tank {
             .set_narrow(&self.world, size.0 < NARROW_TARGET_W);
     }
 
+    /// The brush outline being shown, if any.
+    #[must_use]
+    pub fn cursor(&self) -> Option<BrushPreview> {
+        self.cursor
+    }
+
     /// Shows (or hides) the brush outline. A change asks for a frame.
     pub fn set_cursor(&mut self, cursor: Option<BrushPreview>) {
         if self.cursor != cursor {
@@ -1747,6 +1753,7 @@ mod tests {
             tabs: vec![sand; 9],
             items: vec![sand; 5],
             settings: true,
+            size: None,
             open: 0,
             subs: vec![],
             open_sub: 0,
@@ -2356,6 +2363,7 @@ mod tests {
             selected: None,
             morphs: None,
             settings: false,
+            size: None,
             focus: None,
         }));
         let target = (1280, 720);
@@ -2423,6 +2431,7 @@ mod tests {
             selected: None,
             morphs: None,
             settings: true,
+            size: None,
             focus: None,
         }));
         tank
@@ -2476,6 +2485,7 @@ mod tests {
                 selected: None,
             }),
             settings: true,
+            size: None,
             focus: None,
         }));
         tank.set_card(Some(Card::Creature(guppy, None)));
@@ -2557,6 +2567,7 @@ mod tests {
                 selected: None,
             }),
             settings: true,
+            size: None,
             focus: None,
         }));
         Card::Creature(guppy, None)
@@ -3216,6 +3227,7 @@ mod tests {
             selected: None,
             morphs: None,
             settings: false,
+            size: None,
             focus: None,
         }));
         let palette = tank.palette_layout(target).unwrap();
@@ -3238,6 +3250,7 @@ mod tests {
             selected: None,
             morphs: None,
             settings: false,
+            size: None,
             focus: None,
         }));
         let below = tank.card_layout((1280, 720)).unwrap();
@@ -3286,6 +3299,7 @@ mod tests {
             selected: Some((open, open_sub, item)),
             morphs: None,
             settings: false,
+            size: None,
             focus: None,
         };
         tank.set_palette(Some(palette));

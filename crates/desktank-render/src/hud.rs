@@ -5,7 +5,8 @@
 //! category's first item), the open tab's sub-tabs (only when it has more
 //! than one sub-category, each showing its first item), the open
 //! sub-category's items and, under a selected multi-morph creature, its
-//! colour morphs. It is a tiny RGBA image built on the CPU when the
+//! colour morphs (or, under a brush tool, the brush size's smaller, current
+//! and larger slots in that last row). It is a tiny RGBA image built on the CPU when the
 //! selection or the open tabs change and drawn by the tank shader at an
 //! integer scale, so it adds one texture and no pipeline (WebGL2-safe, SPEC
 //! §3.5). Pixels outside the rows are transparent. Hosts hit-test clicks
@@ -109,6 +110,12 @@ pub struct Palette {
     pub selected: Option<(usize, usize, usize)>,
     /// The selected creature's morph row, shown under the items.
     pub morphs: Option<PaletteMorphs>,
+    /// The brush radius (in cells), when the selected tool paints with the
+    /// brush: a row under the items with a smaller, a current-size and a
+    /// larger slot ([`PaletteHit::Smaller`]). It takes the morph row's
+    /// place: a selection with morphs has no brush, so a palette that
+    /// has both draws only the morphs.
+    pub size: Option<u32>,
     /// Whether a Settings slot (a cog) ends the tab row: for hosts that
     /// have settings of their own to open ([`PaletteHit::Settings`]).
     pub settings: bool,
@@ -126,8 +133,15 @@ impl Palette {
             subs: self.subs.len(),
             items: self.items.len(),
             morphs: self.morphs.map_or(0, |m| m.slots()),
+            size: self.size_row().is_some(),
             settings: self.settings,
         }
+    }
+
+    /// The radius the size row shows: none where the morph row has its place.
+    fn size_row(&self) -> Option<u32> {
+        self.size
+            .filter(|_| self.morphs.is_none_or(|m| m.slots() == 0))
     }
 }
 
@@ -275,6 +289,13 @@ pub enum PaletteHit {
     /// A slot of the morph row (last row, when shown): the automatic slot
     /// first if the species cycles.
     Morph(usize),
+    /// The size row's first slot (a minus): a smaller brush.
+    Smaller,
+    /// The size row's middle slot: a disc as big as the brush, which
+    /// resets it.
+    Brush,
+    /// The size row's last slot (a plus): a larger brush.
+    Larger,
     /// The Settings slot, last in the tab row, for hosts that ask for it
     /// ([`Palette::settings`]).
     Settings,
@@ -292,6 +313,9 @@ pub struct PaletteShape {
     pub items: usize,
     /// Number of slots in the morph row (0: no morph row).
     pub morphs: usize,
+    /// Whether the brush size row ([`SIZE_SLOTS`] slots) takes the morph
+    /// row's place; `morphs` is 0 then.
+    pub size: bool,
     /// Whether the Settings slot ends the tab row.
     pub settings: bool,
 }
@@ -364,6 +388,11 @@ impl PaletteShape {
         self.tabs + usize::from(self.settings)
     }
 
+    /// Slots in the last row, the morphs' or the size's.
+    fn last_slots(&self) -> usize {
+        if self.size { SIZE_SLOTS } else { self.morphs }
+    }
+
     /// The rows drawn, top to bottom, with their slot counts (as many as
     /// fit [`MAX_SIZE`]): the tabs, the sub-tabs if any, the items and the
     /// morphs if any.
@@ -374,6 +403,7 @@ impl PaletteShape {
             (RowKind::Subs, self.subs),
             (RowKind::Items, self.items),
             (RowKind::Morphs, self.morphs),
+            (RowKind::Size, if self.size { SIZE_SLOTS } else { 0 }),
         ]
         .into_iter()
         .enumerate()
@@ -391,6 +421,9 @@ impl PaletteShape {
             PaletteHit::Sub(i) => (RowKind::Subs, i),
             PaletteHit::Item(i) => (RowKind::Items, i),
             PaletteHit::Morph(i) => (RowKind::Morphs, i),
+            PaletteHit::Smaller => (RowKind::Size, 0),
+            PaletteHit::Brush => (RowKind::Size, 1),
+            PaletteHit::Larger => (RowKind::Size, 2),
         };
         let rows = self.rows();
         let row = rows.iter().position(|&(k, _)| k == kind)?;
@@ -405,6 +438,11 @@ impl PaletteShape {
             Some(RowKind::Subs) => PaletteHit::Sub(col),
             Some(RowKind::Items) => PaletteHit::Item(col),
             Some(RowKind::Morphs) => PaletteHit::Morph(col),
+            Some(RowKind::Size) => match col {
+                0 => PaletteHit::Smaller,
+                1 => PaletteHit::Brush,
+                _ => PaletteHit::Larger,
+            },
         }
     }
 
@@ -420,6 +458,9 @@ impl PaletteShape {
             PaletteHit::Sub(i) => (RowKind::Subs, i),
             PaletteHit::Item(i) => (RowKind::Items, i),
             PaletteHit::Morph(i) => (RowKind::Morphs, i),
+            PaletteHit::Smaller => (RowKind::Size, 0),
+            PaletteHit::Brush => (RowKind::Size, 1),
+            PaletteHit::Larger => (RowKind::Size, 2),
         };
         let row = rows
             .iter()
@@ -494,6 +535,8 @@ pub struct PaletteLayout {
     pub items: usize,
     /// Number of slots in the morph row (0: no morph row).
     pub morphs: usize,
+    /// Whether the brush size row takes the morph row's place.
+    pub size: bool,
     /// Whether the Settings slot ends the tab row.
     pub settings: bool,
 }
@@ -524,6 +567,7 @@ impl PaletteLayout {
             subs,
             items,
             morphs,
+            size: false,
             settings: false,
         };
         Self::fit_with(target, grid, shape, 0)
@@ -605,7 +649,7 @@ impl PaletteLayout {
             shape.tab_slots(),
             shape.subs,
             shape.items,
-            shape.morphs,
+            shape.last_slots(),
         ));
         let available = insets.available(target);
         let mut scale = if preferred > 0 {
@@ -639,6 +683,7 @@ impl PaletteLayout {
             subs: shape.subs,
             items: shape.items,
             morphs: shape.morphs,
+            size: shape.size,
             settings: shape.settings,
         }
     }
@@ -651,6 +696,7 @@ impl PaletteLayout {
             subs: self.subs,
             items: self.items,
             morphs: self.morphs,
+            size: self.size,
             settings: self.settings,
         }
     }
@@ -670,7 +716,7 @@ impl PaletteLayout {
             shape.tab_slots(),
             self.subs,
             self.items,
-            self.morphs,
+            shape.last_slots(),
         ))
     }
 
@@ -738,7 +784,11 @@ enum RowKind {
     Subs,
     Items,
     Morphs,
+    Size,
 }
+
+/// Slots in the brush size row: smaller, the current size, larger.
+pub const SIZE_SLOTS: usize = 3;
 
 /// Most slots in a row: what fits [`MAX_SIZE`].
 const MAX_SLOTS: usize = ((MAX_SIZE.0 - GAP) / ROW) as usize;
@@ -757,8 +807,8 @@ fn row_width(slots: usize) -> u32 {
 }
 
 /// Palette image size in palette pixels: two rows, plus one with sub-tabs
-/// (`subs` > 0) and one with morphs (`morphs` > 0), as wide as the longest.
-/// `tabs` counts the slots of the tab row.
+/// (`subs` > 0) and a last one with morphs or the brush size (`morphs` > 0
+/// slots), as wide as the longest. `tabs` counts the slots of the tab row.
 #[must_use]
 pub fn image_size(tabs: usize, subs: usize, items: usize, morphs: usize) -> (u32, u32) {
     (
@@ -789,6 +839,8 @@ enum Face<'a> {
     Items(&'a [PaletteItem]),
     /// A creature's morph icons (and the automatic slot).
     Morphs(PaletteMorphs),
+    /// The brush size row for this radius: a minus, a disc and a plus.
+    Size(u32),
 }
 
 impl Face<'_> {
@@ -796,6 +848,7 @@ impl Face<'_> {
         match self {
             Face::Items(items) => items.len(),
             Face::Morphs(m) => m.slots(),
+            Face::Size(_) => SIZE_SLOTS,
         }
     }
 }
@@ -840,6 +893,15 @@ fn palette_rows(palette: &Palette) -> Vec<Row<'_>> {
             background: PANEL,
             gear: false,
         });
+    } else if let Some(radius) = palette.size_row() {
+        rows.push(Row {
+            face: Face::Size(radius),
+            framed: None,
+            holds: None,
+            colour: SELECTED,
+            background: PANEL,
+            gear: false,
+        });
     }
     rows
 }
@@ -876,7 +938,12 @@ pub(crate) fn build_in(
     orientation: PaletteOrientation,
 ) -> (Vec<u8>, (u32, u32)) {
     let shape = palette.shape();
-    let (w, h) = image_size(shape.tab_slots(), shape.subs, shape.items, shape.morphs);
+    let (w, h) = image_size(
+        shape.tab_slots(),
+        shape.subs,
+        shape.items,
+        shape.last_slots(),
+    );
     let (width, height) = orientation.axes((w, h));
     let mut img = vec![0u8; (w * h * 4) as usize];
     let mut put = |x: u32, y: u32, c: [u8; 3]| {
@@ -930,6 +997,7 @@ pub(crate) fn build_in(
                 _ if i == face.len() => icons::gear(),
                 Face::Items(items) => icons::item(items[i], materials, species, plants, devices),
                 Face::Morphs(m) => icons::morph(species, m.species, m.morph_at(i)),
+                Face::Size(radius) => icons::size(i, radius),
             };
             for y in 0..SLOT - 2 {
                 for x in 0..SLOT - 2 {
@@ -1044,6 +1112,7 @@ mod tests {
             selected: None,
             morphs: None,
             settings: false,
+            size: None,
             focus: None,
         };
         let (horizontal, (width, height)) = build(&palette, &mats, &species, &plants, &kinds);
@@ -1223,6 +1292,7 @@ mod tests {
             selected: Some((1, 0, 1)),
             morphs: None,
             settings: false,
+            size: None,
             focus: None,
         };
         let (img, (w, h)) = build(&palette, &mats, &species, &plants, &kinds);
@@ -1358,6 +1428,7 @@ mod tests {
                 selected: None,
             }),
             settings: false,
+            size: None,
             focus: None,
         };
         let rgb = |img: &[u8], w: u32, x: u32, y: u32| {
@@ -1434,6 +1505,118 @@ mod tests {
         assert_eq!(size, (row_width(2), 2 * ROW + GAP));
     }
 
+    #[test]
+    fn the_size_row_has_a_smaller_a_current_and_a_larger_slot_under_the_items() {
+        let mut shape = shape(7, 0, 5, 0, false);
+        shape.size = true;
+        let p = PaletteLayout::fit_with((1280, 720), &grid(), shape, 0);
+        assert!(p.size);
+        assert_eq!(p.size(), ((1 + 7 * 19) * 4, 58 * 4));
+        let row = |r: f64| 8.0 + 4.0 * (19.0 * r + 10.0);
+        let col = row;
+        assert_eq!(p.hit(col(0.0), row(1.0)), Some(PaletteHit::Item(0)));
+        assert_eq!(p.hit(col(0.0), row(2.0)), Some(PaletteHit::Smaller));
+        assert_eq!(p.hit(col(1.0), row(2.0)), Some(PaletteHit::Brush));
+        assert_eq!(p.hit(col(2.0), row(2.0)), Some(PaletteHit::Larger));
+        assert_eq!(p.hit(col(3.0), row(2.0)), None, "past the size slots");
+        for hit in [PaletteHit::Smaller, PaletteHit::Brush, PaletteHit::Larger] {
+            let (x, y) = p.centre_of(hit).unwrap();
+            assert_eq!(p.hit(x, y), Some(hit));
+        }
+        // A palette with no size row has none of its slots.
+        let plain = PaletteLayout::fit((1280, 720), &grid(), 7, 0, 5, 0);
+        assert_eq!(plain.centre_of(PaletteHit::Larger), None);
+        assert_eq!(
+            plain.shape().clamp(PaletteHit::Larger),
+            PaletteHit::Item(2),
+            "a focus on a gone row falls back to the items"
+        );
+    }
+
+    #[test]
+    fn the_remotes_focus_moves_onto_and_along_the_size_row() {
+        let mut shape = shape(7, 0, 5, 0, false);
+        shape.size = true;
+        let down = shape.step(PaletteHit::Item(1), PaletteDir::Down);
+        assert_eq!(down, PaletteHit::Brush, "the column is kept");
+        assert_eq!(shape.step(down, PaletteDir::Left), PaletteHit::Smaller);
+        assert_eq!(shape.step(down, PaletteDir::Right), PaletteHit::Larger);
+        assert_eq!(
+            shape.step(PaletteHit::Larger, PaletteDir::Right),
+            PaletteHit::Larger,
+            "stops at the row's end"
+        );
+        assert_eq!(
+            shape.step(PaletteHit::Larger, PaletteDir::Up),
+            PaletteHit::Item(2)
+        );
+    }
+
+    #[test]
+    fn image_draws_the_size_row_and_a_morph_row_takes_its_place() {
+        let kinds = DeviceKinds::builtin().unwrap();
+        let mats = MaterialTable::builtin().unwrap();
+        let sand = mats.id("sand").unwrap();
+        let species = desktank_sim::SpeciesTable::builtin_for(&mats).unwrap();
+        let plants = PlantSpeciesTable::builtin_for(&mats).unwrap();
+        let mut palette = Palette {
+            tabs: vec![PaletteItem::Material(sand), PaletteItem::Material(sand)],
+            open: 0,
+            subs: Vec::new(),
+            open_sub: 0,
+            items: vec![PaletteItem::Material(sand)],
+            selected: Some((0, 0, 0)),
+            morphs: None,
+            settings: false,
+            size: Some(3),
+            focus: Some(PaletteHit::Larger),
+        };
+        let rgb = |img: &[u8], w: u32, x: u32, y: u32| {
+            let i = ((y * w + x) * 4) as usize;
+            [img[i], img[i + 1], img[i + 2]]
+        };
+        let (img, (w, h)) = build(&palette, &mats, &species, &plants, &kinds);
+        assert_eq!((w, h), (row_width(SIZE_SLOTS.max(2)), 3 * ROW + GAP));
+        assert_eq!(rgb(&img, w, 0, 2 * ROW), PANEL, "on the panel");
+        let face = |img: &[u8], k: u32| -> Vec<[u8; 3]> {
+            (0..SLOT - 2)
+                .flat_map(|y| (0..SLOT - 2).map(move |x| (x, y)))
+                .map(|(x, y)| rgb(img, w, GAP + k * ROW + 1 + x, 2 * ROW + GAP + 1 + y))
+                .collect()
+        };
+        assert_eq!(face(&img, 0), icons::size(0, 3).to_vec());
+        assert_eq!(face(&img, 1), icons::size(1, 3).to_vec());
+        assert_eq!(face(&img, 2), icons::size(2, 3).to_vec());
+        assert_eq!(
+            rgb(&img, w, GAP + 2 * ROW - 1, 2 * ROW + GAP),
+            FOCUS,
+            "the remote's ring is on the plus"
+        );
+        // The disc grows with the brush.
+        palette.size = Some(20);
+        let (img, _) = build(&palette, &mats, &species, &plants, &kinds);
+        assert_eq!(face(&img, 1), icons::size(1, 20).to_vec());
+        assert_ne!(icons::size(1, 3), icons::size(1, 20));
+
+        // A palette with morphs has no size row: the morphs keep their row.
+        let cherry = species.id("cherry_shrimp").unwrap();
+        palette.morphs = Some(PaletteMorphs {
+            species: cherry,
+            count: 4,
+            cycle: true,
+            selected: None,
+        });
+        palette.focus = None;
+        assert!(!palette.shape().size);
+        let (_, (w, h)) = build(&palette, &mats, &species, &plants, &kinds);
+        assert_eq!((w, h), (row_width(5), 3 * ROW + GAP));
+        palette.morphs = None;
+        palette.size = None;
+        assert!(!palette.shape().size);
+        let (_, size) = build(&palette, &mats, &species, &plants, &kinds);
+        assert_eq!(size, (row_width(2), 2 * ROW + GAP));
+    }
+
     fn shape(
         tabs: usize,
         subs: usize,
@@ -1447,6 +1630,7 @@ mod tests {
             items,
             morphs,
             settings,
+            size: false,
         }
     }
 
@@ -1605,6 +1789,7 @@ mod tests {
             selected: Some((1, 0, 1)),
             morphs: None,
             settings: false,
+            size: None,
             focus: None,
         };
         let rgb = |img: &[u8], w: u32, x: u32, y: u32| {
