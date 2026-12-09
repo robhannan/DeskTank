@@ -1336,6 +1336,79 @@ fn bottom_and_surface_shoalers_keep_moving() {
 }
 
 #[test]
+fn shrimp_spend_time_above_a_fed_bed() {
+    const TICKS: u32 = 180 * TICKS_PER_SECOND;
+    for name in ["cherry_shrimp", "amano_shrimp"] {
+        let mut w = world(120, 80, 9);
+        sand_bed(&mut w, 6);
+        let rock = id(&w, "rock");
+        w.fill_rect(rect(52, 50, 76, 74), rock, Brush::Replace)
+            .unwrap();
+        w.set_anchored(w.body_at(60, 60).unwrap(), true);
+        for y in 50..65 {
+            assert!(w.set_algae_coat(52, y, 4));
+            assert!(w.set_algae_coat(75, y, 4));
+        }
+        for x in 53..75 {
+            assert!(w.set_algae_coat(x, 50, 4));
+        }
+        let food = id(&w, "detritus");
+        w.fill_rect(rect(18, 73, 40, 74), food, Brush::Replace)
+            .unwrap();
+        w.fill_rect(rect(81, 73, 100, 74), food, Brush::Replace)
+            .unwrap();
+        let shrimp = w.add_creature(species(&w, name), 39, 72).unwrap();
+        let floor = w.height() - 6;
+        let (mut off_bed, mut on_face) = (0, 0);
+        for _ in 0..TICKS {
+            w.tick();
+            let c = w.creature(shrimp).unwrap();
+            assert_eq!(solid_under(&w, c), None, "{name} in a solid cell");
+            let held = c.turn() != 0;
+            on_face += u32::from(held);
+            off_bed += u32::from(held || w.creature_body(c).y1 + 2 <= floor);
+        }
+        eprintln!("{name}: off bed {off_bed}/{TICKS}, on face {on_face}");
+        assert!(
+            off_bed * 10 >= TICKS * 3,
+            "{name} off bed {off_bed}/{TICKS}"
+        );
+        assert!(on_face > 0, "{name} never held a face");
+    }
+}
+
+#[test]
+fn shrimp_swims_from_the_bed_onto_a_rock_top() {
+    let mut w = world(120, 80, 2);
+    sand_bed(&mut w, 6);
+    let rock = id(&w, "rock");
+    w.fill_rect(rect(49, 64, 75, 74), rock, Brush::Replace)
+        .unwrap();
+    w.set_anchored(w.body_at(60, 70).unwrap(), true);
+    let shrimp = w
+        .add_creature(species(&w, "cherry_shrimp"), 43, 72)
+        .unwrap();
+    assert_eq!(w.creature_body(w.creature(shrimp).unwrap()).y1, 74);
+    for x in 50..56 {
+        assert!(w.set_algae_coat(x, 64, 4));
+    }
+    let mut swimming = false;
+    for _ in 0..15 * TICKS_PER_SECOND {
+        w.tick();
+        let c = w.creature(shrimp).unwrap();
+        assert_eq!(solid_under(&w, c), None);
+        assert_eq!(c.turn(), 0, "reached the top by climbing");
+        let b = w.creature_body(c);
+        let supported = (b.x0..b.x1).any(|x| blocks(&w, x, b.y1, c.band()));
+        swimming |= b.y1 < 69 && !supported;
+        if swimming && b.y1 == 64 && supported {
+            return;
+        }
+    }
+    panic!("shrimp didn't swim onto the rock top");
+}
+
+#[test]
 fn hungry_shrimp_climb_a_rock_face_to_algae_and_drift_back_down() {
     for (name, seed) in [9, 4, 2]
         .into_iter()
