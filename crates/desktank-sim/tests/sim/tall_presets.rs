@@ -1,7 +1,8 @@
 //! Starter presets on portrait grids, including the phone and a 3× grid.
 
 use desktank_sim::{
-    DEPTH_BANDS, DeviceKind, MaterialTable, NewTankConfig, TankPreset, World, WorldConfig, save,
+    BodyInfo, DEPTH_BANDS, DeviceKind, MaterialTable, NewTankConfig, TankPreset, World,
+    WorldConfig, save,
 };
 
 use desktank_sim::plants::Form;
@@ -195,8 +196,16 @@ fn portrait_presets_round_trip_and_tick() {
                 }
                 assert_band_sorted(&loaded, &what);
                 if preset == TankPreset::Artificial {
+                    // A freshly built body's bands come from its bounding
+                    // box until its first tick gives its shape's thickness,
+                    // so compare the rest.
+                    let unbanded = |w: &World| -> Vec<_> {
+                        w.bodies()
+                            .map(|b| BodyInfo { bands: (0, 0), ..b })
+                            .collect()
+                    };
                     assert!(
-                        world.bodies().eq(loaded.bodies()),
+                        unbanded(&world) == unbanded(&loaded),
                         "{what}: hardscape shifted"
                     );
                 }

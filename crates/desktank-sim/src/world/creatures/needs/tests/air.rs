@@ -762,8 +762,10 @@ fn axolotl_surface_runs(seed: u64, minutes: u64) -> (u64, u64) {
     let s = world.surface_row();
     let axolotl = world.species().id("axolotl").unwrap();
     let id = world.add_creature(axolotl, 40, 180).unwrap();
-    // A rigid body spans the depth bands its short side covers (a cell
-    // thickness per quarter of a band), so 32 cells thick is every band.
+    // A rigid body spans the depth bands its thickness covers (a quarter
+    // of a band per cell), and leaves two free unless it is built in a
+    // chosen band: built in the front band, 32 cells thick is every band.
+    world.set_build_band(Some(0));
     world
         .fill_rect(rect(0, s, 96, s + 32), rock, Brush::Replace)
         .unwrap();
