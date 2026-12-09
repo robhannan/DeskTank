@@ -82,9 +82,9 @@ fn a_hungry_predator_hunts_down_prey_that_wandering_never_meets() {
             // out of its zone (#619) and may pass the betta: the premise is
             // about wandering in zone.
             let prey = calm.creature(shrimp).unwrap();
+            assert_eq!(prey.fear(), 0, "seed {seed}: the shrimp was frightened");
             if prey.pane() == Pane::Off && calm.in_zone(prey) {
                 closest = closest.min(gap(&calm, betta, shrimp));
-                assert_eq!(prey.fear(), 0);
             }
         }
         assert!(closest > 4, "seed {seed}: wandered within {closest} cells");
