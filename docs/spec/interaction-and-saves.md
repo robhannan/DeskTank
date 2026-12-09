@@ -168,12 +168,18 @@
     "Looking for food", "Exploring", "Going up for air", "Breathing at the
     surface", "Hiding", "Sleeping", "Schooling", "Guarding its patch",
     "Courting", "Heading home", "Fleeing", "Hunting" or "Suffocating".
-    The sim reads it from state it already keeps, with no new state: a
-    creature held in the net, out of air, buried in the bed, asleep, afraid,
-    in a chase, skimming after a breath, overdue for one or at a bite is
-    named for that first, then by what its needs chose, then (a species
-    without needs, or a creature whose needs chose nothing) by how it moves:
-    swimming, walking, crawling, grazing or resting. A change shows once it
+    The sim reads it from state it already keeps and two transient notes
+    (the tick of a creature's last bite, and whether it is in the bed),
+    which are neither saved nor hashed, and it scans no grid or shoal. A
+    creature held in the net, out of air, buried in the bed, asleep or
+    afraid is named for that first; then one steering to the surface for a
+    breath (only with a gap to rise through, and over a chase, which an
+    urgent rise leaves running), one in a chase (hunting prey or live food,
+    else driving off a rival), one skimming with its body at the surface
+    after a breath, and one that bit food or grazed in the last two seconds
+    ("Eating", "Grazing"); then what its needs chose, then (a species
+    without needs, or a creature whose needs chose nothing) how it moves:
+    swimming, walking, crawling or resting. A change shows once it
     has lasted a second, so a creature that flickers between two (swimming
     and resting between decisions) doesn't rebuild the card each tick.
 

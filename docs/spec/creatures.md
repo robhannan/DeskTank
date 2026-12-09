@@ -801,7 +801,8 @@
   version 6, migrating version 5 creatures unnamed) and hashed only when
   set, and never change behaviour. The card (`World::creature_card`) shows
   the name, species, what it is doing right now (`Activity`, from
-  `World::creature_activity`, which reads existing state and adds none),
+  `World::creature_activity`, which reads existing state and a transient
+  note of its last bite, neither saved nor hashed, and scans nothing),
   stage, sex, age in days of its life, health, energy,
   the morph it shows (for species with more than one) and the days a
   carrying female has to go. Every host shows it in the in-canvas inspect
