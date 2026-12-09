@@ -150,8 +150,8 @@
     (or left, nearer the right glass), centred on it, following it as it
     swims and clamped inside the tank. Page 1 is the live state: a
     creature's species and number, its name (the **Name** row, below),
-    stage and sex, age, health, energy, colour morph, days left carrying
-    and any unmet need; a plant's age, health, size
+    what it is doing (the **Activity** row, below), stage and sex, age,
+    health, energy, colour morph, days left carrying and any unmet need; a plant's age, health, size
     by part and what holds it back; a device's mount and, for a filter,
     flow, media load, maturity and intake guard (an air diffuser or a
     floor panel's connection otherwise); a cell's material and what kind
@@ -162,6 +162,20 @@
     inspection moves the card, picking another tool removes it (so it
     can't catch that tool's clicks), and it goes by itself when its
     creature, plant or device does.
+
+    **Activity** is the first row under the name: what the creature is
+    doing right now in plain words (`World::creature_activity`), such as
+    "Looking for food", "Exploring", "Going up for air", "Breathing at the
+    surface", "Hiding", "Sleeping", "Schooling", "Guarding its patch",
+    "Courting", "Heading home", "Fleeing", "Hunting" or "Suffocating".
+    The sim reads it from state it already keeps, with no new state: a
+    creature held in the net, out of air, buried in the bed, asleep, afraid,
+    in a chase, skimming after a breath, overdue for one or at a bite is
+    named for that first, then by what its needs chose, then (a species
+    without needs, or a creature whose needs chose nothing) by how it moves:
+    swimming, walking, crawling, grazing or resting. A change shows once it
+    has lasted a second, so a creature that flickers between two (swimming
+    and resting between decisions) doesn't rebuild the card each tick.
 
     **Naming happens in the card** on every host; there is no separate
     name panel or title-bar name field. A creature's page 1 has a Name row
