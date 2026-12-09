@@ -1938,15 +1938,18 @@ impl World {
         self.pursue(&k, c);
         self.startle(&k, c);
         let browsing = self.shrimp_browses(&k, c);
-        let surface_food = browsing && self.choose_surface_film(&k, c);
-        if !surface_food {
+        let surface_food = if browsing {
+            self.choose_surface_film(&k, c, hungry)
+        } else {
             self.choose_food(&k, c, hungry);
-        }
+            false
+        };
         let mut sponge = self.sponge_graze_target(&k, c, hungry);
         if sponge.is_none() && self.forage_climb(&k, c, hungry, browsing, surface_food) {
             return (c.x, c.y, c.facing_left, c.turn) != before;
         }
         if k.is_bottom_shrimp && sponge.is_some() {
+            // Leave the contour to swim directly to the foam perch.
             self.let_go(&k, c);
         }
         let (tx, ty, speed) = self.steering_target(&k, c, &mut sponge, &mut rng);
@@ -2834,16 +2837,25 @@ impl World {
     /// The nearest food cell `c` eats within [`FOOD_SENSE`], skipping the
     /// patch around the last cell it gave up on.
     fn nearest_food(&self, k: &Kind, c: &Creature) -> Option<u32> {
-        self.search_food(k, c, None)
+        self.search_food(k, c, None, true).0
     }
 
-    /// With a bottom row limit, consider only coats above that row.
+    /// During a browse, prefer reachable film above the given row. A hungry
+    /// shrimp also looks for ordinary food in the same scan as a fallback.
+    /// Returns the target and whether it is preferred film.
     #[allow(clippy::too_many_lines)] // chunk and per-cell search are one scan
     #[allow(clippy::many_single_char_names)] // cell maths
-    fn search_food(&self, k: &Kind, c: &Creature, film_above: Option<i64>) -> Option<u32> {
+    fn search_food(
+        &self,
+        k: &Kind,
+        c: &Creature,
+        film_above: Option<i64>,
+        hungry: bool,
+    ) -> (Option<u32>, bool) {
         let (cx, cy) = (i64::from(c.x >> 8), i64::from(c.y >> 8));
         let sense2 = FOOD_SENSE * FOOD_SENSE;
-        let mut best: Option<(i64, u32)> = None;
+        // Sort preferred film first, then by distance and cell index.
+        let mut best: Option<(bool, i64, u32)> = None;
         // A fish blocked at the surface can otherwise flip between distant
         // cells of the same mat. Give it a stretch of wandering or following
         // loose food between leaf retries. Use the remembered row since a
@@ -2866,12 +2878,13 @@ impl World {
                 to_i64(i as usize / self.width),
             )
         });
+        let row_end = if hungry {
+            i64::MAX
+        } else {
+            film_above.unwrap_or(i64::MAX)
+        };
         for (ci, list) in self.life.food_lists().iter().enumerate() {
-            let list = if film_above.is_some() {
-                &[]
-            } else {
-                list.as_slice()
-            };
+            let list = if hungry { list.as_slice() } else { &[] };
             let film = k.grazes_algae.then(|| &self.algae.by_chunk[ci]);
             if list.is_empty() && film.is_none_or(std::collections::BTreeSet::is_empty) {
                 continue;
@@ -2883,16 +2896,16 @@ impl World {
                 (lo - v).max(v - hi).max(0)
             };
             let (gx, gy) = (gap(cx, b.x0, b.x1), gap(cy, b.y0, b.y1));
-            let limit = best.map_or(sense2, |(d, _)| d);
+            let limit = best
+                .filter(|(fallback, _, _)| !fallback || film_above.is_none())
+                .map_or(sense2, |(_, d, _)| d);
             if gx * gx + gy * gy > limit {
                 continue;
             }
             // The coat set is row-major: visit only its cells inside the
             // sensing square, a range per row, not every coated cell.
             let rows = (cy - FOOD_SENSE).max(to_i64(b.y0))
-                ..(cy + FOOD_SENSE + 1)
-                    .min(to_i64(b.y1))
-                    .min(film_above.unwrap_or(i64::MAX));
+                ..(cy + FOOD_SENSE + 1).min(to_i64(b.y1)).min(row_end);
             let x0 = (cx - FOOD_SENSE).max(to_i64(b.x0));
             let x1 = (cx + FOOD_SENSE + 1).min(to_i64(b.x1)).max(x0);
             let w = to_i64(self.width);
@@ -2904,9 +2917,6 @@ impl World {
                 })
             });
             for &i in list.iter().chain(coat) {
-                if !self.edible_cell(k, i as usize) {
-                    continue;
-                }
                 let (fx, fy) = (
                     to_i64(i as usize % self.width),
                     to_i64(i as usize / self.width),
@@ -2919,7 +2929,22 @@ impl World {
                     continue;
                 }
                 let d = (fx - cx).pow(2) + (fy - cy).pow(2);
-                if d > sense2 || best.is_some_and(|(bd, bi)| (d, i) >= (bd, bi)) {
+                let raised = film_above.is_some_and(|row| fy < row);
+                if d > sense2
+                    || best.is_some_and(|b| (!raised, d, i) >= b)
+                    || !self.edible_cell(k, i as usize)
+                {
+                    continue;
+                }
+                let raised_film = raised && self.edible_coat(k, i as usize);
+                let preferred = raised_film && self.reachable_browse_film(k, c, i);
+                if !preferred
+                    && (!hungry || (raised_film && !self.edible_material_cell(k, i as usize)))
+                {
+                    continue;
+                }
+                let key = (!preferred, d, i);
+                if best.is_some_and(|b| key >= b) {
                     continue;
                 }
                 if blocked_by_hardscape
@@ -2930,10 +2955,10 @@ impl World {
                 {
                     continue;
                 }
-                best = Some((d, i));
+                best = Some(key);
             }
         }
-        best.map(|(_, i)| i)
+        best.map_or((None, false), |(fallback, _, i)| (Some(i), !fallback))
     }
 
     fn food_on_hardscape(&self, food: u32, band: Option<u8>) -> bool {
