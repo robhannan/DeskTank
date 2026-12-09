@@ -1268,10 +1268,12 @@ fn shrimp_walk_the_substrate_and_hop_off_it_now_and_then() {
         eprintln!(
             "{name}: {hops} hops, on the bed {on_bed}/{off_pane} off-pane ticks, top {highest}"
         );
-        // Between pane trips, mostly on the bed, with regular hops and
-        // an occasional swim (`swim_every`) a few cells higher.
-        assert!(off_pane > 2_000 && on_bed * 5 > off_pane * 3);
-        assert!(hops * 4_000 >= 15 * off_pane, "{name}: {hops} hops");
+        // Mostly on the bed, with a hop every 6–10 s that lifts it a few
+        // cells and lands it again, and now and then a short swim
+        // (`swim_every`) a few cells higher. Pane trips (#619) take its
+        // time but not these bars, which still count all 4000 ticks.
+        assert!(on_bed > 2_400, "{name} on the bed {on_bed}/4000 ticks");
+        assert!(hops >= 15, "{name} hopped {hops} times in 200 s");
         assert!(
             floor - highest <= 10,
             "{name} hopped {} cells",
@@ -1527,8 +1529,8 @@ fn shrimp_spend_time_above_a_fed_bed() {
     });
     for (name, off_bed, off_pane, on_face, film_bites) in results {
         assert!(
-            off_pane > TICKS / 2 && off_bed * 10 >= off_pane * 3,
-            "{name} off bed {off_bed}/{off_pane}"
+            off_bed * 10 >= TICKS * 3,
+            "{name} off bed {off_bed}/{TICKS} ({off_pane} off pane)"
         );
         assert!(on_face > 0, "{name} never held a face");
         assert!(film_bites > 0, "{name} never grazed film above the bed");
