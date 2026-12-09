@@ -24,7 +24,7 @@
     "acorn": "8.19.0",
     "binaryen": "132.0.0",
     "esbuild": "0.28.2",
-    "tapsmith": "0.8.0",
+    "tapsmith": "0.9.1",
     "typescript": "7.0.2",
     "zx": "8.8.5"
   }
