@@ -74,9 +74,9 @@ and repeat first eaters fall from 25% to 14% at 15 s.
 
 ## Trade-offs and what shows
 
-- Visible: after a flake, a fish that ate in the last half-minute often trails
-  the school while the hungry ones leave (replay, flake 2, fish 2); after a
-  minute or so everyone goes again. Three of 144 flakes at 15 s were not eaten
+- In the pilot, a fish that had just eaten often trailed the school while
+  the hungry ones left (replay, flake 2, fish 2). After a minute or so,
+  everyone went again. Three of 144 flakes at 15 s were not eaten
   within 10 s, as with the pre-needs build (2 of 144); a flake that stays is
   taken by whoever is hungry.
 - The school is slower to react by about half a second, and slightly more often

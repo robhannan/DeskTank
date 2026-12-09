@@ -970,8 +970,6 @@ fn shrimp_graze_a_pane_and_return_to_the_bed() {
             }
         }
         let shrimp = w.add_creature(species(&w, name), 43, 56).unwrap();
-        // Let it digest between scheduled pane trips.
-        w.set_time_ratio(15.0);
         let mut on_pane = 0;
         let mut nibbles = 0;
         let mut departures = 0;
@@ -1212,7 +1210,6 @@ fn grazing_removes_food_or_coat_and_updates_the_ecosystem() {
             run(&mut control, 40);
             let c = w.creature(grazer).unwrap();
             let eaten = c.eaten() as usize;
-            assert!(!c.hungry(), "{name} grazing {meal}: {eaten}");
             let (after, before) = (w.ecosystem(), control.ecosystem());
             if meal == "algae" {
                 // A grazer with less taste for the green film takes partial
@@ -1225,6 +1222,7 @@ fn grazing_removes_food_or_coat_and_updates_the_ecosystem() {
                 );
                 assert!(after.algae_coverage < before.algae_coverage);
             } else {
+                assert!(!c.hungry(), "{name} grazing {meal}: {eaten}");
                 assert_eq!(eaten, 4, "{name} grazing {meal}");
                 assert_eq!(after.pollutant_cells + 4, before.pollutant_cells);
             }
@@ -1519,7 +1517,8 @@ fn shrimp_spend_time_above_a_fed_bed() {
         w.fill_rect(rect(81, 73, 100, 74), food, Brush::Replace)
             .unwrap();
         let shrimp = w.add_creature(species(&w, name), 39, 72).unwrap();
-        // Fit repeated feeding and foraging cycles into the observation.
+        // Detritus is a full bite. Fit digestion and a return to foraging
+        // into the observation window.
         w.set_time_ratio(15.0);
         let floor = w.height() - 6;
         let (mut off_bed, mut on_face, mut off_pane) = (0, 0, 0);
@@ -1632,7 +1631,6 @@ fn hungry_shrimp_climb_a_rock_face_to_algae_and_drift_back_down() {
             assert!(w.set_algae_coat(70, y, 4));
         }
         let shrimp = w.add_creature(species(&w, name), 40, 72).unwrap();
-        w.set_time_ratio(15.0);
         let floor = w.height() - 6;
         let (mut held, mut high_bites, mut eaten, mut landed) = (0, 0, 0, false);
         for _ in 0..120 * TICKS_PER_SECOND {
@@ -1658,6 +1656,53 @@ fn hungry_shrimp_climb_a_rock_face_to_algae_and_drift_back_down() {
         // Fed or out of film, it let go and drifted back to the bed.
         assert!(landed, "{name} never came back down to the bed");
     }
+}
+
+#[test]
+fn otocinclus_keeps_grazing_at_real_time() {
+    const MINUTES: u32 = 3;
+    let mut w = world(128, 64, 7);
+    sand_bed(&mut w, 6);
+    let diatoms = w.algae_variety("diatoms").unwrap();
+    for x in 0..w.width() {
+        assert!(w.set_algae_variety(x, 58, diatoms, 15));
+    }
+    let mut control = w.clone();
+    w.add_creature(species(&w, "otocinclus"), 40, 54).unwrap();
+    run(&mut w, MINUTES * 60 * TICKS_PER_SECOND);
+    run(&mut control, MINUTES * 60 * TICKS_PER_SECOND);
+    let levels = |w: &World| w.coat().iter().map(|c| u32::from(c & 15)).sum::<u32>();
+    let cleared = i64::from(levels(&control)) - i64::from(levels(&w));
+    eprintln!("otocinclus cleared {cleared} film levels in {MINUTES} minutes");
+    // The two-minute satiety scale cleared a net 37 levels in this tank.
+    assert!(
+        (30..=44).contains(&cleared),
+        "cleared {cleared} film levels in {MINUTES} minutes"
+    );
+}
+
+#[test]
+fn a_flake_keeps_a_shrimp_full_longer_than_a_grazing_bite() {
+    let mut w = world(128, 64, 7);
+    sand_bed(&mut w, 6);
+    let diatoms = w.algae_variety("diatoms").unwrap();
+    for x in 0..w.width() {
+        assert!(w.set_algae_variety(x, 58, diatoms, 15));
+    }
+    let shrimp = w
+        .add_creature(species(&w, "cherry_shrimp"), 40, 55)
+        .unwrap();
+    let mut fed = w.clone();
+    let flake = id(&fed, "flake_food");
+    fed.set_cell(40, 55, flake).unwrap();
+    fed.tick();
+    assert_eq!(fed.material_counts()[usize::from(flake.0)], 0);
+    assert_eq!(fed.creature(shrimp).unwrap().eaten(), 1);
+    run(&mut fed, 60 * TICKS_PER_SECOND);
+    run(&mut w, 60 * TICKS_PER_SECOND);
+    assert_eq!(fed.creature(shrimp).unwrap().eaten(), 1);
+    assert!(!fed.creature(shrimp).unwrap().hungry());
+    assert!(w.creature(shrimp).unwrap().eaten() > 1);
 }
 
 #[test]

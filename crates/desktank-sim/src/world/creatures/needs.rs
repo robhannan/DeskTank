@@ -2839,7 +2839,7 @@ mod tests {
         let fish = world.creature_mut(id).unwrap();
         fish.satiety = 0;
         for _ in 0..4 {
-            World::feed_bite(fish, 100);
+            World::feed_bite(fish, BITE, 100);
         }
         assert_eq!(readings(&world, id)[0], 100);
         assert!(!world.creature(id).unwrap().hungry());
