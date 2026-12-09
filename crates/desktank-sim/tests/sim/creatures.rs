@@ -5,9 +5,9 @@
 
 use desktank_sim::tools::{Button, Inspection, Outcome, PaletteItem, Tool, Tools};
 use desktank_sim::{
-    BAND_REACH, Brush, Creature, DEFAULT_CREATURE_CAP, DEPTH_BANDS, LIFE_DAY_TICKS, MaterialId,
-    MaterialTable, MovementClass, Pane, Rect, Script, SpeciesId, TICKS_PER_SECOND, Traits, World,
-    WorldConfig, WorldError,
+    BAND_REACH, Brush, Creature, DEFAULT_CREATURE_CAP, DEPTH_BANDS, GlassPane, LIFE_DAY_TICKS,
+    MaterialId, MaterialTable, MovementClass, Pane, Rect, Script, SpeciesId, TICKS_PER_SECOND,
+    Traits, World, WorldConfig, WorldError,
 };
 
 fn world(width: usize, height: usize, seed: u64) -> World {
@@ -1333,6 +1333,115 @@ fn bottom_and_surface_shoalers_keep_moving() {
         }
         assert!(travel.iter().all(|&x| x > 10.0), "{name}: {travel:?}");
     }
+}
+
+#[test]
+fn shrimp_spend_time_above_a_fed_bed() {
+    const TICKS: u32 = 180 * TICKS_PER_SECOND;
+    let results = ["cherry_shrimp", "amano_shrimp"].map(|name| {
+        let mut w = world(120, 80, 9);
+        sand_bed(&mut w, 6);
+        let rock = id(&w, "rock");
+        w.fill_rect(rect(52, 50, 76, 74), rock, Brush::Replace)
+            .unwrap();
+        w.set_anchored(w.body_at(60, 60).unwrap(), true);
+        for y in 50..65 {
+            assert!(w.set_algae_coat(52, y, 4));
+            assert!(w.set_algae_coat(75, y, 4));
+        }
+        for x in 53..75 {
+            assert!(w.set_algae_coat(x, 50, 4));
+        }
+        let food = id(&w, "detritus");
+        w.fill_rect(rect(18, 73, 40, 74), food, Brush::Replace)
+            .unwrap();
+        w.fill_rect(rect(81, 73, 100, 74), food, Brush::Replace)
+            .unwrap();
+        let shrimp = w.add_creature(species(&w, name), 39, 72).unwrap();
+        let floor = w.height() - 6;
+        let (mut off_bed, mut on_face) = (0, 0);
+        let (mut eaten, mut film_bites) = (0, 0);
+        for _ in 0..TICKS {
+            w.tick();
+            let c = w.creature(shrimp).unwrap();
+            assert_eq!(solid_under(&w, c), None, "{name} in a solid cell");
+            let held = c.turn() != 0;
+            let bottom = w.creature_body(c).y1;
+            on_face += u32::from(held);
+            off_bed += u32::from(held || bottom + 2 <= floor);
+            // High enough that the detritus on the sand is out of reach.
+            if bottom + 5 <= floor {
+                film_bites += c.eaten() - eaten;
+            }
+            eaten = c.eaten();
+        }
+        eprintln!("{name}: off bed {off_bed}/{TICKS}, on face {on_face}, film bites {film_bites}");
+        (name, off_bed, on_face, film_bites)
+    });
+    for (name, off_bed, on_face, film_bites) in results {
+        assert!(
+            off_bed * 10 >= TICKS * 3,
+            "{name} off bed {off_bed}/{TICKS}"
+        );
+        assert!(on_face > 0, "{name} never held a face");
+        assert!(film_bites > 0, "{name} never grazed film above the bed");
+    }
+}
+
+#[test]
+fn shrimp_swims_from_the_bed_onto_a_rock_top() {
+    let mut w = world(120, 80, 2);
+    sand_bed(&mut w, 6);
+    let rock = id(&w, "rock");
+    w.fill_rect(rect(49, 64, 75, 74), rock, Brush::Replace)
+        .unwrap();
+    w.set_anchored(w.body_at(60, 70).unwrap(), true);
+    let shrimp = w
+        .add_creature(species(&w, "cherry_shrimp"), 43, 72)
+        .unwrap();
+    assert_eq!(w.creature_body(w.creature(shrimp).unwrap()).y1, 74);
+    for x in 50..56 {
+        assert!(w.set_algae_coat(x, 64, 4));
+    }
+    let mut swimming = false;
+    for _ in 0..15 * TICKS_PER_SECOND {
+        w.tick();
+        let c = w.creature(shrimp).unwrap();
+        assert_eq!(solid_under(&w, c), None);
+        assert_eq!(c.turn(), 0, "shrimp turned onto a face before landing");
+        let b = w.creature_body(c);
+        if b.y1 == 74 {
+            swimming = false;
+        }
+        swimming |= b.y1 < 69 && !foot_held(&w, c);
+        if swimming
+            && b.y1 == 64
+            && (b.x0..b.x1).any(|x| (50..56).contains(&x) && blocks(&w, x, 64, c.band()))
+        {
+            return;
+        }
+    }
+    panic!("shrimp didn't swim onto the coated part of the rock top");
+}
+
+#[test]
+fn shrimp_approaches_and_grazes_side_glass() {
+    let mut w = world(96, 80, 2);
+    sand_bed(&mut w, 6);
+    let shrimp = w.add_creature(species(&w, "cherry_shrimp"), 5, 72).unwrap();
+    assert!(w.creature_body(w.creature(shrimp).unwrap()).x0 > 0);
+    for row in 5..9 {
+        assert!(w.set_algae_glass(GlassPane::Left, 0, row, 1, 15));
+    }
+    for _ in 0..60 * TICKS_PER_SECOND {
+        w.tick();
+        let c = w.creature(shrimp).unwrap();
+        assert_eq!(solid_under(&w, c), None);
+        if c.turn() == 1 && c.eaten() > 0 && w.creature_body(c).y1 < 70 {
+            return;
+        }
+    }
+    panic!("shrimp didn't climb and graze the glass");
 }
 
 #[test]

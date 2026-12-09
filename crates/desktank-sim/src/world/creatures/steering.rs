@@ -6,9 +6,10 @@ use rand_pcg::Pcg32;
 use super::quirks::Quirks;
 
 use super::{
-    Creature, DEPTH_BANDS, FEET, Kind, ONE, Pane, REACHED, TICKS_PER_SECOND, World, Zone, body,
-    centre_of, clamp_target, dist, extent, school, to_i64, z_of, zone,
+    BITE, Creature, DEPTH_BANDS, FEET, Kind, ONE, Pane, REACHED, SEARCH_EVERY, TICKS_PER_SECOND,
+    World, Zone, body, centre_of, clamp_target, dist, extent, school, to_i64, z_of, zone,
 };
+use crate::field::FIELD_SCALE;
 use crate::rng::splitmix64;
 
 /// How far a hungry shrimp senses a grazeable sponge filter, in cells (DV4).
@@ -18,6 +19,13 @@ const SPONGE_GRAZE_SENSE: i64 = 96;
 const SPONGE_PERCH_TICKS: u64 = 200;
 /// Salt for deterministic sponge-perch selection.
 const SPONGE_PERCH_SALT: u64 = 0x7370_6f6e_6765;
+
+/// Each shrimp has its own schedule for browsing surfaces and returning to
+/// ordinary bottom foraging. The phase is derived from the seed and id.
+const SHRIMP_BROWSE_PERIOD: u64 = 60 * TICKS_PER_SECOND as u64;
+const SHRIMP_BROWSE_TICKS: u64 = 42 * TICKS_PER_SECOND as u64;
+const SHRIMP_BROWSE_SALT: u64 = 0x6272_6f77_7365;
+const SHRIMP_SWIM_REACH: i64 = 16 * ONE as i64;
 
 const CURSOR_SENSE_LENGTHS: i64 = 6;
 const CURSOR_INTEREST_TICKS: u64 = 20 * TICKS_PER_SECOND as u64;
@@ -295,12 +303,80 @@ impl World {
         self.support_face(k, turn, x, y, band).is_some() || self.at_corner(k, turn, x, y, band)
     }
 
-    /// A shrimp foraging up a face (#370): a hungry upright shrimp whose
-    /// food is above its body takes hold of a face beside it on the food's
-    /// side (glass, rock, wood or a plant), turned onto it like a crawler.
-    /// Returns whether it took hold.
-    pub(super) fn start_climb(&self, k: &Kind, c: &mut Creature, hungry: bool) -> bool {
-        if !k.is_bottom_shrimp || c.turn != 0 || !hungry || c.fear > 0 {
+    pub(super) fn shrimp_browses(&self, k: &Kind, c: &Creature) -> bool {
+        k.is_bottom_shrimp
+            && c.fear == 0
+            && c.satiety >= BITE
+            && !matches!(
+                c.needs.action,
+                super::needs::Action::Cover | super::needs::Action::Court
+            )
+            && (self.tick
+                + splitmix64(self.seed ^ u64::from(c.id.0) ^ SHRIMP_BROWSE_SALT)
+                    % SHRIMP_BROWSE_PERIOD)
+                % SHRIMP_BROWSE_PERIOD
+                < SHRIMP_BROWSE_TICKS
+    }
+
+    /// During a browse, prefer surface film and hold it while it is reachable.
+    /// Search on the usual food cadence, with ordinary food as a fallback.
+    pub(super) fn choose_surface_film(&self, k: &Kind, c: &mut Creature, hungry: bool) -> bool {
+        let head = (c.y - k.h * ONE / 2).div_euclid(ONE);
+        let film_above = i64::from(head) - 1;
+        if let Some(food) = c.food.filter(|&i| self.edible_coat(k, i as usize)) {
+            let (_, fy) = self.food_centre(food);
+            let reachable = c.turn != 0 || self.reachable_browse_film(k, c, food);
+            if !reachable && i64::from(fy.div_euclid(ONE)) < film_above {
+                c.food = None;
+            } else if reachable
+                && (c.turn != 0 || fy <= c.y || self.fits(k, 0, c.x, c.y + ONE, c.band()))
+            {
+                return true;
+            }
+        }
+        if c.turn == 0
+            && (self.tick + u64::from(c.id.0)).is_multiple_of(SEARCH_EVERY)
+            && self.algae.any_coat_where(|v| k.graze[usize::from(v)] != 0)
+        {
+            let (food, surface_food) = self.search_food(k, c, Some(film_above), hungry);
+            c.food = food;
+            return surface_food;
+        }
+        self.choose_food(k, c, hungry);
+        false
+    }
+
+    /// Farther film needs an exposed face that comes down to the shrimp's
+    /// height. Check just the climbing column, within the food search radius.
+    pub(super) fn reachable_browse_film(&self, k: &Kind, c: &Creature, food: u32) -> bool {
+        let (fx, fy) = self.food_centre(food);
+        if dist(fx - c.x, fy - c.y) <= SHRIMP_SWIM_REACH {
+            return true;
+        }
+        let Some((x, band)) = self.food_climb_spot(k, c, food) else {
+            return false;
+        };
+        let index = food as usize;
+        let column = index % self.width;
+        let head = (c.y - k.h * ONE / 2).div_euclid(ONE);
+        let Ok(head) = usize::try_from(head) else {
+            return false;
+        };
+        let bottom = head * self.width + column;
+        self.blocks(bottom, Some(band))
+            && self.algae_water(index).any(|water| {
+                water / self.width == index / self.width
+                    && (water % self.width < column) == (x < fx)
+            })
+            && (index..=bottom)
+                .step_by(self.width)
+                .all(|i| self.blocks(i, Some(band)))
+    }
+
+    /// Take hold of the face beside an upright shrimp whose food is above
+    /// its body. It turns onto the face like a crawler.
+    fn start_climb(&self, k: &Kind, c: &mut Creature) -> bool {
+        if c.fear > 0 {
             return false;
         }
         let Some((fx, fy)) = c.food.map(|i| self.food_centre(i)) else {
@@ -341,46 +417,216 @@ impl World {
         false
     }
 
-    /// A foraging shrimp (#370) climbs to food above it. Its tick on a
-    /// face, or taking hold of one: it eats
-    /// what it reaches, then steps (see [`World::climb`]). Returns whether
-    /// it holds a face still, which takes the rest of its tick.
-    pub(super) fn forage_climb(&mut self, k: &Kind, c: &mut Creature, hungry: bool) -> bool {
-        if !k.is_bottom_shrimp || (c.turn == 0 && !self.start_climb(k, c, hungry)) {
+    fn approach_film(&self, k: &Kind, c: &mut Creature) -> bool {
+        let Some(food) = c.food else {
+            return false;
+        };
+        let x = self
+            .climb_spot(k, c)
+            .unwrap_or_else(|| self.food_centre(food).0);
+        if self.step_toward(k, c, (x, c.y, k.top), true, false) == super::Move::Blocked {
+            c.ignore = c.food.take();
             return false;
         }
+        c.pitch = 0;
+        c.face_along(c.vx, 0);
+        true
+    }
+
+    /// Take hold of a plant the shrimp has swum to or approach nearby
+    /// side glass with edible film above it.
+    fn browse_nearby_surface(&self, k: &Kind, c: &mut Creature, surface_food: bool) -> bool {
+        let Some(body) = body(k, 0, c.x, c.y, self.width, self.height) else {
+            return false;
+        };
+        let sides = [
+            (body.x0.checked_sub(1), body.x0, -1, 0),
+            (
+                (body.x1 < self.width).then_some(body.x1),
+                self.width - body.x1,
+                1,
+                1,
+            ),
+        ];
+        let band = c.band();
+        for (column, gap, face, side) in sides {
+            let plant = column.is_some_and(|x| {
+                self.plant_count() != 0
+                    && (body.y0..body.y1).any(|y| {
+                        let i = y * self.width + x;
+                        self.plants.part(self.cells[i].material).is_some()
+                            && self.blocks(i, Some(band))
+                    })
+                    // Wait until it lifts off so it can still walk through planted terraces.
+                    && self.fits(k, 0, c.x, c.y + ONE, band)
+            });
+            let glass = gap <= 4
+                && (!surface_food || gap == 0)
+                && self.side_glass_algae()
+                    [body.y0.saturating_sub(12) / FIELD_SCALE..body.y0 / FIELD_SCALE]
+                    .iter()
+                    .any(|coat| coat[side] != 0 && k.graze[usize::from(coat[side] >> 4)] > 0);
+            if !(plant || glass) {
+                continue;
+            }
+            self.attach(k, c, (face, 0));
+            if c.turn != 0 {
+                (c.vx, c.vy) = (0, -k.cruise);
+                c.face_along(0, -1);
+                return true;
+            }
+            let half_width = k.w * ONE / 2;
+            let wall_x = if face < 0 {
+                half_width
+            } else {
+                i32::try_from(self.width).unwrap_or(0) * ONE - half_width
+            };
+            if glass
+                && self.step_toward(k, c, (wall_x, c.y, k.cruise), true, false)
+                    == super::Move::Moved
+            {
+                c.pitch = 0;
+                c.face_along(c.vx, 0);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Swim a short distance through water to the exposed face of a film.
+    /// At the landing point it touches the support and tries to turn onto it.
+    fn swim_to_film(&self, k: &Kind, c: &mut Creature) -> bool {
+        let Some(food) = c.food else {
+            return false;
+        };
+        let index = food as usize;
+        let (fx, fy) = self.food_centre(food);
+        let band = c.band();
+        if !self.edible_coat(k, index)
+            || dist(fx - c.x, fy - c.y) > SHRIMP_SWIM_REACH
+            || !self.blocks(index, Some(band))
+        {
+            return false;
+        }
+        let landing = self
+            .algae_water(index)
+            .filter_map(|water| {
+                let (wx, wy) = self.food_centre(u32::try_from(water).ok()?);
+                let (dx, dy) = ((wx - fx).signum(), (wy - fy).signum());
+                let x = fx + dx * (k.w + 1) * ONE / 2;
+                let y = fy + dy * (k.h + 1) * ONE / 2;
+                self.fits(k, 0, x, y, band).then_some((x, y, (-dx, -dy)))
+            })
+            .min_by_key(|&(x, y, _)| dist(x - c.x, y - c.y));
+        let Some((x, y, face)) = landing else {
+            return false;
+        };
+        let before = (c.x, c.y, c.turn, c.vx, c.vy);
+        let here = dist(x - c.x, y - c.y);
+        if c.turn != 0 {
+            // A nearby spot on the current face is a crawl away.
+            if here <= i64::from(k.w * ONE) {
+                return false;
+            }
+            self.let_go(k, c);
+            if c.turn != 0 {
+                return false;
+            }
+        }
+        if dist(x - c.x, y - c.y) <= i64::from(k.top) {
+            (c.x, c.y) = (x, y);
+            self.attach(k, c, face);
+            let (dx, dy) = face;
+            if FEET[usize::from(c.turn)] != face
+                || !self.supported(k, c.turn, c.x + dx * ONE, c.y + dy * ONE, band)
+            {
+                (c.x, c.y, c.turn, c.vx, c.vy) = before;
+                return false;
+            }
+            (c.vx, c.vy, c.pitch) = (0, 0, 0);
+            c.tz = z_of(band);
+            return true;
+        }
+        let old_velocity = (c.vx, c.vy);
+        if face == (0, 1) && c.y > y && !self.fits(k, 0, c.x + (x - c.x).signum() * ONE, c.y, band)
+        {
+            // Clear the lip vertically before trying to cross it.
+            (c.vx, c.vy) = (0, (y - c.y).max(-k.top));
+        } else {
+            super::steer(k, c, x, y, k.top, true);
+        }
+        self.apply_current(c, false);
+        // Slide up the lip of the destination if the direct approach hits
+        // it. A depth dodge around it would leave the perch unreachable.
+        let moved = self.try_move_with_slide(k, c, false, false);
+        if moved == super::Move::Moved && dist(x - c.x, y - c.y) < here {
+            c.tz = z_of(band);
+            self.update_swim_heading(k, c, old_velocity, super::TURN_SPEED);
+            true
+        } else {
+            (c.x, c.y, c.turn, c.vx, c.vy) = before;
+            false
+        }
+    }
+
+    /// Browse a surface or climb to food above the bed (#370).
+    /// Returns whether the shrimp used its tick swimming or on a face.
+    pub(super) fn forage_climb(
+        &mut self,
+        k: &Kind,
+        c: &mut Creature,
+        hungry: bool,
+        browsing: bool,
+        surface_food: bool,
+    ) -> bool {
+        if !k.is_bottom_shrimp {
+            return false;
+        }
+        if c.turn == 0 {
+            if surface_food && self.swim_to_film(k, c) {
+                return true;
+            }
+            let started_browsing = ((hungry || surface_food) && self.start_climb(k, c))
+                || (browsing && self.browse_nearby_surface(k, c, surface_food));
+            if !started_browsing {
+                return surface_food && self.approach_film(k, c);
+            }
+            if c.turn == 0 {
+                return true;
+            }
+        }
+        c.pitch = 0;
         if hungry && self.anything_to_eat(k) && self.eat(k, c) {
             c.food = None;
         }
-        self.climb(k, c, c.hungry());
-        c.turn != 0
+        self.climb(k, c, browsing)
     }
 
-    /// One tick of a shrimp on a face (`c.turn != 0`): fed, frightened or
-    /// out of food, it lets go and drifts down; otherwise it steps along the
-    /// face towards its food at its cruising pace, a step only where it
-    /// gets closer, so it never paces back and forth. With no step closer
-    /// and the food out of reach it gives that food up and lets go. A step
-    /// onto a top face turns it upright, a walker again.
-    pub(super) fn climb(&self, k: &Kind, c: &mut Creature, hungry: bool) {
-        if c.turn == 0 {
-            return;
-        }
-        if !hungry || c.fear > 0 {
+    /// Step closer to food along a face. Browsing shrimp keep exploring
+    /// the contour when they have eaten or cannot get closer. A shrimp
+    /// gives up the face when frightened, unsupported or done foraging.
+    fn climb(&self, k: &Kind, c: &mut Creature, browsing: bool) -> bool {
+        if c.fear > 0
+            || (!browsing && !c.hungry())
+            || !self.on_surface(k, c.turn, c.x, c.y, c.band())
+        {
             self.let_go(k, c);
-            return;
+            return c.turn != 0;
         }
-        if c.food.is_none() {
+        if c.food.is_none() && c.hungry() && !browsing {
             c.food = self.nearest_food(k, c);
         }
-        let Some((fx, fy)) = c.food.map(|i| self.food_centre(i)) else {
+        if c.food.is_none() && !browsing {
             self.let_go(k, c);
-            return;
-        };
+            return c.turn != 0;
+        }
         let interval = u64::try_from((ONE + k.cruise / 2) / k.cruise).unwrap_or(1);
         if !(self.tick + u64::from(c.id.0)).is_multiple_of(interval) {
-            return;
+            return true;
         }
+        let Some((fx, fy)) = c.food.map(|i| self.food_centre(i)) else {
+            return self.browse_contour(k, c);
+        };
         let (turn, band) = (c.turn, c.band());
         let here = dist(fx - c.x, fy - c.y);
         let step = [(0, -1), (1, 0), (-1, 0), (0, 1)]
@@ -392,9 +638,12 @@ impl World {
             })
             .min_by_key(|&(_, _, d)| d);
         let Some((dx, dy, _)) = step else {
+            if browsing {
+                return self.swim_to_film(k, c) || self.browse_contour(k, c);
+            }
             c.ignore = c.food.take();
             self.let_go(k, c);
-            return;
+            return c.turn != 0;
         };
         c.x += dx * ONE;
         c.y += dy * ONE;
@@ -415,6 +664,20 @@ impl World {
             c.y += fy * d;
         }
         c.face_along(c.vx, c.vy);
+        true
+    }
+
+    fn browse_contour(&self, k: &Kind, c: &mut Creature) -> bool {
+        let before = (c.x, c.y, c.turn);
+        self.crawl_step(k, c, None);
+        if (c.x, c.y, c.turn) != before {
+            return true;
+        }
+        if let Some(food) = c.food.take() {
+            c.ignore = Some(food);
+        }
+        self.let_go(k, c);
+        c.turn != 0
     }
 
     /// Turns a shrimp on a face upright where it is, shifted off the face
@@ -470,7 +733,10 @@ impl World {
     /// body's edge against the face, so it takes hold in the face's band.
     /// `None` for food it can reach from the bed, or on a top or under face.
     pub(super) fn climb_spot(&self, k: &Kind, c: &Creature) -> Option<i32> {
-        let i = c.food?;
+        self.food_climb_spot(k, c, c.food?).map(|(x, _)| x)
+    }
+
+    fn food_climb_spot(&self, k: &Kind, c: &Creature, i: u32) -> Option<(i32, u8)> {
         let (_, fy) = self.food_centre(i);
         if !k.is_bottom_shrimp || c.turn != 0 || fy >= c.y - extent(k, 0).1 * ONE / 2 - ONE {
             return None;
@@ -483,7 +749,7 @@ impl World {
         } else {
             col + i64::from(dx)
         };
-        Some(centre_of(col) - dx * ONE / 2 - dx * k.w * ONE / 2)
+        Some((centre_of(col) - dx * ONE / 2 - dx * k.w * ONE / 2, band))
     }
 
     /// The centre of food cell `i`, fixed point.
@@ -966,6 +1232,65 @@ pub(super) fn cursor_reach(k: &Kind) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Brush, MaterialTable, Rect, WorldConfig};
+
+    #[test]
+    fn browsing_shrimp_skips_high_film_on_a_floating_ledge() {
+        let mut w = World::new(
+            WorldConfig {
+                width: 96,
+                height: 160,
+                ..WorldConfig::default()
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        let rock = w.materials().id("rock").unwrap();
+        let sand = w.materials().id("sand").unwrap();
+        let detritus = w.materials().id("detritus").unwrap();
+        w.fill_rect(
+            Rect {
+                x0: 0,
+                y0: 154,
+                x1: 96,
+                y1: 160,
+            },
+            sand,
+            Brush::Replace,
+        )
+        .unwrap();
+        w.fill_rect(
+            Rect {
+                x0: 49,
+                y0: 50,
+                x1: 75,
+                y1: 55,
+            },
+            rock,
+            Brush::Replace,
+        )
+        .unwrap();
+        w.set_anchored(w.body_at(60, 52).unwrap(), true);
+        assert!(w.set_algae_coat(49, 52, 4));
+        let species = w.species().id("cherry_shrimp").unwrap();
+        let id = w.add_creature(species, 39, 152).unwrap();
+        let mut shrimp = w.creature(id).unwrap().clone();
+        let k = w.grown_kind(&shrimp).unwrap();
+        w.tick = SEARCH_EVERY - u64::from(id.0);
+
+        let film = 52 * 96 + 49;
+        assert_eq!(w.nearest_food(&k, &shrimp), Some(film));
+        assert!(!w.choose_surface_film(&k, &mut shrimp, true));
+        assert_eq!(shrimp.food, None);
+        assert_eq!(shrimp.ignore, None);
+
+        // A miss still picks ordinary food for a hungry browser in that tick.
+        w.set_cell(57, 153, detritus).unwrap();
+        w.tick(); // Register the food cell.
+        w.tick = SEARCH_EVERY - u64::from(id.0);
+        assert!(!w.choose_surface_film(&k, &mut shrimp, true));
+        assert_eq!(shrimp.food, Some(153 * 96 + 57));
+    }
 
     #[test]
     fn curious_interest_lasts_twenty_seconds_in_every_fifty_at_each_fishs_own_phase() {

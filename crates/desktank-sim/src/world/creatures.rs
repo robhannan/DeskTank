@@ -37,6 +37,8 @@
 //!   back a few cells on. Bottom dwellers that can swim but would rather
 //!   not (`swim_every`) take a short swim now and then, and burrowers
 //!   (`burrow_every`) dig into loose substrate: see [`bottom`].
+//!   Shrimp also browse raised surfaces, climbing or swimming to film
+//!   during staggered bouts.
 //! - **Attachment.** A surface crawler turns in quarter turns so its foot
 //!   (the sprite's bottom row) rests on the face it holds: the floor
 //!   upright, a wall on its side, a ceiling upside down. Its body box turns
@@ -291,7 +293,7 @@ pub struct Creature {
     /// Mirrored in its own frame (sprites are drawn facing right).
     facing_left: bool,
     /// Quarter turns clockwise (0..4): which way its foot points, see
-    /// [`FEET`]. Only surface crawlers turn.
+    /// [`FEET`]. Surface crawlers and climbing shrimp turn.
     turn: u8,
     /// Swim pitch in whole degrees, negative nose-up, positive nose-down.
     pitch: i8,
@@ -421,7 +423,7 @@ impl Creature {
 
     /// Quarter turns clockwise its sprite and body are rotated by, after
     /// mirroring: 0 upright (foot down), 1 foot left, 2 upside down, 3 foot
-    /// right. Only surface crawlers turn.
+    /// right. Surface crawlers and climbing shrimp turn.
     #[must_use]
     pub fn turn(&self) -> u8 {
         self.turn
@@ -1935,11 +1937,20 @@ impl World {
         let swim = self.swim(&k, c).filter(|_| c.food.is_none() && c.fear == 0);
         self.pursue(&k, c);
         self.startle(&k, c);
-        self.choose_food(&k, c, hungry);
+        let browsing = self.shrimp_browses(&k, c);
+        let surface_food = if browsing {
+            self.choose_surface_film(&k, c, hungry)
+        } else {
+            self.choose_food(&k, c, hungry);
+            false
+        };
         let mut sponge = self.sponge_graze_target(&k, c, hungry);
-        if sponge.is_none() && self.forage_climb(&k, c, hungry) {
-            c.pitch = 0;
+        if sponge.is_none() && self.forage_climb(&k, c, hungry, browsing, surface_food) {
             return (c.x, c.y, c.facing_left, c.turn) != before;
+        }
+        if k.is_bottom_shrimp && sponge.is_some() {
+            // Leave the contour to swim directly to the foam perch.
+            self.let_go(&k, c);
         }
         let (tx, ty, speed) = self.steering_target(&k, c, &mut sponge, &mut rng);
         // Hovering at the cursor (curious): it holds station, even
@@ -2258,7 +2269,7 @@ impl World {
                 self.food_on_hardscape(i, Some(c.band()))
                     && target == self.food_steering_target(k, c, i)
             });
-        let mut moved = self.try_move_with_slide(k, c, foraging);
+        let mut moved = self.try_move_with_slide(k, c, foraging, true);
         if moved == Move::Blocked
             && bottom_walking
             && matches!(
@@ -2350,10 +2361,14 @@ impl World {
     }
 
     fn edible_cell(&self, k: &Kind, index: usize) -> bool {
-        self.edible_material_cell(k, index)
-            || (self.algae.coat[index] != 0
-                && k.graze[usize::from(self.algae.coat[index] >> 4)] != 0
-                && self.algae_water(index).next().is_some())
+        self.edible_material_cell(k, index) || self.edible_coat(k, index)
+    }
+
+    fn edible_coat(&self, k: &Kind, index: usize) -> bool {
+        let coat = self.algae.coat[index];
+        coat != 0
+            && k.graze[usize::from(coat >> 4)] != 0
+            && self.algae_water(index).next().is_some()
     }
 
     fn edible_material_cell(&self, k: &Kind, index: usize) -> bool {
@@ -2417,10 +2432,16 @@ impl World {
     /// it can shift to, it holds still and heads for that band instead (see
     /// the module docs).
     fn try_move(&self, k: &Kind, c: &mut Creature) -> Move {
-        self.try_move_with_slide(k, c, false)
+        self.try_move_with_slide(k, c, false, true)
     }
 
-    fn try_move_with_slide(&self, k: &Kind, c: &mut Creature, foraging: bool) -> Move {
+    fn try_move_with_slide(
+        &self,
+        k: &Kind,
+        c: &mut Creature,
+        foraging: bool,
+        depth_dodge: bool,
+    ) -> Move {
         if (c.vx, c.vy) == (0, 0) {
             return Move::Moved;
         }
@@ -2458,7 +2479,7 @@ impl World {
             }
             // A walker's shelter route follows the bed in this band.
             // Try sliding along its support without dodging in depth.
-            if k.zone == Zone::Bottom && c.needs.action == needs::Action::Cover {
+            if !depth_dodge || (k.zone == Zone::Bottom && c.needs.action == needs::Action::Cover) {
                 continue;
             }
             // Blocked in this band: if the move is clear in a band it can
@@ -2815,12 +2836,26 @@ impl World {
 
     /// The nearest food cell `c` eats within [`FOOD_SENSE`], skipping the
     /// patch around the last cell it gave up on.
+    fn nearest_food(&self, k: &Kind, c: &Creature) -> Option<u32> {
+        self.search_food(k, c, None, true).0
+    }
+
+    /// During a browse, prefer reachable film above the given row. A hungry
+    /// shrimp also looks for ordinary food in the same scan as a fallback.
+    /// Returns the target and whether it is preferred film.
     #[allow(clippy::too_many_lines)] // chunk and per-cell search are one scan
     #[allow(clippy::many_single_char_names)] // cell maths
-    fn nearest_food(&self, k: &Kind, c: &Creature) -> Option<u32> {
+    fn search_food(
+        &self,
+        k: &Kind,
+        c: &Creature,
+        film_above: Option<i64>,
+        hungry: bool,
+    ) -> (Option<u32>, bool) {
         let (cx, cy) = (i64::from(c.x >> 8), i64::from(c.y >> 8));
         let sense2 = FOOD_SENSE * FOOD_SENSE;
-        let mut best: Option<(i64, u32)> = None;
+        // Sort preferred film first, then by distance and cell index.
+        let mut best: Option<(bool, i64, u32)> = None;
         // A fish blocked at the surface can otherwise flip between distant
         // cells of the same mat. Give it a stretch of wandering or following
         // loose food between leaf retries. Use the remembered row since a
@@ -2843,7 +2878,13 @@ impl World {
                 to_i64(i as usize / self.width),
             )
         });
+        let row_end = if hungry {
+            i64::MAX
+        } else {
+            film_above.unwrap_or(i64::MAX)
+        };
         for (ci, list) in self.life.food_lists().iter().enumerate() {
+            let list = if hungry { list.as_slice() } else { &[] };
             let film = k.grazes_algae.then(|| &self.algae.by_chunk[ci]);
             if list.is_empty() && film.is_none_or(std::collections::BTreeSet::is_empty) {
                 continue;
@@ -2855,13 +2896,16 @@ impl World {
                 (lo - v).max(v - hi).max(0)
             };
             let (gx, gy) = (gap(cx, b.x0, b.x1), gap(cy, b.y0, b.y1));
-            let limit = best.map_or(sense2, |(d, _)| d);
+            let limit = best
+                .filter(|(fallback, _, _)| !fallback || film_above.is_none())
+                .map_or(sense2, |(_, d, _)| d);
             if gx * gx + gy * gy > limit {
                 continue;
             }
             // The coat set is row-major: visit only its cells inside the
             // sensing square, a range per row, not every coated cell.
-            let rows = (cy - FOOD_SENSE).max(to_i64(b.y0))..(cy + FOOD_SENSE + 1).min(to_i64(b.y1));
+            let rows = (cy - FOOD_SENSE).max(to_i64(b.y0))
+                ..(cy + FOOD_SENSE + 1).min(to_i64(b.y1)).min(row_end);
             let x0 = (cx - FOOD_SENSE).max(to_i64(b.x0));
             let x1 = (cx + FOOD_SENSE + 1).min(to_i64(b.x1)).max(x0);
             let w = to_i64(self.width);
@@ -2873,9 +2917,6 @@ impl World {
                 })
             });
             for &i in list.iter().chain(coat) {
-                if !self.edible_cell(k, i as usize) {
-                    continue;
-                }
                 let (fx, fy) = (
                     to_i64(i as usize % self.width),
                     to_i64(i as usize / self.width),
@@ -2888,7 +2929,22 @@ impl World {
                     continue;
                 }
                 let d = (fx - cx).pow(2) + (fy - cy).pow(2);
-                if d > sense2 || best.is_some_and(|(bd, bi)| (d, i) >= (bd, bi)) {
+                let raised = film_above.is_some_and(|row| fy < row);
+                if d > sense2
+                    || best.is_some_and(|b| (!raised, d, i) >= b)
+                    || !self.edible_cell(k, i as usize)
+                {
+                    continue;
+                }
+                let raised_film = raised && self.edible_coat(k, i as usize);
+                let preferred = raised_film && self.reachable_browse_film(k, c, i);
+                if !preferred
+                    && (!hungry || (raised_film && !self.edible_material_cell(k, i as usize)))
+                {
+                    continue;
+                }
+                let key = (!preferred, d, i);
+                if best.is_some_and(|b| key >= b) {
                     continue;
                 }
                 if blocked_by_hardscape
@@ -2899,10 +2955,10 @@ impl World {
                 {
                     continue;
                 }
-                best = Some((d, i));
+                best = Some(key);
             }
         }
-        best.map(|(_, i)| i)
+        best.map_or((None, false), |(fallback, _, i)| (Some(i), !fallback))
     }
 
     fn food_on_hardscape(&self, food: u32, band: Option<u8>) -> bool {
