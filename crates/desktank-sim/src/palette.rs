@@ -169,6 +169,8 @@ pub enum PalettePathError {
 impl PalettePath {
     /// `build/substrate`: the loose substrate burrowers dig through.
     pub const SUBSTRATE: Self = Self { top: 1, sub: 0 };
+    /// `food/fish`: prepared food poured into the tank.
+    pub(crate) const FISH_FOOD: Self = Self { top: 3, sub: 0 };
 
     /// Every sub-category, in palette order.
     pub fn all() -> impl Iterator<Item = Self> {

@@ -2,6 +2,7 @@
 //! `.dSYM` instead of one per file).
 
 mod algae;
+mod banded_powder;
 mod blinker;
 mod bodies;
 mod breathing;

@@ -14,6 +14,7 @@ use crate::ecology::Ecology;
 use crate::grid::{Cell, Rect};
 use crate::hash::Fnv64;
 use crate::material::{GLUED_VARIANT_BIT, MAX_RUN, MaterialId, MaterialTable, MovementClass};
+use crate::palette::PalettePath;
 
 use crate::plants::{PlantSpeciesId, Propagule, plant_variant};
 use crate::rng::{chunk_stream, splitmix64};
@@ -74,6 +75,8 @@ pub const SLEEP_TICKS: u32 = TICKS_PER_SECOND;
 pub const LEVEL_REACH: usize = 32;
 /// Largest grid side, in cells.
 pub const MAX_SIDE: usize = 8192;
+/// Longest obstruction a loose particle can pass through in another band.
+const MAX_POWDER_PLANT_RUN: usize = 8;
 
 /// Parameters for a new world.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -196,6 +199,12 @@ struct Props {
     pops_into: Option<MaterialId>,
 }
 
+#[derive(Clone, Copy)]
+enum PowderDepth {
+    Substrate(u8),
+    Loose(u8),
+}
+
 /// Unknown IDs behave as immovable rock.
 const UNKNOWN: Props = Props {
     class: MovementClass::Solid,
@@ -247,6 +256,8 @@ pub struct World {
     banded_substrate: usize,
     /// Front bands for grains whose cell state is in use, such as aquasoil.
     substrate_fronts: BTreeMap<usize, u8>,
+    /// Single bands of non-substrate powder and floating food.
+    powder_bands: BTreeMap<usize, u8>,
     /// Full grains beneath nearer plant cells. The map allocates only on insertion.
     covered_substrate: BTreeMap<usize, (Cell, u8)>,
     algae: algae::Algae,
@@ -388,6 +399,7 @@ impl World {
             cells,
             banded_substrate: 0,
             substrate_fronts: BTreeMap::new(),
+            powder_bands: BTreeMap::new(),
             covered_substrate: BTreeMap::new(),
             algae: algae::Algae::new(width, height, chunks.len()),
             legacy_algae,
@@ -504,10 +516,12 @@ impl World {
     }
 
     /// Sets the depth band for new substrate, rigid bodies, ornaments,
-    /// plants and devices (0 at the front glass, clamped to the tank's depth).
+    /// plants, devices and food (0 at the front glass, clamped to the tank's depth).
     /// With `None`, substrate spans the full depth, bodies and plants derive
-    /// a band from their id and the seed, and devices lie at the back glass.
-    /// Built things keep their bands after settling, splitting and reloading.
+    /// a band from their id and the seed, devices lie at the back glass,
+    /// and food gets a band from the seed, tick and cell.
+    /// Built objects and substrate keep their bands as they settle. Loose
+    /// food can hop to an adjacent band when it has room to fall.
     /// [`crate::tools::Tools::set_active_band`] applies this setting per input
     /// event. Presets and scripts can set and clear it directly.
     pub fn set_build_band(&mut self, band: Option<u8>) {
@@ -537,6 +551,15 @@ impl World {
         Some(u8::try_from(cell.state).unwrap_or_default())
     }
 
+    /// The single depth band of the loose particle at grid index `i`, if any.
+    #[must_use]
+    pub fn powder_band(&self, i: usize) -> Option<u8> {
+        if self.powder_bands.is_empty() {
+            return None;
+        }
+        self.powder_bands.get(&i).copied()
+    }
+
     /// The grain and front band behind a plant at grid index `i`, if any.
     #[must_use]
     pub fn covered_substrate(&self, i: usize) -> Option<(Cell, u8)> {
@@ -559,11 +582,28 @@ impl World {
         self.creatures.loose[usize::from(material.0)]
     }
 
-    /// Replace one cell, discarding its substrate band.
+    fn can_band_powder(&self, material: MaterialId) -> bool {
+        matches!(
+            self.props[usize::from(material.0)].class,
+            MovementClass::Powder | MovementClass::Floating
+        ) && !self.is_substrate(material)
+    }
+
+    fn poured_band(&self, i: usize) -> u8 {
+        self.build_band.unwrap_or_else(|| {
+            // Use a different byte of the cell hash from its colour noise.
+            cell_hash(self.seed, self.tick, i).to_le_bytes()[1] % DEPTH_BANDS
+        })
+    }
+
+    /// Replace one cell, discarding its depth metadata.
     fn replace_cell(&mut self, i: usize, cell: Cell) {
         if self.banded_substrate != 0 && self.substrate_front_band(i).is_some_and(|b| b != 0) {
             self.substrate_fronts.remove(&i);
             self.banded_substrate -= 1;
+        }
+        if !self.powder_bands.is_empty() && self.can_band_powder(self.cells[i].material) {
+            self.powder_bands.remove(&i);
         }
         self.cells[i] = cell;
     }
@@ -593,6 +633,13 @@ impl World {
         if !self.substrate_fronts.is_empty() {
             h.write(b"substrate");
             for (&i, &band) in &self.substrate_fronts {
+                h.write(&(i as u64).to_le_bytes());
+                h.write(&[band]);
+            }
+        }
+        if !self.powder_bands.is_empty() {
+            h.write(b"loose powder bands");
+            for (&i, &band) in &self.powder_bands {
                 h.write(&(i as u64).to_le_bytes());
                 h.write(&[band]);
             }
@@ -855,7 +902,7 @@ impl World {
         self.update_rafts();
         // Even ticks sweep rows left to right, odd ticks right to left.
         let rightward = self.tick.is_multiple_of(2);
-        if self.banded_substrate == 0 {
+        if self.banded_substrate == 0 && self.powder_bands.is_empty() {
             self.fall::<false>(rightward);
         } else {
             self.fall::<true>(rightward);
@@ -948,6 +995,10 @@ impl World {
             && self.is_substrate(material)
         {
             self.mark_banded_substrate(i, band);
+        } else if self.can_band_powder(material)
+            && self.materials.get(material).and_then(|m| m.palette) == Some(PalettePath::FISH_FOOD)
+        {
+            self.powder_bands.insert(i, self.poured_band(i));
         }
     }
 
@@ -971,6 +1022,7 @@ impl World {
             self.plant_removed(old.state);
         }
         let mut cell = Cell::new(material, variant(self.seed, self.tick, i));
+        let mut powder_band = None;
         if self.props[usize::from(material.0)].class == MovementClass::Rigid {
             if Some(material) == self.driftwood {
                 // Fresh driftwood starts dry (wetness 0 in bits 1..7).
@@ -988,6 +1040,9 @@ impl World {
                 0 => {
                     if let Some(dead) = self.plants.dead() {
                         cell.material = dead;
+                        // A rejected new plant has no id to derive a band from.
+                        powder_band =
+                            Some(self.plant_band_at(i).unwrap_or_else(|| self.poured_band(i)));
                     }
                 }
                 id => {
@@ -998,6 +1053,11 @@ impl World {
         }
         self.write_coat(i, 0);
         self.replace_cell(i, cell);
+        if let Some(band) = powder_band
+            && self.can_band_powder(cell.material)
+        {
+            self.powder_bands.insert(i, band);
+        }
         self.mark_changed(x, y);
         if removes_ornament {
             self.remove_ornament(old.state);
@@ -1040,7 +1100,7 @@ impl World {
             (Pass::Fall, MovementClass::Liquid) => {
                 self.flow(x, y, ci, p.density, p.dispersion, 1);
             }
-            (Pass::Fall, MovementClass::Floating) => self.floating(x, y, ci, cell, p),
+            (Pass::Fall, MovementClass::Floating) => self.floating::<BANDED>(x, y, ci, cell, p),
             (Pass::Rise, MovementClass::Buoyant) => {
                 if let Some(into) = p.pops_into
                     && self.pops(x, y, into)
@@ -1110,16 +1170,36 @@ impl World {
         falling: bool,
     ) -> Option<usize> {
         let j = self.at(x, y, dx, dy)?;
+        self.can_displace(j, density, falling).then_some(j)
+    }
+
+    #[inline]
+    fn can_displace(&self, j: usize, density: f32, falling: bool) -> bool {
         let p = self.props[usize::from(self.cells[j].material.0)];
         let lighter_way = if falling {
             p.density < density
         } else {
             p.density > density
         };
-        (p.class.is_displaceable() && lighter_way).then_some(j)
+        p.class.is_displaceable() && lighter_way
     }
 
     fn swap(&mut self, i: usize, j: usize) {
+        if !self.powder_bands.is_empty() {
+            let a = if self.can_band_powder(self.cells[i].material) {
+                self.powder_bands.remove(&i)
+            } else {
+                None
+            };
+            if self.can_band_powder(self.cells[j].material)
+                && let Some(b) = self.powder_bands.remove(&j)
+            {
+                self.powder_bands.insert(i, b);
+            }
+            if let Some(a) = a {
+                self.powder_bands.insert(j, a);
+            }
+        }
         if self.is_rigid(i) || self.is_rigid(j) {
             self.swap_masks(i, j);
         }
@@ -1159,9 +1239,8 @@ impl World {
         }
     }
 
-    /// A powder can fall into fluid as before. A front substrate grain can
-    /// also fall through a rear grain, whether straight down or along its
-    /// normal angle of repose. Sideways clearance still requires fluid.
+    /// Where a powder can fall or slide down a diagonal. Sideways clearance
+    /// still requires fluid.
     #[inline]
     fn powder_drop<const BANDED: bool>(
         &self,
@@ -1169,17 +1248,58 @@ impl World {
         y: usize,
         dx: isize,
         density: f32,
-        band: Option<u8>,
+        depth: Option<PowderDepth>,
     ) -> Option<usize> {
-        if BANDED
-            && let Some(band) = band
-            && let Some(j) = self.at(x, y, dx, 1)
-            && let Some(below) = self.substrate_front_band(j)
-            && band < below
+        let j = self.at(x, y, dx, 1)?;
+        if self.can_displace(j, density, true) {
+            return Some(j);
+        }
+        if !BANDED {
+            return None;
+        }
+        self.powder_drop_through(j, density, depth?)
+    }
+
+    fn powder_drop_through(&self, j: usize, density: f32, depth: PowderDepth) -> Option<usize> {
+        let band = match depth {
+            PowderDepth::Substrate(band) | PowderDepth::Loose(band) => band,
+        };
+        if self
+            .substrate_front_band(j)
+            .is_some_and(|front| front > band)
         {
             return Some(j);
         }
-        self.enterable(x, y, dx, 1, density, true)
+        if matches!(depth, PowderDepth::Loose(_)) {
+            if self.powder_band(j).is_some_and(|other| other > band) {
+                return Some(j);
+            }
+            return self.powder_drop_past_plants(j, density, band);
+        }
+        None
+    }
+
+    /// Look below a short column of plants in other bands for a liquid
+    /// landing cell. A grain covered by a plant can still block the way.
+    fn powder_drop_past_plants(&self, mut j: usize, density: f32, band: u8) -> Option<usize> {
+        let mut plant = None;
+        for _ in 0..MAX_POWDER_PLANT_RUN {
+            if self
+                .plant_band_with(j, &mut plant)
+                .is_none_or(|b| b == band)
+                || self
+                    .covered_substrate(j)
+                    .is_some_and(|(_, front)| front <= band)
+            {
+                return None;
+            }
+            j += self.width;
+            let p = self.props[usize::from(self.cells.get(j)?.material.0)];
+            if p.class.is_displaceable() {
+                return (p.density < density).then_some(j);
+            }
+        }
+        None
     }
 
     /// Powder: fall; else slide down a diagonal (random order); else, if
@@ -1194,18 +1314,29 @@ impl World {
         run_k: u32,
     ) {
         let i = y * self.width + x;
-        let band = if BANDED {
+        let directly_below = self.at(x, y, 0, 1);
+        if let Some(j) = directly_below
+            && self.can_displace(j, density, true)
+        {
+            self.swap_powder::<BANDED>(i, j);
+            return;
+        }
+        let depth = if BANDED {
             self.substrate_front_band(i)
+                .map(PowderDepth::Substrate)
+                .or_else(|| self.powder_band(i).map(PowderDepth::Loose))
         } else {
             None
         };
-        if let Some(j) = self.powder_drop::<BANDED>(x, y, 0, density, band) {
+        if let Some((j, depth)) = directly_below.zip(depth)
+            && let Some(j) = self.powder_drop_through(j, density, depth)
+        {
             self.swap_powder::<BANDED>(i, j);
             return;
         }
         let first = self.coin(ci);
         for d in [first, -first] {
-            if let Some(j) = self.powder_drop::<BANDED>(x, y, d, density, band) {
+            if let Some(j) = self.powder_drop::<BANDED>(x, y, d, density, depth) {
                 self.swap_powder::<BANDED>(i, j);
                 return;
             }
@@ -1224,7 +1355,7 @@ impl World {
                     break;
                 }
                 if self
-                    .powder_drop::<BANDED>(x, y, d * r, density, band)
+                    .powder_drop::<BANDED>(x, y, d * r, density, depth)
                     .is_some()
                 {
                     self.swap_powder::<BANDED>(i, side);
@@ -1232,11 +1363,27 @@ impl World {
                 }
             }
         }
+        if let Some((j, PowderDepth::Loose(band))) = directly_below.zip(depth) {
+            let drop = |band: u8| {
+                self.powder_drop_through(j, density, PowderDepth::Loose(band))
+                    .map(|j| (band, j))
+            };
+            let front = band.checked_sub(1).and_then(drop);
+            let back = (band + 1 < DEPTH_BANDS).then(|| drop(band + 1)).flatten();
+            let hop = match (front, back) {
+                (Some(_), Some(_)) if self.coin(ci) > 0 => back,
+                _ => front.or(back),
+            };
+            if let Some((next_band, j)) = hop {
+                self.powder_bands.insert(i, next_band);
+                self.swap_powder::<BANDED>(i, j);
+            }
+        }
     }
 
     #[inline]
     fn swap_powder<const BANDED: bool>(&mut self, i: usize, j: usize) {
-        if BANDED {
+        if BANDED && self.banded_substrate != 0 {
             self.swap_substrate(i, j);
         } else {
             self.swap(i, j);
@@ -1290,9 +1437,20 @@ impl World {
     /// Floating: while the timer runs it falls through lighter fluids and
     /// rises through heavier ones at its `float_density`; resting counts the
     /// timer up. Once it reaches `float_ticks` it moves as a powder.
-    fn floating(&mut self, x: usize, y: usize, ci: usize, cell: Cell, p: Props) {
+    fn floating<const BANDED: bool>(
+        &mut self,
+        x: usize,
+        y: usize,
+        ci: usize,
+        cell: Cell,
+        p: Props,
+    ) {
         if cell.state >= p.float_ticks {
-            self.powder::<false>(x, y, ci, p.density, p.run_k);
+            if BANDED && self.powder_band(y * self.width + x).is_some() {
+                self.powder::<true>(x, y, ci, p.density, p.run_k);
+            } else {
+                self.powder::<false>(x, y, ci, p.density, p.run_k);
+            }
             return;
         }
         let i = y * self.width + x;
@@ -1342,9 +1500,23 @@ impl World {
             y1: y + 1,
         };
         self.chunks[own].changed_next = self.chunks[own].changed_next.union(point);
+        // A changed landing cell or a plant in the run can unblock a
+        // particle more than one row above this change.
+        let mut top = y.saturating_sub(1);
+        if !self.powder_bands.is_empty() {
+            let limit = y.saturating_sub(MAX_POWDER_PLANT_RUN + 1);
+            while top > limit
+                && self
+                    .plants
+                    .part(self.cells[top * self.width + x].material)
+                    .is_some()
+            {
+                top -= 1;
+            }
+        }
         let reach = Rect {
             x0: x.saturating_sub(self.reach_x),
-            y0: y.saturating_sub(1),
+            y0: top,
             x1: (x + self.reach_x + 1).min(self.width),
             y1: (y + 2).min(self.height),
         };
@@ -1425,7 +1597,11 @@ pub(super) fn water_rows(height: usize, level: f32) -> usize {
 
 /// Colour-noise byte for a new cell, from the seed, tick and position.
 fn variant(seed: u64, tick: u64, index: usize) -> u8 {
-    splitmix64(seed ^ splitmix64(tick ^ ((index as u64) << 20))).to_le_bytes()[0]
+    cell_hash(seed, tick, index).to_le_bytes()[0]
+}
+
+fn cell_hash(seed: u64, tick: u64, index: usize) -> u64 {
+    splitmix64(seed ^ splitmix64(tick ^ ((index as u64) << 20)))
 }
 
 #[cfg(test)]
