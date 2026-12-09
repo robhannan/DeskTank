@@ -169,7 +169,7 @@ impl Touch {
         {
             self.edge = Some(EdgeTouch {
                 edges,
-                id,
+                first_id: Some(id),
                 start: point,
                 down_at: at,
                 density,
@@ -198,11 +198,15 @@ impl Touch {
         }
         if let Some(edge) = &mut self.edge
             && let TouchEvent::Move { id, point } | TouchEvent::Up { id, point } = event
-            && id == edge.id
+            && edge.first_id == Some(id)
         {
             edge.track(point, at);
-            if matches!(event, TouchEvent::Up { .. }) && edge.quick_swipe(point, at) {
-                self.mode = Mode::Done;
+            if matches!(event, TouchEvent::Up { .. }) {
+                // Android can reuse the pointer ID while another contact is down.
+                edge.first_id = None;
+                if edge.quick_swipe(point, at) {
+                    self.mode = Mode::Done;
+                }
             }
         }
         // An input event may be queued across a deadline while the render
@@ -458,7 +462,7 @@ pub struct GestureEdges {
 #[derive(Debug)]
 struct EdgeTouch {
     edges: GestureEdges,
-    id: PointerId,
+    first_id: Option<PointerId>,
     start: Point,
     down_at: Duration,
     density: f64,
@@ -1549,6 +1553,38 @@ mod tests {
                 Release(Secondary),
                 Leave
             ]
+        );
+    }
+
+    #[test]
+    fn a_reused_pointer_id_does_not_inherit_the_edge_fingers_motion() {
+        let mut tank = EdgeTank::default();
+        let start = (30.0, 1000.0);
+        let middle = (200.0, 1000.0);
+        let next = (400.0, 1000.0);
+        assert_eq!(tank.send(down(1, start), 100), []);
+        assert_eq!(tank.send(down(2, middle), 120), []);
+        assert_eq!(
+            tank.send(
+                TouchEvent::Up {
+                    id: 1,
+                    point: start
+                },
+                130
+            ),
+            []
+        );
+        assert_eq!(tank.send(down(1, next), 140), []);
+        assert_eq!(tank.send(TouchEvent::Up { id: 1, point: next }, 150), []);
+        assert_eq!(
+            tank.send(
+                TouchEvent::Up {
+                    id: 2,
+                    point: middle
+                },
+                160
+            ),
+            [Press(Secondary, (300.0, 1000.0)), Release(Secondary), Leave]
         );
     }
 
