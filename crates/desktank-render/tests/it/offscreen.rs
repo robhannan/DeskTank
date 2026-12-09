@@ -3761,6 +3761,178 @@ fn substrate_bands_cue_depth_and_follow_building_visibility() {
     }
 }
 
+fn powder_test_world() -> World {
+    World::new(
+        WorldConfig {
+            width: 80,
+            height: 48,
+            seed: 7,
+            water_level: 1.0,
+        },
+        MaterialTable::builtin().unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn banded_debris_draws_behind_nearer_plant_art() {
+    use desktank_render::FrontBands::{Ghost, Hide};
+    use desktank_sim::{PlantStage, Rect};
+
+    let mut bare = powder_test_world();
+    let soil = bare.materials().id("aquasoil").unwrap();
+    let water = bare.materials().id("water").unwrap();
+    let stem = bare.materials().id("stem").unwrap();
+    let dead = bare.materials().id("dead_plant").unwrap();
+    bare.fill_rect(
+        Rect {
+            x0: 0,
+            x1: 80,
+            y0: 40,
+            y1: 48,
+        },
+        soil,
+        Brush::Replace,
+    )
+    .unwrap();
+    // One plant in both worlds so the plant cap can produce banded debris
+    // at the same positions and with the same variants as raw dead matter.
+    bare.set_cell(4, 39, stem).unwrap();
+    let mut planted = bare.clone();
+    let sword = planted.plant_species().id("amazon_sword").unwrap();
+    planted.set_build_band(Some(2));
+    planted
+        .place_plant(sword, PlantStage::Mature, 40, 39, false)
+        .unwrap()
+        .unwrap();
+    let debris_cells: Vec<_> = (1..40)
+        .flat_map(|y| (28..53).map(move |x| (x, y)))
+        .filter(|&(x, y)| planted.cell(x, y).unwrap().material == water)
+        .collect();
+    let with_debris = |mut world: World, band: Option<u8>| {
+        world.set_plant_cap(world.plant_count());
+        world.set_build_band(band);
+        for &(x, y) in &debris_cells {
+            world.set_cell(x, y, band.map_or(dead, |_| stem)).unwrap();
+            assert_eq!(world.powder_band(y * 80 + x), band);
+        }
+        world
+    };
+
+    let size = (320, 192);
+    for split_grid in [false, true] {
+        let Some(gpu) = gpu_with(GpuOptions {
+            split_grid: Some(split_grid),
+            ..GpuOptions::default()
+        }) else {
+            return;
+        };
+        let draw = |world, mode| {
+            let mut tank = Tank::new(world, TankConfig::default());
+            tank.set_sway(false);
+            tank.set_building(mode);
+            render_sized(gpu, &mut tank, wgpu::TextureFormat::Rgba8Unorm, size)
+        };
+        let empty = draw(bare.clone(), None);
+        let sword_only = draw(planted.clone(), None);
+        let rear_only = draw(with_debris(bare.clone(), Some(7)), None);
+        let rear = with_debris(planted.clone(), Some(7));
+        let behind = draw(rear.clone(), None);
+        let revealed = draw(rear.clone(), Some(building(7, Hide)));
+        let ghosted = draw(rear, Some(building(7, Ghost)));
+        let near = draw(with_debris(planted.clone(), Some(0)), None);
+        let raw = with_debris(planted.clone(), None);
+        let unbanded = draw(raw.clone(), None);
+        let raw_only = draw(with_debris(bare.clone(), None), None);
+        let raw_hidden = draw(raw, Some(building(7, Hide)));
+        let sample = |img: &[u8], x, y| px_at(img, size.0, x, y);
+        let mut pixels = debris_cells.iter().flat_map(|&(x, y)| {
+            let x = u32::try_from(x).unwrap() * 4;
+            let y = u32::try_from(y).unwrap() * 4;
+            (y..y + 4).flat_map(move |py| (x..x + 4).map(move |px| (px, py)))
+        });
+        assert!(
+            pixels.clone().any(|(x, y)| {
+                let leaf = sample(&sword_only, x, y);
+                let dust = sample(&rear_only, x, y);
+                leaf != sample(&empty, x, y)
+                    && dust != sample(&empty, x, y)
+                    && dust != leaf
+                    && sample(&behind, x, y) == leaf
+                    && sample(&revealed, x, y) == dust
+                    && between(sample(&ghosted, x, y), leaf, dust)
+                    && sample(&near, x, y) == sample(&unbanded, x, y)
+                    && sample(&unbanded, x, y) != leaf
+            }),
+            "split={split_grid}: the blade covers rear debris and fades over it under building"
+        );
+        assert!(
+            pixels
+                .clone()
+                .all(|(x, y)| { sample(&unbanded, x, y) == sample(&raw_hidden, x, y) }),
+            "split={split_grid}: building does not fade unbanded debris"
+        );
+        assert!(
+            pixels.any(|(x, y)| {
+                sample(&behind, x, y) == sample(&rear_only, x, y)
+                    && sample(&rear_only, x, y) != sample(&raw_only, x, y)
+            }),
+            "split={split_grid}: exposed rear debris has depth haze"
+        );
+    }
+}
+
+#[test]
+fn banded_food_fades_in_building_mode_and_occludes_only_farther_sprites() {
+    use desktank_render::FrontBands::{Ghost, Hide};
+    let size = (320, 192);
+    let mut water = powder_test_world();
+    water.set_build_band(Some(4));
+    let mut food = water.clone();
+    let pellets = food.materials().id("sinking_pellet").unwrap();
+    food.paint(40, 24, 12, pellets, Brush::Replace).unwrap();
+    let with_fish = |band| {
+        let mut world = food.clone();
+        let tetra = world.species().id("neon_tetra").unwrap();
+        assert!((0..64).any(|_| {
+            let id = world.add_creature(tetra, 40, 24).unwrap();
+            if world.creature(id).unwrap().band() == band {
+                return true;
+            }
+            world.remove_creature(id);
+            false
+        }));
+        world
+    };
+
+    for split_grid in [false, true] {
+        let Some(gpu) = gpu_with(GpuOptions {
+            split_grid: Some(split_grid),
+            ..GpuOptions::default()
+        }) else {
+            return;
+        };
+        let draw = |world, mode| {
+            let mut tank = Tank::new(world, TankConfig::default());
+            tank.set_building(mode);
+            render_sized(gpu, &mut tank, wgpu::TextureFormat::Rgba8Unorm, size)
+        };
+        let empty = draw(water.clone(), None);
+        let pellets = draw(food.clone(), None);
+        assert!(max_diff(&draw(with_fish(1), None), &pellets) > 8);
+        let rear_fish = with_fish(7);
+        assert_eq!(draw(rear_fish.clone(), None), pellets);
+        let hide = Some(building(7, Hide));
+        let hidden = draw(food.clone(), hide);
+        assert!(max_diff(&draw(rear_fish, hide), &hidden) > 8);
+        let ghosted = draw(food.clone(), Some(building(7, Ghost)));
+        let sample = |img: &[u8]| px_at(img, size.0, 160, 96);
+        assert!(max_diff(&sample(&hidden), &sample(&empty)) <= 16);
+        assert!(between(sample(&ghosted), sample(&hidden), sample(&pellets)));
+        assert_eq!(draw(food.clone(), Some(building(4, Hide))), pellets);
+    }
+}
+
 fn half_buried_tank(bed: Option<u8>, rock: Option<u8>) -> Tank {
     use desktank_sim::Rect;
     let mut world = World::new(

@@ -535,8 +535,9 @@ impl World {
     /// Packs the renderer's depth texture, row by row in the clipped
     /// rectangle. Plant cells hold their band. Rigid cells hold their
     /// front band plus [`DEPTH_BANDS`]. Substrate holds its front band
-    /// plus twice [`DEPTH_BANDS`]. All other cells hold zero.
-    /// Returns whether the rectangle contains any of those three cell types.
+    /// plus twice [`DEPTH_BANDS`]. Banded loose powder holds its single band
+    /// plus three times [`DEPTH_BANDS`]. All other cells hold zero.
+    /// Returns whether the rectangle contains any depth-tagged cells.
     pub fn render_bands(&self, r: Rect, out: &mut Vec<u8>) -> bool {
         self.pack_bands(r, out, true)
     }
@@ -555,6 +556,7 @@ impl World {
                         if terrain {
                             self.substrate_front_band(i)
                                 .map(|band| 2 * DEPTH_BANDS + band)
+                                .or_else(|| self.powder_band(i).map(|band| 3 * DEPTH_BANDS + band))
                         } else {
                             None
                         }
