@@ -1,0 +1,52 @@
+# Shrimp on the front and back panes (#619): red cherry shrimp (males,
+# females and berried females) and Amano shrimp over a sand bed. Each crawls the glass in its own trip window, the female
+# drawn larger than the male and the berried one with eggs, from below on
+# the front pane and from above on the back pane.
+ticks = 2100
+
+[world]
+water_level = 0.92
+
+[[pour]]
+repeat = 42
+x = 0
+y = 98
+dx = 4
+radius = 15
+material = "sand"
+brush = "replace"
+
+[[creature]]
+species = "cherry_shrimp"
+x = 10
+y = 94
+count = 3
+dx = 8
+sex = "male"
+morph = "red"
+
+[[creature]]
+species = "cherry_shrimp"
+x = 40
+y = 94
+count = 3
+dx = 8
+sex = "female"
+morph = "red"
+
+[[creature]]
+species = "cherry_shrimp"
+x = 70
+y = 94
+count = 3
+dx = 8
+sex = "female"
+morph = "red"
+carrying_days = 20.0
+
+[[creature]]
+species = "amano_shrimp"
+x = 100
+y = 94
+count = 6
+dx = 9
