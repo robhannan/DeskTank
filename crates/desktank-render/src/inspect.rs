@@ -327,7 +327,7 @@ impl InspectCard {
         if let LiveReadings::Creature(_, now) = &readings {
             let shown = self.steady(world.tick_count(), *now);
             if let Some(field) = live.fields.iter_mut().find(|f| f.0 == ACTIVITY_LABEL) {
-                field.1 = shown.label().to_owned();
+                shown.label().clone_into(&mut field.1);
             }
         }
         self.read_trends(world, what, readings, &mut live);
