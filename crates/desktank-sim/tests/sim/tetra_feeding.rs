@@ -17,6 +17,9 @@ use desktank_sim::{
 const FISH: usize = 6;
 const DROP_Y: i64 = 2;
 const WARMUP: u32 = 12 * TICKS_PER_SECOND;
+// Keep food movement and steering at their usual speed while advancing
+// satiety across multiple meals in a short test.
+const FEEDING_TIME_RATIO: f32 = 15.0;
 const EARLY: u32 = 2 * TICKS_PER_SECOND;
 const BITE_WINDOW: u32 = 10 * TICKS_PER_SECOND;
 
@@ -32,7 +35,7 @@ fn school(seed: u64) -> (World, Vec<CreatureId>) {
     )
     .unwrap();
     let tetra = world.species().id("neon_tetra").unwrap();
-    let ids = (0..6_i64)
+    let ids: Vec<_> = (0..6_i64)
         .map(|i| {
             world
                 .add_creature(tetra, 64 + 6 * i, 39 + 5 * (i % 3))
@@ -40,12 +43,10 @@ fn school(seed: u64) -> (World, Vec<CreatureId>) {
         })
         .collect();
     // Begin the repeated feeding trials with a hungry school.
-    world.set_time_ratio(desktank_sim::MAX_TIME_RATIO);
-    for _ in 0..18 {
-        world.tick();
+    for &id in &ids {
+        assert!(world.set_creature_satiety(id, 0));
     }
-    world.set_time_ratio(1.0);
-    for _ in 18..WARMUP {
+    for _ in 0..WARMUP {
         world.tick();
     }
     (world, ids)
@@ -118,6 +119,7 @@ fn runs(seeds: u64, flakes: usize, seconds: u32) -> Vec<Vec<Flake>> {
     (1..=seeds)
         .map(|seed| {
             let (mut world, ids) = school(seed);
+            world.set_time_ratio(FEEDING_TIME_RATIO);
             (0..flakes)
                 .map(|n| feed(&mut world, &ids, drop_x(n), seconds))
                 .collect()
@@ -208,7 +210,8 @@ fn after_a_long_wait_everyone_is_hungry_again_and_goes() {
     let (quick, _) = approach_after(&runs(12, 8, 15));
     let long = runs(12, 6, 90);
     let (after_meal, otherwise) = approach_after(&long);
-    // A bite lasts about half a minute: after 90 s nobody is held back.
+    // At 15×, 90 s advances satiety by 22½ minutes of life, long enough
+    // for a flake's worth of satiety to wear off.
     assert!(
         after_meal + 0.1 >= otherwise,
         "{after_meal:.2} vs {otherwise:.2}"

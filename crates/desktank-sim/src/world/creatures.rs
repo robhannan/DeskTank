@@ -133,20 +133,23 @@ pub const MAX_CREATURE_CAP: usize = 128;
 
 /// One cell in fixed point.
 const ONE: i32 = 256;
-/// Satiety a full creature has, in ticks (2 minutes).
-#[allow(clippy::cast_possible_truncation)] // 2400
-const FULL: u16 = 120 * TICKS_PER_SECOND as u16;
-/// Satiety one food cell gives, in ticks (30 seconds). A creature is hungry
+/// Satiety a full creature has, in life ticks (30 minutes at ratio 1).
+#[allow(clippy::cast_possible_truncation)] // 20 ticks/s, 36,000 ticks total
+const FULL: u16 = 30 * 60 * TICKS_PER_SECOND as u16;
+/// Satiety one food cell gives, in life ticks (7½ minutes). A creature is hungry
 /// while another bite fits.
-#[allow(clippy::cast_possible_truncation)] // 600
-const BITE: u16 = 30 * TICKS_PER_SECOND as u16;
+const BITE: u16 = FULL / 4;
+/// Satiety from a full grazing or scavenging bite (30 seconds of life).
+#[allow(clippy::cast_possible_truncation)] // 600 ticks
+const GRAZE_BITE: u16 = 30 * TICKS_PER_SECOND as u16;
 /// A hungry creature looks for closer food every this many ticks.
 const SEARCH_EVERY: u64 = 10;
 /// The most rows a bottom walker climbs onto the bed of the band behind its
 /// own: the step of a layered bank is a band's rows of grain, 10 to 13 in
 /// the default tank.
 const BAND_CLIMB: i32 = 16;
-/// Slower searches for food behind obstacles after giving up on a meal.
+/// World ticks between searches for food behind obstacles after giving up
+/// on a meal.
 const FOOD_RETRY_EVERY: u64 = 5 * TICKS_PER_SECOND as u64;
 /// How far a creature notices food, in cells.
 const FOOD_SENSE: i64 = 160;
@@ -193,9 +196,9 @@ const DODGE_TICKS: u16 = TICKS_PER_SECOND as u16;
 /// Ticks a crawler foraging for food may go without getting any closer to
 /// it before it may take its scheduled swim there (10 s).
 const FORAGE_SWIM_AFTER: u32 = 10 * TICKS_PER_SECOND;
-/// Ticks without getting closer before a foraging crawler gives that food up
-/// and goes back to grazing (60 s: longer than the way round a tall rock,
-/// which only gets closer on the far side).
+/// World ticks without getting closer before a foraging crawler gives that
+/// food up and goes back to grazing. A minute gives it time to go around a
+/// tall rock, where it only gets closer on the far side.
 const FORAGE_GIVE_UP: u32 = 60 * TICKS_PER_SECOND;
 
 /// What [`World::try_move`] did.
@@ -309,8 +312,8 @@ pub struct Creature {
     eaten: u32,
     /// Ticks lived (T9).
     age: u32,
-    /// Ticks of growth towards maturity: a tick a tick while well fed,
-    /// slower or not at all while hungry; at most the species' maturity.
+    /// Ticks of growth towards maturity, at most the species' maturity.
+    /// Growth slows or stops when the energy reserve is low.
     growth: u32,
     /// Stored energy in ticks, at most [`ENERGY_RESERVE`]; it starves at 0.
     energy: u32,
@@ -1526,7 +1529,7 @@ impl World {
                 dodging: c.dodging,
                 stray,
                 retarget: c.retarget,
-                satiety: c.satiety,
+                satiety: c.satiety.min(FULL),
                 food: c.food,
                 ignore: c.ignore,
                 facing_left: c.facing_left,
@@ -2777,7 +2780,7 @@ impl World {
             self.graze_plant(cell.state);
         }
         self.write_cell(x, y, to, &mut None);
-        Self::feed_bite(c, 100);
+        Self::feed_bite(c, BITE, 100);
     }
 
     fn graze_algae(&mut self, k: &Kind, reach: Rect, c: &mut Creature) -> bool {
@@ -2794,7 +2797,7 @@ impl World {
                             .any(|j| reach.contains(j % self.width, j / self.width))
                     {
                         self.write_coat(i, nibble_film(coat, percent));
-                        Self::feed_bite(c, percent);
+                        Self::feed_bite(c, GRAZE_BITE, percent);
                         return true;
                     }
                 }
@@ -2803,12 +2806,12 @@ impl World {
         self.graze_glass(k, reach, c)
     }
 
-    /// A bite of `percent` of a full one: the satiety and energy it gives.
-    fn feed_bite(c: &mut Creature, percent: u8) {
+    /// Scales the bite's satiety and standard bite energy by `percent`.
+    fn feed_bite(c: &mut Creature, satiety: u16, percent: u8) {
         let part = |full: u32| (full * u32::from(percent) / 100).max(1);
         c.satiety = c
             .satiety
-            .saturating_add(u16::try_from(part(u32::from(BITE))).unwrap_or(BITE))
+            .saturating_add(u16::try_from(part(u32::from(satiety))).unwrap_or(satiety))
             .min(FULL);
         c.energy = c
             .energy
@@ -2857,7 +2860,7 @@ impl World {
                 *film = nibble_film(old, percent);
                 let new = *film;
                 self.algae.glass_changed((old, new));
-                Self::feed_bite(c, percent);
+                Self::feed_bite(c, GRAZE_BITE, percent);
                 return true;
             }
         }
@@ -2894,9 +2897,7 @@ impl World {
         let Some(dev_id) = hit else {
             return false;
         };
-        c.satiety = c.satiety.saturating_add(BITE / 2).min(FULL);
-        c.energy = c.energy.saturating_add(BITE_ENERGY / 2).min(ENERGY_RESERVE);
-        c.eaten += 1;
+        Self::feed_bite(c, GRAZE_BITE, 50);
         if self.add_device_load(dev_id, -SPONGE_GRAZE_CLEAN) {
             self.recompute_current();
         }
@@ -4783,7 +4784,7 @@ mod tests {
         };
         let varieties = ["diatoms", "green_film", "green_dust", "green_spot"];
         // The density each grazer takes in one bite of each variety (0: it
-        // won't graze it), and whether the bite is a full one.
+        // won't graze it).
         let table: [(&str, [u8; 4]); 5] = [
             ("otocinclus", [4, 3, 0, 0]),
             ("amano_shrimp", [4, 3, 0, 0]),
@@ -4806,9 +4807,8 @@ mod tests {
                 assert_eq!(left & 15, 12 - take, "{name} on {variety}");
                 if take != 0 {
                     assert_eq!(left >> 4, id);
-                    // A small bite feeds less than a full one.
-                    let full = k.graze[usize::from(id)] == 100;
-                    assert_eq!(c.satiety == BITE, full, "{name} on {variety}");
+                    let percent = u16::from(k.graze[usize::from(id)]);
+                    assert_eq!(c.satiety, GRAZE_BITE * percent / 100, "{name} on {variety}");
                 }
                 w.set_algae_variety(10, 20, id, 0);
             }

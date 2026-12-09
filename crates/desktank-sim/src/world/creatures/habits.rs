@@ -20,7 +20,7 @@
 //! act as one.
 
 use super::quirks::salt;
-use super::{BITE, BITE_ENERGY, Creature, ENERGY_RESERVE, FULL, Kind, TICKS_PER_SECOND, World};
+use super::{Creature, GRAZE_BITE, Kind, TICKS_PER_SECOND, World};
 use crate::grid::Rect;
 use rand_core::Rng as _;
 use rand_pcg::Pcg32;
@@ -95,9 +95,7 @@ impl World {
         };
         // The corpse goes once nothing is left of it (`update_corpses`).
         self.creatures.corpses[i].released += 1;
-        c.satiety = c.satiety.saturating_add(BITE).min(FULL);
-        c.energy = c.energy.saturating_add(BITE_ENERGY).min(ENERGY_RESERVE);
-        c.eaten += 1;
+        Self::feed_bite(c, GRAZE_BITE, 100);
         true
     }
 

@@ -210,7 +210,7 @@ fn hashed_food_bands_round_trip_and_replay() {
         replay.tick();
     }
     let encoded = save::encode(&world);
-    assert_eq!(save::check(&encoded), Ok(26));
+    assert_eq!(save::check(&encoded), Ok(save::FORMAT_VERSION));
     let mut loaded = save::decode(&encoded, world.materials().clone()).unwrap();
     assert_eq!(loaded.state_hash(), world.state_hash());
     for i in 0..world.cells().len() {

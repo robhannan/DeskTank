@@ -29,6 +29,8 @@ diet = ["flake_food", "bloodworm", "brine_shrimp"]
 space_cm = 25
 
 [needs]
+# A flake adds 7½ minutes of satiety on the life clock. Like the tetra, a
+# recent eater weighs the school more heavily while that bite wears off.
 hunger = 180
 social = 100
 # Space (20), as for the neon tetra: only the school's lead roams, and

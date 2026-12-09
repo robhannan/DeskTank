@@ -1780,7 +1780,9 @@ mod tests {
         card.set(&w, Some(Inspected::Creature(a)));
         // Let the tetra settle with its companions and make room for a bite.
         let at = |card: &InspectCard, i: usize| bars(card)[i];
+        w.set_time_ratio(15.0);
         run(&mut w, &mut card, 250);
+        w.set_time_ratio(1.0);
         let (before, trend) = at(&card, 0);
         assert_eq!(trend, 0);
         assert_eq!(at(&card, 1), (needs::LEVELS, 0));
@@ -2632,7 +2634,9 @@ mod tests {
         w.set_creature_name(a, "Neo");
         let mut card = InspectCard::default();
         card.set(&w, Some(Inspected::Creature(a)));
+        w.set_time_ratio(15.0);
         run(&mut w, &mut card, 250);
+        w.set_time_ratio(1.0);
         let food = w.materials().id("flake_food").unwrap();
         let (x, y) = w.creature(a).unwrap().centre();
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]

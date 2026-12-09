@@ -142,6 +142,8 @@ fn fry_left(seed: u64, planted: bool) -> usize {
         .map(|i| w.add_creature_aged(guppy, 36 + i * 9, 40, 0).unwrap())
         .collect();
     w.add_creature(guppy, 60, 20).unwrap();
+    // Let the adult hunt again after a catch during the observation.
+    w.set_time_ratio(15.0);
     for _ in 0..3 * 60 * TICKS_PER_SECOND {
         w.tick();
     }

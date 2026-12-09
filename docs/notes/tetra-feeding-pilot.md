@@ -1,7 +1,8 @@
 # Repeated feeding of neon tetras (#434, part of #432)
 
 How the neon tetra pilot was measured and tuned, so the numbers can be
-reproduced and the trade-offs weighed again.
+reproduced and the trade-offs weighed again. These runs used the original
+30-second bite. Since #644, a bite lasts 7½ minutes of life at time ratio 1.
 
 ## Recipe
 
@@ -59,10 +60,10 @@ and repeat first eaters fall from 25% to 14% at 15 s.
 
 - **Appetite** (`needs.rs`): the first bite's worth of satiety (25%) counts
   three times as much towards feeling fed, the other 75% a third as much.
-  A fish that has just eaten drops to a quarter of its appetite and recovers
-  it over the half-minute that bite lasts. It reads only stored satiety, so
-  save v20 and away-time behaviour are unchanged. The Inspect Hunger reading
-  still shows plain satiety.
+  In the pilot, a fish that had just eaten dropped to a quarter of its
+  appetite and recovered it over the half-minute that bite lasted. The
+  calculation reads stored satiety, which also supplies the Inspect Hunger
+  reading.
 - **Company** (`needs.rs`): a school's pull for a fish already in it rises
   from 16 to 50, so a fish that is not hungry stays with it rather than
   leaving for a flake some way off.
@@ -73,9 +74,9 @@ and repeat first eaters fall from 25% to 14% at 15 s.
 
 ## Trade-offs and what shows
 
-- Visible: after a flake, a fish that ate in the last half-minute often trails
-  the school while the hungry ones leave (replay, flake 2, fish 2); after a
-  minute or so everyone goes again. Three of 144 flakes at 15 s were not eaten
+- In the pilot, a fish that had just eaten often trailed the school while
+  the hungry ones left (replay, flake 2, fish 2). After a minute or so,
+  everyone went again. Three of 144 flakes at 15 s were not eaten
   within 10 s, as with the pre-needs build (2 of 144); a flake that stays is
   taken by whoever is hungry.
 - The school is slower to react by about half a second, and slightly more often
