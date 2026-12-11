@@ -22,7 +22,7 @@
 //!   beside an under-gravel filter (or a panel chained to one) and extends the
 //!   filter's floor footprint; on its own it does nothing.
 
-use crate::device::DeviceKind;
+use crate::device::{DeviceKind, FilterSize};
 use crate::{World, WorldError};
 
 /// A prefab the palette can place.
@@ -136,6 +136,23 @@ impl World {
         y: i64,
         flip: bool,
     ) -> Result<usize, WorldError> {
+        self.place_sized(what, FilterSize::Medium, x, y, flip)
+    }
+
+    /// Places a prefab with the selected filter size. Fixed-size devices
+    /// and loose ornaments use their own standard size.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the material table lacks the placeable's material.
+    pub fn place_sized(
+        &mut self,
+        what: Placeable,
+        size: FilterSize,
+        x: i64,
+        y: i64,
+        flip: bool,
+    ) -> Result<usize, WorldError> {
         let Some(kind) = what.device() else {
             let material = self
                 .materials()
@@ -143,11 +160,11 @@ impl World {
                 .ok_or(WorldError::MissingMaterial(what.material_name()))?;
             return Ok(self.add_ornament(material, x, y));
         };
-        Ok(match self.add_device(kind, x, y, flip)? {
+        Ok(match self.add_device_sized(kind, size, x, y, flip)? {
             // A telescoping device's footprint depends on where it went.
             Some(id) => self
                 .device(id)
-                .map_or(0, |d| d.cells(self.device_kinds().get(kind)).count()),
+                .map_or(0, |d| d.cells(self.device_kinds().for_device(d)).count()),
             None => 0,
         })
     }

@@ -12,6 +12,13 @@ nozzle_dir = [1.0, 0.0]
 # Intake slot cells (facing right) that draw water and loose particles in.
 intakes = [[10, 24]]
 
+# Stretch the upper media module as a whole so no diagonal vent is cut.
+[sizes]
+stretch_rows = [11, 20]
+small = [0, -8]
+large = [0, 10]
+rated_flow = [200.0, 400.0, 800.0]
+
 [sprite]
 # Mounted on the left glass, jetting right (mirrored on the right glass);
 # two texels per cell side: 14x30 cells. Traced from the owner's reference

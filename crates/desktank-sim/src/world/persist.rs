@@ -9,9 +9,18 @@ use crate::material::{MaterialId, MaterialTable};
 use crate::plants::PlantSpeciesId;
 use crate::save::{
     SaveError, runs, unrun, v1, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21,
-    v22, v23, v24, v25, v26,
+    v22, v23, v24, v25, v26, v28,
 };
 use crate::species::SpeciesId;
+
+type SavedSizes<'a> = Option<&'a [v28::DeviceSize]>;
+
+struct SavedDevices<'a> {
+    devices: &'a [v12::Device],
+    next: u16,
+    filtration: Option<&'a [v13::DeviceFiltration]>,
+    sizes: SavedSizes<'a>,
+}
 
 impl World {
     /// The world as a version 11 snapshot.
@@ -41,7 +50,12 @@ impl World {
         Self::from_v10_with(
             s.base.base,
             materials,
-            Some((&s.devices, s.next_device, None)),
+            Some(SavedDevices {
+                devices: &s.devices,
+                next: s.next_device,
+                filtration: None,
+                sizes: None,
+            }),
         )
     }
 
@@ -54,11 +68,20 @@ impl World {
     }
 
     /// A world restored from a version 13 snapshot, on `materials`.
-    pub(crate) fn from_v13(s: v13::Save, materials: MaterialTable) -> Result<Self, SaveError> {
+    pub(crate) fn from_v13(
+        s: v13::Save,
+        materials: MaterialTable,
+        sizes: SavedSizes<'_>,
+    ) -> Result<Self, SaveError> {
         Self::from_v10_with(
             s.base.base.base,
             materials,
-            Some((&s.base.devices, s.base.next_device, Some(&s.filtration))),
+            Some(SavedDevices {
+                devices: &s.base.devices,
+                next: s.base.next_device,
+                filtration: Some(&s.filtration),
+                sizes,
+            }),
         )
     }
 
@@ -69,7 +92,11 @@ impl World {
         }
     }
 
-    pub(crate) fn from_v14(s: v14::Save, materials: MaterialTable) -> Result<Self, SaveError> {
+    pub(crate) fn from_v14(
+        s: v14::Save,
+        materials: MaterialTable,
+        sizes: SavedSizes<'_>,
+    ) -> Result<Self, SaveError> {
         let rafts = &s.base.base.base.base.base.rafts;
         if s.raft_rolls.len() != rafts.len() {
             return Err(SaveError::Invalid(
@@ -77,7 +104,7 @@ impl World {
             ));
         }
         let rolls: Vec<_> = rafts.iter().map(|r| r.plant).zip(s.raft_rolls).collect();
-        let mut world = Self::from_v13(s.base, materials)?;
+        let mut world = Self::from_v13(s.base, materials, sizes)?;
         world.load_raft_rolls(rolls);
         Ok(world)
     }
@@ -99,15 +126,23 @@ impl World {
     }
 
     /// A world restored from a version 16 snapshot, on `materials`.
-    pub(crate) fn from_v16(s: v16::Save, materials: MaterialTable) -> Result<Self, SaveError> {
-        let mut w = Self::from_v15(s.base, materials)?;
+    pub(crate) fn from_v16(
+        s: v16::Save,
+        materials: MaterialTable,
+        sizes: SavedSizes<'_>,
+    ) -> Result<Self, SaveError> {
+        let mut w = Self::from_v15(s.base, materials, sizes)?;
         w.load_panes(&s.panes)?;
         Ok(w)
     }
 
     /// A world restored from a version 15 snapshot, on `materials`.
-    pub(crate) fn from_v15(s: v15::Save, materials: MaterialTable) -> Result<Self, SaveError> {
-        let mut w = Self::from_v14(s.base, materials)?;
+    pub(crate) fn from_v15(
+        s: v15::Save,
+        materials: MaterialTable,
+        sizes: SavedSizes<'_>,
+    ) -> Result<Self, SaveError> {
+        let mut w = Self::from_v14(s.base, materials, sizes)?;
         w.load_rest(&s.rest)?;
         Ok(w)
     }
@@ -120,13 +155,17 @@ impl World {
         }
     }
 
-    pub(crate) fn from_v18(mut s: v18::Save, materials: MaterialTable) -> Result<Self, SaveError> {
+    pub(crate) fn from_v18(
+        mut s: v18::Save,
+        materials: MaterialTable,
+        sizes: SavedSizes<'_>,
+    ) -> Result<Self, SaveError> {
         for pitch in &mut s.pitches {
             *pitch = pitch
                 .checked_mul(45)
                 .ok_or_else(|| SaveError::Invalid("invalid eighth-turn swim pitch".into()))?;
         }
-        let mut world = Self::from_v17(s.base, materials)?;
+        let mut world = Self::from_v17(s.base, materials, sizes)?;
         world.load_pitch_degrees(&s.pitches)?;
         Ok(world)
     }
@@ -140,12 +179,20 @@ impl World {
     }
 
     pub(crate) fn from_v19(s: v19::Save, materials: MaterialTable) -> Result<Self, SaveError> {
+        Self::from_v19_with(s, materials, None)
+    }
+
+    fn from_v19_with(
+        s: v19::Save,
+        materials: MaterialTable,
+        sizes: SavedSizes<'_>,
+    ) -> Result<Self, SaveError> {
         let ratio_ok = s.time_ratio.is_finite()
             && (super::MIN_TIME_RATIO..=super::MAX_TIME_RATIO).contains(&s.time_ratio);
         if !ratio_ok || s.life_accum >= super::LIFE_ACCUM_SCALE {
             return Err(SaveError::Invalid("invalid time ratio".into()));
         }
-        let mut world = Self::from_v18(s.base, materials)?;
+        let mut world = Self::from_v18(s.base, materials, sizes)?;
         world.time_ratio = s.time_ratio;
         world.life_accum = s.life_accum;
         Ok(world)
@@ -179,7 +226,7 @@ impl World {
         let mut world = Self::from_v20(s.base, materials)?;
         world.load_body_fronts(&s.body_fronts)?;
         world.load_plant_bands(&s.plant_bands)?;
-        world.load_device_bands(&s.device_bands)?;
+        world.load_device_bands(&s.device_bands, false)?;
         Ok(world)
     }
 
@@ -307,10 +354,18 @@ impl World {
     }
 
     pub(crate) fn from_v24(s: v24::Save, materials: MaterialTable) -> Result<Self, SaveError> {
-        let mut world = Self::from_v19(s.base, materials)?;
+        Self::from_v24_with(s, materials, None)
+    }
+
+    fn from_v24_with(
+        s: v24::Save,
+        materials: MaterialTable,
+        sizes: SavedSizes<'_>,
+    ) -> Result<Self, SaveError> {
+        let mut world = Self::from_v19_with(s.base, materials, sizes)?;
         world.load_body_fronts(&s.body_fronts)?;
         world.load_plant_bands(&s.plant_bands)?;
-        world.load_device_bands(&s.device_bands)?;
+        world.load_device_bands(&s.device_bands, sizes.is_some())?;
         world.load_substrate_fronts(s.substrate_fronts)?;
         world.load_covered_substrate(s.covered_substrate)?;
         world.load_needs(&s.needs)?;
@@ -325,7 +380,15 @@ impl World {
     }
 
     pub(crate) fn from_v25(s: v25::Save, materials: MaterialTable) -> Result<Self, SaveError> {
-        let mut world = Self::from_v24(s.base, materials)?;
+        Self::from_v25_with(s, materials, None)
+    }
+
+    fn from_v25_with(
+        s: v25::Save,
+        materials: MaterialTable,
+        sizes: SavedSizes<'_>,
+    ) -> Result<Self, SaveError> {
+        let mut world = Self::from_v24_with(s.base, materials, sizes)?;
         world.load_pitch_degrees(&s.pitch_degrees)?;
         Ok(world)
     }
@@ -341,8 +404,29 @@ impl World {
         }
     }
 
-    pub(crate) fn from_v26(s: v26::Save, materials: MaterialTable) -> Result<Self, SaveError> {
-        let mut world = Self::from_v25(s.base, materials)?;
+    pub(crate) fn to_v28(&self) -> v28::Save {
+        v28::Save {
+            base: self.to_v26(),
+            device_sizes: self
+                .devices()
+                .map(|d| v28::DeviceSize {
+                    id: d.id.0,
+                    name: d.size.name().to_owned(),
+                })
+                .collect(),
+        }
+    }
+
+    pub(crate) fn from_v28(s: v28::Save, materials: MaterialTable) -> Result<Self, SaveError> {
+        Self::from_v26(s.base, materials, Some(&s.device_sizes))
+    }
+
+    pub(crate) fn from_v26(
+        s: v26::Save,
+        materials: MaterialTable,
+        sizes: SavedSizes<'_>,
+    ) -> Result<Self, SaveError> {
+        let mut world = Self::from_v25_with(s.base, materials, sizes)?;
         for (index, band) in s.powder_bands {
             let i = world.cell_index(index, "powder band")?;
             if band >= DEPTH_BANDS
@@ -380,8 +464,12 @@ impl World {
     }
 
     /// A world restored from a version 17 snapshot, on `materials`.
-    pub(crate) fn from_v17(s: v17::Save, materials: MaterialTable) -> Result<Self, SaveError> {
-        let mut world = Self::from_v16(s.base, materials)?;
+    pub(crate) fn from_v17(
+        s: v17::Save,
+        materials: MaterialTable,
+        device_sizes: SavedSizes<'_>,
+    ) -> Result<Self, SaveError> {
+        let mut world = Self::from_v16(s.base, materials, device_sizes)?;
         let coat = unrun(&s.coat, world.cells.len(), "the surface coat")?;
         let front = unrun(&s.front, world.algae.front.len(), "the front glass film")?;
         let back = unrun(&s.back, world.algae.back.len(), "the back wall film")?;
@@ -460,11 +548,10 @@ impl World {
     }
 
     /// [`World::from_v10`] with a version 12/13 device table.
-    #[allow(clippy::type_complexity)]
     fn from_v10_with(
         s: v10::Save,
         materials: MaterialTable,
-        devices: Option<(&[v12::Device], u16, Option<&[v13::DeviceFiltration]>)>,
+        devices: Option<SavedDevices<'_>>,
     ) -> Result<Self, SaveError> {
         let mut w = Self::from_v9_with(s.base, materials, devices)?;
         w.load_masks(&s.masks)?;
@@ -544,11 +631,10 @@ impl World {
 
     /// [`World::from_v9`] with a version 12/13 device table, restored before
     /// the life lists so the current is worked out with the devices.
-    #[allow(clippy::type_complexity)]
     fn from_v9_with(
         s: v9::Save,
         materials: MaterialTable,
-        devices: Option<(&[v12::Device], u16, Option<&[v13::DeviceFiltration]>)>,
+        devices: Option<SavedDevices<'_>>,
     ) -> Result<Self, SaveError> {
         let config = WorldConfig {
             width: s.width as usize,
@@ -625,8 +711,8 @@ impl World {
 
         w.next_body = s.next_body;
         w.load_bodies(s.bodies)?;
-        if let Some((devices, next, filtration)) = devices {
-            w.load_devices(devices, next, filtration)?;
+        if let Some(saved) = devices {
+            w.load_devices(saved.devices, saved.next, saved.filtration, saved.sizes)?;
         }
         w.load_life(s.life)?;
         w.load_plants(s.plants)?;

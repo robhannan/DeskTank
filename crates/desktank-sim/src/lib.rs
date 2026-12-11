@@ -30,7 +30,7 @@ mod world;
 pub use daylight::{DaylightClock, DaylightSchedule, PolarDaylight};
 pub use device::{
     CLOG_FLOW_FLOOR, Device, DeviceArt, DeviceError, DeviceId, DeviceKind, DeviceKinds,
-    DeviceStatus, MAX_DEVICES, Mount, RinseKind,
+    DeviceStatus, FilterSize, MAX_DEVICES, Mount, RinseKind,
 };
 pub use ecology::{AlgaeLook, AlgaeStyle, Ecology, EcologyError};
 pub use field::{Field, FieldKind};

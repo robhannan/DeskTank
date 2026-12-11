@@ -29,6 +29,8 @@
 //!   under-gravel filter's footprint when connected edge-to-edge to it (directly
 //!   or through other panels). Passive: no tube or media of its own.
 
+mod stretch;
+
 use serde::Deserialize;
 
 use crate::species::{Sprite, SpriteDef, TEXELS_PER_CELL, sprite};
@@ -119,6 +121,54 @@ impl DeviceKind {
     }
 }
 
+/// The footprint and nominal flow option for a sizeable filter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilterSize {
+    /// The smallest footprint and lowest rated flow.
+    Small,
+    /// The original footprint and flow.
+    #[default]
+    Medium,
+    /// The largest footprint and highest rated flow.
+    Large,
+}
+
+impl FilterSize {
+    /// The size options in ascending order.
+    pub const ALL: [Self; 3] = [Self::Small, Self::Medium, Self::Large];
+
+    /// Its name in saves and scripts.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Small => "small",
+            Self::Medium => "medium",
+            Self::Large => "large",
+        }
+    }
+
+    /// The size named `name`.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|size| size.name() == name)
+    }
+
+    /// Its display label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Small => "Small",
+            Self::Medium => "Medium",
+            Self::Large => "Large",
+        }
+    }
+
+    pub(crate) const fn index(self) -> usize {
+        self as usize
+    }
+}
+
 /// Where a kind of device may go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -170,6 +220,13 @@ pub struct DeviceArt {
     pub mount: Mount,
     /// Size in cells.
     pub size: (usize, usize),
+    /// The size option this art represents.
+    pub filter_size: FilterSize,
+    /// Nominal clean flow in L/h (0 for non-filters).
+    pub rated_flow: f32,
+    sizeable: bool,
+    /// Rated flow relative to Medium, or 1 for fixed-size devices.
+    pub(crate) size_multiplier: f32,
     /// Footprint cells, row-major over `size`, facing right: the cells its
     /// art covers.
     pub footprint: Vec<bool>,
@@ -218,6 +275,12 @@ pub struct DeviceArt {
 }
 
 impl DeviceArt {
+    /// Whether this kind offers Small, Medium and Large.
+    #[must_use]
+    pub const fn sizeable(&self) -> bool {
+        self.sizeable
+    }
+
     /// Whether this device filters water (has intake cells that capture
     /// particles, clog media, mature biologically, and can be rinsed).
     #[must_use]
@@ -267,7 +330,20 @@ struct ArtDef {
     spillway: Option<[usize; 3]>,
     #[serde(default)]
     tube_stretch: Option<[usize; 2]>,
+    #[serde(default)]
+    rated_flow: f32,
+    sizes: Option<SizesDef>,
     sprite: SpriteDef,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SizesDef {
+    stretch_rows: [usize; 2],
+    stretch_cols: Option<[usize; 2]>,
+    small: [i32; 2],
+    large: [i32; 2],
+    rated_flow: [f32; 3],
 }
 
 fn default_nozzle_dir() -> [f32; 2] {
@@ -281,7 +357,13 @@ fn default_flow_scale() -> f32 {
 /// The device kinds, by [`DeviceKind`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeviceKinds {
-    arts: Vec<DeviceArt>,
+    arts: Vec<KindArt>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct KindArt {
+    medium: DeviceArt,
+    variants: Option<[DeviceArt; 2]>,
 }
 
 const BUILTIN: &[&str] = &[
@@ -300,13 +382,13 @@ impl DeviceKinds {
     ///
     /// Returns an error if a kind's TOML is invalid or a kind is missing.
     pub fn builtin() -> Result<Self, DeviceError> {
-        let mut arts: Vec<DeviceArt> = BUILTIN
+        let mut arts: Vec<KindArt> = BUILTIN
             .iter()
             .map(|src| Self::parse_art(src))
             .collect::<Result<_, _>>()?;
-        arts.sort_by_key(|a| a.kind.index());
+        arts.sort_by_key(|a| a.medium.kind.index());
         for (i, k) in DeviceKind::ALL.iter().enumerate() {
-            if arts.get(i).map(|a| a.kind) != Some(*k) {
+            if arts.get(i).map(|a| a.medium.kind) != Some(*k) {
                 return Err(DeviceError::Parse {
                     file: k.name().to_owned(),
                     message: "missing or duplicated".to_owned(),
@@ -316,13 +398,67 @@ impl DeviceKinds {
         Ok(Self { arts })
     }
 
+    fn parse_art(src: &str) -> Result<KindArt, DeviceError> {
+        let def: ArtDef = toml::from_str(src).map_err(|e| DeviceError::Parse {
+            file: "device".to_owned(),
+            message: e.to_string(),
+        })?;
+        let mut medium = Self::parse_medium(&def)?;
+        let Some(sizes) = def.sizes else {
+            return Ok(KindArt {
+                medium,
+                variants: None,
+            });
+        };
+        let bad_size = |message: &str| DeviceError::Parse {
+            file: def.name.clone(),
+            message: message.to_owned(),
+        };
+        let [small, mid, large] = sizes.rated_flow;
+        if !medium.is_filter()
+            || medium.mount.is_floor()
+            || medium.tube_stretch.is_some()
+            || def.rated_flow != 0.0
+        {
+            return Err(bad_size(
+                "sizes apply only to adjustable mounts with fixed-height filter art",
+            ));
+        }
+        if !(0.0 < small
+            && small < mid
+            && mid < large
+            && (large / mid).is_finite()
+            && small / mid > 0.0)
+        {
+            return Err(bad_size("sizes need three positive, ascending rated flows"));
+        }
+        if sizes.small.iter().any(|&d| d > 0)
+            || sizes.large.iter().any(|&d| d < 0)
+            || sizes.small == [0, 0]
+            || sizes.large == [0, 0]
+        {
+            return Err(bad_size("size deltas must shrink Small and grow Large"));
+        }
+        medium.sizeable = true;
+        medium.rated_flow = mid;
+        let small = medium
+            .stretched(&sizes, FilterSize::Small, sizes.small)
+            .map_err(bad_size)?;
+        let large = medium
+            .stretched(&sizes, FilterSize::Large, sizes.large)
+            .map_err(bad_size)?;
+        Ok(KindArt {
+            medium,
+            variants: Some([small, large]),
+        })
+    }
+
     #[allow(clippy::too_many_lines)] // one validation check per TOML field
-    fn parse_art(src: &str) -> Result<DeviceArt, DeviceError> {
+    fn parse_medium(def: &ArtDef) -> Result<DeviceArt, DeviceError> {
         let bad = |file: &str, message: String| DeviceError::Parse {
             file: file.to_owned(),
             message,
         };
-        let def: ArtDef = toml::from_str(src).map_err(|e| bad("device", e.to_string()))?;
         let kind = DeviceKind::from_name(&def.name)
             .ok_or_else(|| bad(&def.name, "unknown device kind".to_owned()))?;
         let art = sprite(&def.sprite).map_err(|e| bad(&def.name, e.to_owned()))?;
@@ -409,7 +545,7 @@ impl DeviceKinds {
             None => None,
         };
         let mut bubble_outlets = Vec::with_capacity(def.bubble_outlets.len());
-        for [bx, by] in def.bubble_outlets {
+        for &[bx, by] in &def.bubble_outlets {
             if !in_footprint(bx, by) {
                 return Err(bad(
                     &def.name,
@@ -419,7 +555,7 @@ impl DeviceKinds {
             bubble_outlets.push((bx, by));
         }
         let mut intakes = Vec::with_capacity(def.intakes.len());
-        for [ix, iy] in def.intakes {
+        for &[ix, iy] in &def.intakes {
             if !in_footprint(ix, iy) {
                 return Err(bad(
                     &def.name,
@@ -466,11 +602,24 @@ impl DeviceKinds {
             }
             None => None,
         };
+        if !def.rated_flow.is_finite()
+            || def.rated_flow < 0.0
+            || (def.rated_flow > 0.0 && (intakes.is_empty() || def.mount == Mount::FloorPanel))
+        {
+            return Err(bad(
+                &def.name,
+                "only filters may have a positive rated_flow".to_owned(),
+            ));
+        }
         Ok(DeviceArt {
             kind,
-            label: def.label,
+            label: def.label.clone(),
             mount: def.mount,
             size,
+            filter_size: FilterSize::Medium,
+            rated_flow: def.rated_flow,
+            sizeable: false,
+            size_multiplier: 1.0,
             cells: footprint.iter().filter(|&&f| f).count(),
             footprint,
             nozzle,
@@ -488,15 +637,33 @@ impl DeviceKinds {
         })
     }
 
-    /// The art and rules for `kind`.
+    /// The Medium art and rules for `kind`.
     #[must_use]
     pub fn get(&self, kind: DeviceKind) -> &DeviceArt {
-        &self.arts[kind.index()]
+        self.art(kind, FilterSize::Medium)
     }
 
-    /// Every kind, in [`DeviceKind::ALL`] order.
+    /// The art and rules for `kind` at `size`. Fixed-size devices always
+    /// use their Medium art.
+    #[must_use]
+    pub fn art(&self, kind: DeviceKind, size: FilterSize) -> &DeviceArt {
+        let arts = &self.arts[kind.index()];
+        match (&arts.variants, size) {
+            (Some([small, _]), FilterSize::Small) => small,
+            (Some([_, large]), FilterSize::Large) => large,
+            _ => &arts.medium,
+        }
+    }
+
+    /// The art for a placed or previewed device.
+    #[must_use]
+    pub fn for_device(&self, device: &Device) -> &DeviceArt {
+        self.art(device.kind, device.size)
+    }
+
+    /// Medium art for every kind, in [`DeviceKind::ALL`] order.
     pub fn iter(&self) -> impl Iterator<Item = &DeviceArt> {
-        self.arts.iter()
+        self.arts.iter().map(|art| &art.medium)
     }
 }
 
@@ -507,6 +674,8 @@ pub struct Device {
     pub id: DeviceId,
     /// What it is.
     pub kind: DeviceKind,
+    /// Its footprint and nominal flow option.
+    pub size: FilterSize,
     /// Top-left cell of its art's box.
     pub x: usize,
     /// Top-left row of its art's box.
@@ -711,6 +880,12 @@ impl Device {
 pub struct DeviceStatus {
     /// What it is.
     pub kind: DeviceKind,
+    /// The placed size option.
+    pub size: FilterSize,
+    /// Whether the device offers Small, Medium and Large.
+    pub sizeable: bool,
+    /// Nominal clean flow in L/h (0 for non-filters).
+    pub rated_flow: f32,
     /// Whether this device filters water (intakes, media load, maturity, Rinse).
     pub is_filter: bool,
     /// Jet speed at the nozzle, in cells per second (0 for non-jet diffusers).
@@ -736,6 +911,98 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sized_filters_keep_original_medium_frames_and_remap_art_features() {
+        let kinds = DeviceKinds::builtin().unwrap();
+        for (kind, dimensions, nozzles, intakes) in [
+            (
+                DeviceKind::InternalFilter,
+                [(14, 22), (14, 30), (14, 40)],
+                [(13, 8), (13, 8), (13, 8)],
+                [(10, 16), (10, 24), (10, 34)],
+            ),
+            (
+                DeviceKind::SpongeFilter,
+                [(15, 21), (15, 26), (15, 36)],
+                [(7, 0), (7, 0), (7, 0)],
+                [(0, 13), (0, 18), (0, 18)],
+            ),
+            (
+                DeviceKind::HobFilter,
+                [(18, 26), (22, 32), (31, 44)],
+                [(3, 9), (7, 9), (7, 9)],
+                [(10, 20), (14, 26), (23, 38)],
+            ),
+        ] {
+            let original: ArtDef = toml::from_str(BUILTIN[kind.index()]).unwrap();
+            let medium = kinds.get(kind);
+            assert_eq!(medium.sprite, sprite(&original.sprite).unwrap());
+            for size in FilterSize::ALL {
+                let art = kinds.art(kind, size);
+                let (w, h) = art.size;
+                assert_eq!(art.filter_size, size);
+                assert!(art.sizeable());
+                assert_eq!(art.size, dimensions[size.index()]);
+                assert_eq!(art.nozzle, Some(nozzles[size.index()]));
+                assert!(art.intakes.contains(&intakes[size.index()]));
+                assert_eq!(art.intakes.len(), medium.intakes.len());
+                assert_eq!(art.bubble_outlets.len(), medium.bubble_outlets.len());
+                for &(x, y) in art
+                    .intakes
+                    .iter()
+                    .chain(&art.bubble_outlets)
+                    .chain(art.nozzle.iter())
+                {
+                    assert!(x < w && y < h && art.footprint[y * w + x]);
+                }
+                assert_eq!(art.sprite.frames.len(), medium.sprite.frames.len());
+                assert_eq!(
+                    art.sprite.fine_frames.len(),
+                    medium.sprite.fine_frames.len()
+                );
+                assert!(art.sprite.frames.iter().all(|f| f.len() == w * h * 4));
+                assert!(art.sprite.fine_frames.iter().all(|f| f.len() == w * h * 16));
+            }
+        }
+    }
+
+    #[test]
+    fn stretching_repeats_whole_cell_rows_in_every_pose_and_resolution() {
+        let kinds = DeviceKinds::builtin().unwrap();
+        let medium = kinds.get(DeviceKind::InternalFilter);
+        let large = kinds.art(DeviceKind::InternalFilter, FilterSize::Large);
+        for (per_cell, original, stretched) in [
+            (2, &medium.sprite.frames, &large.sprite.frames),
+            (4, &medium.sprite.fine_frames, &large.sprite.fine_frames),
+        ] {
+            let row_texels = medium.size.0 * per_cell * per_cell;
+            for (original, stretched) in original.iter().zip(stretched) {
+                let repeated = &original[11 * row_texels..21 * row_texels];
+                assert_eq!(repeated, &stretched[21 * row_texels..31 * row_texels]);
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_size_definitions_are_rejected_at_parse_time() {
+        let sponge = BUILTIN[DeviceKind::SpongeFilter.index()];
+        for (original, invalid) in [
+            ("stretch_rows = [10, 20]", "stretch_rows = [10, 26]"),
+            ("small = [0, -5]", "small = [0, -11]"),
+            ("large = [0, 10]", "large = [1, 10]"),
+            ("[100.0, 200.0, 400.0]", "[100.0, 200.0, 100.0]"),
+            ("[0, 12], [0, 18]", "[0, 13], [0, 14]"),
+        ] {
+            assert!(
+                matches!(
+                    DeviceKinds::parse_art(&sponge.replace(original, invalid)),
+                    Err(DeviceError::Parse { .. })
+                ),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
     fn the_internal_filter_footprint_follows_its_art() {
         let kinds = DeviceKinds::builtin().unwrap();
         let art = kinds.get(DeviceKind::InternalFilter);
@@ -748,6 +1015,7 @@ mod tests {
         // Mirrored, the nozzle is on the left.
         let d = |facing_left| Device {
             id: DeviceId(1),
+            size: FilterSize::Medium,
             kind: DeviceKind::InternalFilter,
             x: 100,
             y: 50,
@@ -831,6 +1099,7 @@ mod tests {
         assert!(art.footprint[15 * 22 + 16]);
         let unflipped = Device {
             id: DeviceId(1),
+            size: FilterSize::Medium,
             kind: DeviceKind::HobFilter,
             x: 40,
             y: 0,
@@ -890,6 +1159,7 @@ mod tests {
         }
         let d = |facing_left, height| Device {
             id: DeviceId(1),
+            size: FilterSize::Medium,
             kind: DeviceKind::UnderGravelFilter,
             x: 10,
             y: 20,
@@ -960,6 +1230,7 @@ mod tests {
         assert_eq!(DeviceKind::from_name("under_gravel_panel"), Some(art.kind));
         let d = Device {
             id: DeviceId(2),
+            size: FilterSize::Medium,
             kind: DeviceKind::UnderGravelPanel,
             x: 40,
             y: 77,

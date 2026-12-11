@@ -33,6 +33,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::FilterSize;
+
 pub use crate::CreatureId;
 pub use crate::palette::{Holds, PalettePath};
 use crate::{
@@ -327,6 +329,7 @@ pub struct Tools {
     stroke: Option<Stroke>,
     /// Mirror the next placed device onto the other glass.
     flip: bool,
+    device_size: FilterSize,
     /// The depth band things are built in (0 at the front glass), if one
     /// is chosen ([`Tools::set_active_band`]).
     active_band: Option<u8>,
@@ -346,6 +349,7 @@ impl Tools {
             pointer: None,
             stroke: None,
             flip: false,
+            device_size: FilterSize::Medium,
             active_band: None,
         }
     }
@@ -375,6 +379,38 @@ impl Tools {
     pub fn flip(&mut self) -> bool {
         self.flip = !self.flip;
         self.flip
+    }
+
+    /// The size picked for the next sizeable filter.
+    #[must_use]
+    pub fn device_size(&self) -> FilterSize {
+        self.device_size
+    }
+
+    /// Picks the next sizeable filter's size.
+    pub fn set_device_size(&mut self, size: FilterSize) {
+        self.device_size = size;
+    }
+
+    /// Steps through the available filter sizes, stopping at either end.
+    pub fn step_device_size(&mut self, delta: i32) -> FilterSize {
+        let index = self
+            .device_size
+            .index()
+            .saturating_add_signed(delta as isize);
+        self.device_size = FilterSize::ALL[index.min(FilterSize::ALL.len() - 1)];
+        self.device_size
+    }
+
+    /// Whether the selected placeable offers a choice of sizes.
+    #[must_use]
+    pub fn can_size(&self, world: &World) -> bool {
+        let Tool::Place(placeable) = self.tool else {
+            return false;
+        };
+        placeable
+            .device()
+            .is_some_and(|kind| world.device_kinds().get(kind).sizeable())
     }
 
     /// Whether the selected tool places something that supports flipping: a
@@ -418,7 +454,7 @@ impl Tools {
     }
 
     /// The ghost of the device the place tool would put down at the
-    /// pointer, and whether it fits there ([`World::device_placement`]).
+    /// pointer, and whether it fits there ([`World::device_placement_sized`]).
     #[must_use]
     pub fn ghost(&self, world: &World) -> Option<(crate::Device, bool)> {
         let Tool::Place(p) = self.tool else {
@@ -426,8 +462,10 @@ impl Tools {
         };
         let kind = p.device()?;
         let (x, y) = self.pointer?;
-        let (mut device, fits) = world.device_placement(kind, x, y, self.flip);
-        device.bands = world.device_bands_for(kind, self.active_band);
+        let (mut device, fits) =
+            world.device_placement_sized(kind, self.device_size, x, y, self.flip);
+        device.bands =
+            world.device_bands_for_size(kind, device.size, self.active_band.or(world.build_band()));
         Some((device, fits))
     }
 
@@ -1009,7 +1047,7 @@ impl Tools {
             // offers placeables it has.
             Tool::Place(p) => Outcome::Painted(
                 world
-                    .place_flipped(p, cell.0, cell.1, self.flip)
+                    .place_sized(p, self.device_size, cell.0, cell.1, self.flip)
                     .unwrap_or(0),
             ),
             // One piece per click; a full tank or no open water there
@@ -1977,6 +2015,41 @@ mod tests {
         fresh.keep_plant_picks(&t);
         fresh.select(PaletteItem::Tool(Tool::Plant(hyg)));
         assert_eq!(fresh.plant_propagule(&w), Some(Propagule::Seeds));
+    }
+
+    #[test]
+    fn filter_size_selection_applies_to_the_ghost_and_placement() {
+        let mut w = world();
+        let mut t = Tools::new(id(&w, "sand"));
+        assert!(!t.can_size(&w));
+        assert_eq!(t.device_size(), FilterSize::Medium);
+        t.select(PaletteItem::Tool(Tool::Place(Placeable::Bubbler)));
+        assert!(!t.can_size(&w));
+        t.select(PaletteItem::Tool(Tool::Place(Placeable::InternalFilter)));
+        assert!(t.can_size(&w));
+        assert_eq!(t.step_device_size(-1), FilterSize::Small);
+        assert_eq!(t.step_device_size(-1), FilterSize::Small);
+        t.set_device_size(FilterSize::Medium);
+        assert_eq!(t.step_device_size(1), FilterSize::Large);
+        assert_eq!(t.step_device_size(1), FilterSize::Large);
+
+        t.moved(&mut w, (20, 40));
+        let (ghost, fits) = t.ghost(&w).unwrap();
+        assert!(fits);
+        assert_eq!(ghost.size, FilterSize::Large);
+        let cells = w.device_kinds().for_device(&ghost).cells;
+        assert_eq!(
+            t.press(&mut w, Button::Primary, (20, 40)),
+            Outcome::Painted(cells)
+        );
+        let placed = *w.devices().next().unwrap();
+        assert_eq!(
+            placed,
+            crate::Device {
+                id: placed.id,
+                ..ghost
+            }
+        );
     }
 
     #[test]

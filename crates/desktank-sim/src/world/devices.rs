@@ -12,11 +12,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{DEPTH_BANDS, LIFE_DAY_SECONDS, TICKS_PER_SECOND, World, WorldError};
 use crate::device::{
-    Device, DeviceId, DeviceKind, DeviceKinds, DeviceStatus, MAX_DEVICES, Mount, RinseKind,
+    Device, DeviceId, DeviceKind, DeviceKinds, DeviceStatus, FilterSize, MAX_DEVICES, Mount,
+    RinseKind,
 };
 use crate::hash::Fnv64;
 use crate::material::{MaterialId, MaterialTable, MovementClass};
-use crate::save::{SaveError, v12, v13};
+use crate::save::{SaveError, v12, v13, v28};
 
 /// The world's devices.
 #[derive(Clone, Debug)]
@@ -43,6 +44,38 @@ pub(super) struct Devices {
 /// Closest a floor device may be dropped to another before it snaps flush to it.
 const FLOOR_SNAP_CELLS: usize = 4;
 
+/// Immediate intake neighbours in stable capture order.
+const INTAKE_RING: [(isize, isize); 8] = [
+    (-1, -1),
+    (0, -1),
+    (1, -1),
+    (-1, 0),
+    (1, 0),
+    (-1, 1),
+    (0, 1),
+    (1, 1),
+];
+
+/// Extra neighbours reached by Large filters.
+const OUTER_INTAKE_RING: [(isize, isize); 16] = [
+    (-2, -2),
+    (-1, -2),
+    (0, -2),
+    (1, -2),
+    (2, -2),
+    (-2, -1),
+    (2, -1),
+    (-2, 0),
+    (2, 0),
+    (-2, 1),
+    (2, 1),
+    (-2, 2),
+    (-1, 2),
+    (0, 2),
+    (1, 2),
+    (2, 2),
+];
+
 impl Devices {
     pub(super) fn new(materials: &MaterialTable) -> Result<Self, WorldError> {
         Ok(Self {
@@ -59,7 +92,7 @@ impl Devices {
 
     /// Whether floor devices `a` and `b` touch edge to edge on the same floor row.
     fn floor_adjacent(&self, a: &Device, b: &Device) -> bool {
-        let (art_a, art_b) = (self.kinds.get(a.kind), self.kinds.get(b.kind));
+        let (art_a, art_b) = (self.kinds.for_device(a), self.kinds.for_device(b));
         let (wa, wb) = (art_a.size.0, art_b.size.0);
         (a.x + wa == b.x || b.x + wb == a.x) && a.y + a.span(art_a) == b.y + b.span(art_b)
     }
@@ -72,7 +105,7 @@ impl Devices {
     /// (fewest links; the lowest id on a tie). Panels with no such chain are
     /// absent.
     pub(super) fn connected_floor_owners(&self) -> BTreeMap<u16, DeviceId> {
-        let mount = |d: &Device| self.kinds.get(d.kind).mount;
+        let mount = |d: &Device| self.kinds.for_device(d).mount;
         let mut owners: BTreeMap<u16, DeviceId> = BTreeMap::new();
         let mut frontier: Vec<(&Device, DeviceId)> = self
             .table
@@ -111,7 +144,8 @@ impl Devices {
     /// Whether `d` is working: any device but a floor panel not connected to
     /// an under-gravel filter.
     pub(super) fn is_connected(&self, d: &Device) -> bool {
-        self.kinds.get(d.kind).mount != Mount::FloorPanel || self.floor_owners.contains_key(&d.id.0)
+        self.kinds.for_device(d).mount != Mount::FloorPanel
+            || self.floor_owners.contains_key(&d.id.0)
     }
 
     /// Invalidates cached bed-top rows for any floor intake column whose
@@ -151,6 +185,33 @@ impl Devices {
     }
 }
 
+fn parse_device_sizes(
+    saved: &[v28::DeviceSize],
+    device_count: usize,
+) -> Result<BTreeMap<u16, FilterSize>, SaveError> {
+    if saved.len() != device_count {
+        return Err(SaveError::Invalid(
+            "device size count differs from device count".into(),
+        ));
+    }
+    let mut sizes = BTreeMap::new();
+    for entry in saved {
+        let size = FilterSize::from_name(&entry.name).ok_or_else(|| {
+            SaveError::Invalid(format!(
+                "device {}: unknown size {:?}",
+                entry.id, entry.name
+            ))
+        })?;
+        if sizes.insert(entry.id, size).is_some() {
+            return Err(SaveError::Invalid(format!(
+                "duplicate size for device {}",
+                entry.id
+            )));
+        }
+    }
+    Ok(sizes)
+}
+
 impl World {
     /// The device kinds (art and placement rules).
     #[must_use]
@@ -178,7 +239,18 @@ impl World {
     /// shows a ghost in these.
     #[must_use]
     pub fn device_bands_for(&self, kind: DeviceKind, band: Option<u8>) -> (u8, u8) {
-        let art = self.devices.kinds.get(kind);
+        self.device_bands_for_size(kind, FilterSize::Medium, band)
+    }
+
+    /// The depth bands a device of this size would occupy in a new placement.
+    #[must_use]
+    pub fn device_bands_for_size(
+        &self,
+        kind: DeviceKind,
+        size: FilterSize,
+        band: Option<u8>,
+    ) -> (u8, u8) {
+        let art = self.devices.kinds.art(kind, size);
         let (w, h) = art.size;
         let width = super::bodies::band_width(w.min(h));
         let back = DEPTH_BANDS - 1;
@@ -217,8 +289,14 @@ impl World {
         self.devices.intake_checks
     }
 
-    /// Where a `kind` placed at cell `(x, y)` would go, and whether it fits
-    /// there.
+    /// Where a Medium device placed at cell `(x, y)` would go, and whether it fits.
+    #[must_use]
+    pub fn device_placement(&self, kind: DeviceKind, x: i64, y: i64, flip: bool) -> (Device, bool) {
+        self.device_placement_sized(kind, FilterSize::Medium, x, y, flip)
+    }
+
+    /// Where a `kind` at this `size` would go when placed at cell `(x, y)`,
+    /// and whether it fits there.
     ///
     /// - [`Mount::SideGlass`]: on the nearer side glass (the other one if
     ///   `flip`), centred on `y` if it fits, else at the nearest height within
@@ -247,8 +325,15 @@ impl World {
     ///
     /// The returned device's id is 0.
     #[must_use]
-    pub fn device_placement(&self, kind: DeviceKind, x: i64, y: i64, flip: bool) -> (Device, bool) {
-        let art = self.devices.kinds.get(kind);
+    pub fn device_placement_sized(
+        &self,
+        kind: DeviceKind,
+        size: FilterSize,
+        x: i64,
+        y: i64,
+        flip: bool,
+    ) -> (Device, bool) {
+        let art = self.devices.kinds.art(kind, size);
         let (w, h) = art.size;
         let (w_i, h_i) = (
             i64::try_from(w).unwrap_or(i64::MAX),
@@ -256,10 +341,10 @@ impl World {
         );
         let top = i64::try_from(self.surface_row).unwrap_or(0);
         let bottom = i64::try_from(self.height).unwrap_or(0) - h_i;
-        let want = (y - h_i / 2).clamp(top, bottom.max(top));
+        let want = y.saturating_sub(h_i / 2).clamp(top, bottom.max(top));
         let (x0, facing_left) = match art.mount {
             Mount::SideGlass => {
-                let right_half = usize::try_from(x).is_ok_and(|x| 2 * x + 1 >= self.width);
+                let right_half = usize::try_from(x).is_ok_and(|x| x >= self.width / 2);
                 let facing_left = right_half != flip;
                 let x0 = if facing_left {
                     self.width.saturating_sub(w)
@@ -270,19 +355,20 @@ impl World {
             }
             Mount::Bed | Mount::FloorPanel => {
                 let max_x = i64::try_from(self.width.saturating_sub(w)).unwrap_or(0);
-                let x0 = usize::try_from((x - w_i / 2).clamp(0, max_x)).unwrap_or(0);
+                let x0 = usize::try_from(x.saturating_sub(w_i / 2).clamp(0, max_x)).unwrap_or(0);
                 (x0, false)
             }
             Mount::Rim | Mount::Floor => {
                 let max_x = i64::try_from(self.width.saturating_sub(w)).unwrap_or(0);
-                let x0 = usize::try_from((x - w_i / 2).clamp(0, max_x)).unwrap_or(0);
+                let x0 = usize::try_from(x.saturating_sub(w_i / 2).clamp(0, max_x)).unwrap_or(0);
                 (x0, flip)
             }
         };
-        let bands = self.device_bands_for(kind, self.build_band);
+        let size = art.filter_size;
+        let bands = self.device_bands_for_size(kind, size, self.build_band);
         let at = |y0: i64| Device {
             y: usize::try_from(y0).unwrap_or(0),
-            ..Self::blank_device(kind, x0, h, facing_left, bands)
+            ..Self::blank_device(kind, size, x0, h, facing_left, bands)
         };
         if art.mount == Mount::Rim {
             let dev = at(0);
@@ -336,6 +422,7 @@ impl World {
     /// a box `height` rows tall (its anchor row is set by the caller).
     fn blank_device(
         kind: DeviceKind,
+        size: FilterSize,
         x: usize,
         height: usize,
         facing_left: bool,
@@ -344,6 +431,7 @@ impl World {
         Device {
             id: DeviceId(0),
             kind,
+            size,
             x,
             y: 0,
             height,
@@ -377,7 +465,7 @@ impl World {
         let bands = self.device_bands_for(kind, self.build_band);
         let make = |x: usize| Device {
             y: y0,
-            ..Self::blank_device(kind, x, span, facing_left, bands)
+            ..Self::blank_device(kind, FilterSize::Medium, x, span, facing_left, bands)
         };
         let fits = |dev: &Device| {
             w <= self.width
@@ -405,7 +493,7 @@ impl World {
     fn floor_snap_columns(&self, x0: usize, w: usize) -> Vec<usize> {
         let mut snaps: Vec<usize> = Vec::new();
         for o in self.devices.values() {
-            let oa = self.devices.kinds.get(o.kind);
+            let oa = self.devices.kinds.for_device(o);
             if !oa.mount.is_floor() {
                 continue;
             }
@@ -424,14 +512,15 @@ impl World {
         snaps
     }
 
-    /// Whether every footprint cell of `d` is in the grid and fluid.
+    /// Whether every footprint cell of `d` is in the grid and fluid or
+    /// already owned by this device.
     fn device_fits(&self, d: &Device) -> bool {
-        let art = self.devices.kinds.get(d.kind);
+        let art = self.devices.kinds.for_device(d);
         d.x + art.size.0 <= self.width
             && d.y + d.span(art) <= self.height
             && d.cells(art).all(|(x, y)| {
                 let m = self.cells[y * self.width + x].material;
-                self.is_fluid(m)
+                self.is_fluid(m) || self.device_at(x, y) == Some(d.id)
             })
     }
 
@@ -452,7 +541,7 @@ impl World {
         &self,
         d: &Device,
     ) -> Option<Vec<(usize, usize, usize, usize)>> {
-        let art = self.devices.kinds.get(d.kind);
+        let art = self.devices.kinds.for_device(d);
         let w = art.size.0;
         if d.x + w > self.width || d.y + d.span(art) > self.height {
             return None;
@@ -537,7 +626,7 @@ impl World {
             return false;
         }
         self.devices.values().any(|d| {
-            let art = self.devices.kinds.get(d.kind);
+            let art = self.devices.kinds.for_device(d);
             art.mount.is_floor()
                 && self.devices.is_connected(d)
                 && d.covers(art, x, self.height - 1)
@@ -558,11 +647,28 @@ impl World {
         y: i64,
         flip: bool,
     ) -> Result<Option<DeviceId>, WorldError> {
+        self.add_device_sized(kind, FilterSize::Medium, x, y, flip)
+    }
+
+    /// Adds a device at its sized placement ([`World::device_placement_sized`]).
+    /// Returns its id if it fits and the tank has room for another device.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the material table has no `device` material.
+    pub fn add_device_sized(
+        &mut self,
+        kind: DeviceKind,
+        size: FilterSize,
+        x: i64,
+        y: i64,
+        flip: bool,
+    ) -> Result<Option<DeviceId>, WorldError> {
         let material = self
             .devices
             .material
             .ok_or(WorldError::MissingMaterial("device"))?;
-        let (mut d, ok) = self.device_placement(kind, x, y, flip);
+        let (mut d, ok) = self.device_placement_sized(kind, size, x, y, flip);
         if !ok || self.devices.table.len() >= MAX_DEVICES {
             return Ok(None);
         }
@@ -570,7 +676,7 @@ impl World {
             return Ok(None);
         };
         d.id = DeviceId(id);
-        let art = self.devices.kinds.get(kind);
+        let art = self.devices.kinds.for_device(&d);
         let cells: Vec<_> = d.cells(art).collect();
         if art.mount.is_floor() {
             // Lift the substrate the plate displaces onto the bed above it,
@@ -603,6 +709,90 @@ impl World {
         Ok(Some(d.id))
     }
 
+    /// Resizes a placed filter at its mount, preserving its facing, depth
+    /// bands and filter state. Returns false if the device has no size choice
+    /// or the new footprint does not fit at that mount.
+    pub fn set_device_size(&mut self, id: DeviceId, size: FilterSize) -> bool {
+        let Some(&old) = self.device(id) else {
+            return false;
+        };
+        let old_art = self.devices.kinds.for_device(&old);
+        if !old_art.sizeable() {
+            return false;
+        }
+        if old.size == size {
+            return true;
+        }
+
+        let art = self.devices.kinds.art(old.kind, size);
+        let mut resized = Device {
+            size,
+            height: art.size.1,
+            ..old
+        };
+        match art.mount {
+            Mount::SideGlass if old.facing_left => {
+                let Some(x) = self.width.checked_sub(art.size.0) else {
+                    return false;
+                };
+                resized.x = x;
+            }
+            Mount::Bed => {
+                let Some(y) = (old.y + old.height).checked_sub(resized.height) else {
+                    return false;
+                };
+                resized.y = y;
+            }
+            _ => {}
+        }
+        let submerged = if art.mount == Mount::Rim {
+            resized.intakes(art).all(|(_, y)| y >= self.surface_row)
+        } else {
+            resized.y >= self.surface_row
+        };
+        if !submerged || !self.device_fits(&resized) {
+            return false;
+        }
+        if art.mount == Mount::Bed
+            && self.device_fits(&Device {
+                y: resized.y + 1,
+                ..resized
+            })
+        {
+            return false;
+        }
+
+        let (Some(material), Some(water), Some(air)) = (
+            self.devices.material,
+            self.materials.id("water"),
+            self.materials.id("air"),
+        ) else {
+            return false;
+        };
+        let vacated: Vec<_> = old
+            .cells(old_art)
+            .filter(|&(x, y)| !resized.covers(art, x, y))
+            .collect();
+        let added: Vec<_> = resized
+            .cells(art)
+            .filter(|&(x, y)| !old.covers(old_art, x, y))
+            .collect();
+        // While writing the footprint, the old cells must not remove their
+        // owner through the usual device-cell overwrite hook.
+        self.devices.table.remove(&id.0);
+        for (x, y) in vacated {
+            let m = if y < self.surface_row { air } else { water };
+            self.write_cell(x, y, m, &mut None);
+        }
+        for (x, y) in added {
+            self.write_cell(x, y, material, &mut None);
+            self.cells[y * self.width + x].state = id.0;
+        }
+        self.devices.table.insert(id.0, resized);
+        self.mark_devices_dirty();
+        true
+    }
+
     fn next_device_id(&mut self) -> Option<u16> {
         let mut id = self.devices.next.max(1);
         for _ in 0..u16::MAX {
@@ -627,7 +817,7 @@ impl World {
         else {
             return true;
         };
-        let art = self.devices.kinds.get(d.kind);
+        let art = self.devices.kinds.for_device(&d);
         let cells: Vec<_> = d.cells(art).collect();
         for (x, y) in cells {
             let c = self.cells[y * self.width + x];
@@ -652,7 +842,7 @@ impl World {
     #[must_use]
     pub fn device_status(&self, id: DeviceId) -> Option<DeviceStatus> {
         let d = self.device(id)?;
-        let art = self.devices.kinds.get(d.kind);
+        let art = self.devices.kinds.for_device(d);
         let flow = self.effective_nozzle(d, art).map_or(0.0, |(nx, ny)| {
             let [dx, dy] = d.nozzle_dir(art);
             let [vx, vy] = self.nozzle_flow(nx, ny, [dx, dy]);
@@ -660,6 +850,9 @@ impl World {
         });
         Some(DeviceStatus {
             kind: d.kind,
+            size: d.size,
+            sizeable: art.sizeable(),
+            rated_flow: art.rated_flow,
             is_filter: art.is_filter(),
             flow,
             facing_left: d.facing_left,
@@ -712,7 +905,7 @@ impl World {
     /// ([`Device::back_band_row`]), else all of its bands.
     pub(super) fn device_row_bands(&self, d: &Device, y: usize) -> (u8, u8) {
         let back_only = d
-            .back_band_row(self.devices.kinds.get(d.kind))
+            .back_band_row(self.devices.kinds.for_device(d))
             .is_some_and(|from| y >= from);
         if back_only {
             (d.bands.1, d.bands.1)
@@ -733,7 +926,7 @@ impl World {
         let floor = self.life.eco.filtration.clog_floor;
         let mut out = Vec::new();
         for d in self.devices.values() {
-            let art = self.devices.kinds.get(d.kind);
+            let art = self.devices.kinds.for_device(d);
             if let Some((x0, x1, sy)) = d.spillway_world(art) {
                 #[allow(clippy::cast_precision_loss)] // grid coords ≤ 8192
                 out.push([x0 as f32, x1 as f32, sy as f32, d.flow_factor_with(floor)]);
@@ -752,7 +945,7 @@ impl World {
                 && self
                     .devices
                     .values()
-                    .any(|d| self.devices.kinds.get(d.kind).spillway.is_some()))
+                    .any(|d| self.devices.kinds.for_device(d).spillway.is_some()))
     }
 
     /// Rinses or replaces device `id`'s filter media (D27, DV3). Returns
@@ -845,7 +1038,7 @@ impl World {
     }
 
     /// Effective biological filtration capacity across all filters in
-    /// `[0.0, 1.0]`: each filter contributes `maturity * flow_factor`.
+    /// `[0.0, 1.0]`: each filter contributes `maturity * flow_factor * size_multiplier`.
     #[must_use]
     pub fn filter_bio_capacity(&self) -> f32 {
         if self.devices.is_empty() {
@@ -854,8 +1047,11 @@ impl World {
         let floor = self.life.eco.filtration.clog_floor;
         self.devices
             .values()
-            .filter(|d| self.devices.kinds.get(d.kind).is_filter())
-            .map(|d| d.maturity * d.flow_factor_with(floor))
+            .filter_map(|d| {
+                let art = self.devices.kinds.for_device(d);
+                art.is_filter()
+                    .then(|| d.maturity * d.flow_factor_with(floor) * art.size_multiplier)
+            })
             .sum::<f32>()
             .clamp(0.0, 1.0)
     }
@@ -873,14 +1069,14 @@ impl World {
         before.to_bits() != after.to_bits()
     }
 
-    /// Filtration pass (D27, DV3): checks only the immediate 8-neighbours of
-    /// each device's intake cells, capturing suspended particles into media
-    /// load, and advances biological maturity once per world second.
+    /// Filtration pass (D27, DV3): captures suspended particles within one
+    /// cell of each intake, or within two for Large filters, and advances
+    /// biological maturity once per world second.
     pub(super) fn run_intakes(&mut self) {
         if !self
             .devices
             .values()
-            .any(|d| self.devices.kinds.get(d.kind).is_filter())
+            .any(|d| self.devices.kinds.for_device(d).is_filter())
         {
             return;
         }
@@ -893,21 +1089,11 @@ impl World {
         if let Some(water) = self.life.water
             && !cfg.capture.is_empty()
         {
-            const RING: [(isize, isize); 8] = [
-                (-1, -1),
-                (0, -1),
-                (1, -1),
-                (-1, 0),
-                (1, 0),
-                (-1, 1),
-                (0, 1),
-                (1, 1),
-            ];
-            let mut captured: Vec<(u16, usize)> = Vec::new();
+            let mut captured: Vec<(u16, usize, f32)> = Vec::new();
             let mut new_tops: Vec<((u16, usize), usize)> = Vec::new();
             let mut checks = 0u64;
             for d in self.devices.table.values() {
-                let art = self.devices.kinds.get(d.kind);
+                let art = self.devices.kinds.for_device(d);
                 // A floor panel filters for the under-gravel filter it is
                 // connected to (and does nothing, at no cost, if none is).
                 let credit = if art.mount == Mount::FloorPanel {
@@ -917,6 +1103,11 @@ impl World {
                     owner.0
                 } else {
                     d.id.0
+                };
+                let outer = if d.size == FilterSize::Large {
+                    &OUTER_INTAKE_RING[..]
+                } else {
+                    &[]
                 };
                 for (ix, iy) in d.intakes(art) {
                     // An under-gravel filter draws through the bed: its
@@ -946,12 +1137,12 @@ impl World {
                     } else {
                         iy
                     };
-                    for (dx, dy) in RING {
+                    for (dx, dy) in INTAKE_RING.into_iter().chain(outer.iter().copied()) {
                         checks += 1;
                         if let Some(j) = self.at(ix, iy, dx, dy)
                             && cfg.capture.contains(self.cells[j].material)
                         {
-                            captured.push((credit, j));
+                            captured.push((credit, j, art.size_multiplier));
                         }
                     }
                 }
@@ -961,13 +1152,14 @@ impl World {
             }
             self.devices.intake_checks += checks;
             let mut flow_changed = false;
-            for (dev_id, j) in captured {
+            for (dev_id, j, size_multiplier) in captured {
                 // Re-check in case two intakes shared a neighbour cell.
                 if !cfg.capture.contains(self.cells[j].material) {
                     continue;
                 }
                 self.write_cell(j % self.width, j / self.width, water, &mut None);
-                flow_changed |= self.add_device_load(DeviceId(dev_id), load_per_cell);
+                flow_changed |=
+                    self.add_device_load(DeviceId(dev_id), load_per_cell / size_multiplier);
             }
             if flow_changed {
                 self.mark_devices_dirty();
@@ -979,7 +1171,7 @@ impl World {
             let base_rate = self.time_ratio / (cfg.maturity_days * LIFE_DAY_SECONDS as f32);
             let kinds = &self.devices.kinds;
             for d in self.devices.table.values_mut() {
-                if kinds.get(d.kind).is_filter() && d.maturity < 1.0 {
+                if kinds.for_device(d).is_filter() && d.maturity < 1.0 {
                     let feed_mult = 1.0 + 0.5 * d.media_load;
                     d.maturity = (d.maturity + base_rate * feed_mult).min(1.0);
                 }
@@ -993,14 +1185,13 @@ impl World {
             && self
                 .devices
                 .values()
-                .any(|d| self.devices.kinds.get(d.kind).graze_rows.is_some())
+                .any(|d| self.devices.kinds.for_device(d).graze_rows.is_some())
     }
 
     /// Each jet-driving device's nozzle (position and unit direction), its
     /// intake cells with outward open-water directions (and whether the intake
     /// draws down through a substrate bed, as a floor-mounted plate's do), and
-    /// its scaled flow factor (`flow_scale * flow_factor`), for the 2D current
-    /// field.
+    /// its sized flow factor and intake reach multiplier for the 2D current field.
     #[allow(clippy::type_complexity)] // internal tuple for recompute_current
     pub(super) fn device_flows(
         &self,
@@ -1008,12 +1199,13 @@ impl World {
         ((usize, usize), [f32; 2]),
         Vec<((usize, usize), [f32; 2], bool)>,
         f32,
+        f32,
     )> {
         let floor = self.life.eco.filtration.clog_floor;
         self.devices
             .values()
             .filter_map(|d| {
-                let art = self.devices.kinds.get(d.kind);
+                let art = self.devices.kinds.for_device(d);
                 let nozzle = self.effective_nozzle(d, art)?;
                 if art.flow_scale <= 0.0 {
                     return None;
@@ -1035,14 +1227,15 @@ impl World {
                         continue;
                     }
                     if let Some(p) = self.devices.table.get(&panel_id) {
-                        let pa = self.devices.kinds.get(p.kind);
+                        let pa = self.devices.kinds.for_device(p);
                         intakes.extend(p.intakes(pa).map(|(ix, iy)| ((ix, iy), [0.0, -1.0], true)));
                     }
                 }
                 Some((
                     (nozzle, d.nozzle_dir(art)),
                     intakes,
-                    art.flow_scale * d.flow_factor_with(floor),
+                    art.flow_scale * d.flow_factor_with(floor) * art.size_multiplier,
+                    art.size_multiplier.sqrt(),
                 ))
             })
             .collect()
@@ -1058,8 +1251,12 @@ impl World {
             h.write(&d.media_load.to_bits().to_le_bytes());
             h.write(&d.maturity.to_bits().to_le_bytes());
             h.write(&[u8::from(d.intake_guard)]);
+            // Medium keeps the pre-v28 hash.
+            if d.size != FilterSize::Medium {
+                h.write(&[b's', u8::from(d.size == FilterSize::Large)]);
+            }
             // Devices in their default bands hash as before version 21.
-            if d.bands != self.device_bands_for(d.kind, None) {
+            if d.bands != self.device_bands_for_size(d.kind, d.size, None) {
                 h.write(&[b'b', d.bands.0, d.bands.1]);
             }
         }
@@ -1075,16 +1272,22 @@ impl World {
 
     /// Restores devices' depth bands (after [`World::load_devices`]); one a
     /// save doesn't list keeps the default.
-    pub(super) fn load_device_bands(&mut self, saved: &[(u16, [u8; 2])]) -> Result<(), SaveError> {
+    pub(super) fn load_device_bands(
+        &mut self,
+        saved: &[(u16, [u8; 2])],
+        sized: bool,
+    ) -> Result<(), SaveError> {
         for &(id, [front, back]) in saved {
-            let Some(kind) = self.devices.table.get(&id).map(|d| d.kind) else {
+            let Some(d) = self.devices.table.get(&id) else {
                 return Err(SaveError::Invalid(format!("bands for missing device {id}")));
             };
-            // A rim-mounted device only ever hangs on the back glass.
-            let rim = self.devices.kinds.get(kind).mount == Mount::Rim;
+            // Rim filters keep their back-glass mount even when a resize
+            // preserves bands that a fresh placement would set differently.
+            let rim = self.devices.kinds.for_device(d).mount == Mount::Rim;
             if front > back
                 || back >= DEPTH_BANDS
-                || (rim && (front, back) != self.device_bands_for(kind, None))
+                || (rim && back != DEPTH_BANDS - 1)
+                || (rim && !sized && (front, back) != d.bands)
             {
                 return Err(SaveError::Invalid(format!(
                     "device {id}: bands {front}..={back}"
@@ -1131,6 +1334,7 @@ impl World {
         saved: &[v12::Device],
         next: u16,
         filtration: Option<&[v13::DeviceFiltration]>,
+        sizes: Option<&[v28::DeviceSize]>,
     ) -> Result<(), SaveError> {
         if saved.len() > MAX_DEVICES {
             return Err(SaveError::Invalid(format!("{} devices", saved.len())));
@@ -1144,6 +1348,9 @@ impl World {
                 saved.len()
             )));
         }
+        let mut size_by_id = sizes
+            .map(|sizes| parse_device_sizes(sizes, saved.len()))
+            .transpose()?;
         let mut table = BTreeMap::new();
         for (i, s) in saved.iter().enumerate() {
             let kind = DeviceKind::from_name(&s.kind)
@@ -1163,12 +1370,26 @@ impl World {
             } else {
                 (0.0, 0.0, false)
             };
-            let art = self.devices.kinds.get(kind);
+            let size = if let Some(sizes) = &mut size_by_id {
+                sizes.remove(&s.id).ok_or_else(|| {
+                    SaveError::Invalid(format!("missing size for device {}", s.id))
+                })?
+            } else {
+                FilterSize::Medium
+            };
+            let art = self.devices.kinds.art(kind, size);
+            if art.filter_size != size {
+                return Err(SaveError::Invalid(format!(
+                    "device {} has no size choice",
+                    s.id
+                )));
+            }
             let (x, y) = (s.x as usize, s.y as usize);
-            let bands = self.device_bands_for(kind, None);
+            let bands = self.device_bands_for_size(kind, size, None);
             let d = Device {
                 id: DeviceId(s.id),
                 kind,
+                size,
                 x,
                 y,
                 // A telescoping tube reaches the floor from wherever it
@@ -1185,18 +1406,31 @@ impl World {
                 bands,
             };
             if s.id == 0
-                || d.x + art.size.0 > self.width
-                || d.y + art.size.1 > self.height
+                || d.x.saturating_add(art.size.0) > self.width
+                || d.y.saturating_add(art.size.1) > self.height
                 || (art.mount.is_floor() && d.y + d.span(art) != self.height)
                 || table.insert(s.id, d).is_some()
             {
                 return Err(SaveError::Invalid(format!("device {} out of place", s.id)));
             }
         }
+        self.validate_device_footprints(&table, sizes.is_some())?;
+        self.devices.table = table;
+        self.devices.next = next.max(1);
+        self.devices.refresh_floor_owners();
+        self.devices.clear_floor_intake_tops();
+        Ok(())
+    }
+
+    fn validate_device_footprints(
+        &self,
+        table: &BTreeMap<u16, Device>,
+        check_extra_cells: bool,
+    ) -> Result<(), SaveError> {
         // Each footprint cell must hold its device (which also rules out
         // overlapping footprints: a cell holds one id).
         for d in table.values() {
-            let art = self.devices.kinds.get(d.kind);
+            let art = self.devices.kinds.for_device(d);
             let ok = d.cells(art).all(|(x, y)| {
                 let c = self.cells[y * self.width + x];
                 Some(c.material) == self.devices.material && c.state == d.id.0
@@ -1208,10 +1442,25 @@ impl World {
                 )));
             }
         }
-        self.devices.table = table;
-        self.devices.next = next.max(1);
-        self.devices.refresh_floor_owners();
-        self.devices.clear_floor_intake_tops();
+        // A smaller size can be a subset of the correct footprint. A new
+        // save must also agree with the size of every cell owned by a device.
+        if check_extra_cells && !table.is_empty() {
+            for (i, c) in self.cells.iter().enumerate() {
+                if Some(c.material) == self.devices.material
+                    && let Some(d) = table.get(&c.state)
+                    && !d.covers(
+                        self.devices.kinds.for_device(d),
+                        i % self.width,
+                        i / self.width,
+                    )
+                {
+                    return Err(SaveError::Invalid(format!(
+                        "device {} has a cell outside its footprint",
+                        d.id.0
+                    )));
+                }
+            }
+        }
         Ok(())
     }
 
