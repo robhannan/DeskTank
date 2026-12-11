@@ -1790,13 +1790,19 @@ impl World {
             }
         }
         if let Some(daylight) = daylight {
-            let cfg = self.life.eco.full.co2;
+            let full = self.life.eco.full;
             #[allow(clippy::cast_precision_loss)] // small constant
             let seconds = f32::from(k) / super::TICKS_PER_SECOND as f32;
-            let uptake = cfg.photosynthesis * light.unwrap_or(0.0) * daylight;
-            let amount = ((cfg.plant_respiration - uptake) * seconds).max(-co2);
+            let sunlit = light.unwrap_or(0.0) * daylight;
+            let uptake = full.co2.photosynthesis * sunlit;
+            let amount = ((full.co2.plant_respiration - uptake) * seconds).max(-co2);
             // Straight into the field: the field step bumps the version once.
             self.life.co2.add_at_cell(x, y, amount);
+            // The same photosynthesis makes O₂ (the field clamps it at zero).
+            if let Some(o2) = self.life.field_mut(FieldKind::O2) {
+                let made = full.o2.photosynthesis * sunlit - full.o2.plant_respiration;
+                o2.add_at_cell(x, y, made * seconds);
+            }
         }
         // Pearling (SPEC §2.7, T6d): under strong light and high CO₂, a
         // healthy plant releases small oxygen bubbles (`air_bubble`) from
