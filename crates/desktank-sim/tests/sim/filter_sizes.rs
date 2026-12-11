@@ -23,6 +23,11 @@ fn add(w: &mut World, kind: DeviceKind, size: FilterSize, x: i64, flip: bool) ->
 
 #[test]
 fn larger_filters_drive_a_stronger_jet_and_support_more_bacteria() {
+    // The nozzle samples the projected 8×8-block field. Resizing moves
+    // intakes and changes which blocks are open. In this tank the measured
+    // ratios differ from the ratings by up to 9.3% (HOB Large/Medium).
+    const FLOW_RATIO_TOLERANCE: f32 = 0.12;
+
     for kind in [
         DeviceKind::InternalFilter,
         DeviceKind::SpongeFilter,
@@ -36,38 +41,77 @@ fn larger_filters_drive_a_stronger_jet_and_support_more_bacteria() {
             let status = w.device_status(id).unwrap();
             assert_eq!(status.size, size);
             assert!(status.sizeable);
-            assert!(status.flow > 0.0);
-            (status.flow, w.filter_bio_capacity())
+            assert!(status.flow > 0.0 && status.rated_flow > 0.0);
+            (status, w.filter_bio_capacity())
         });
-        for [a, b] in flows.array_windows() {
-            assert!(b.0 > a.0, "{kind:?} nozzle flow speeds: {flows:?}");
-            assert!(b.1 > a.1, "{kind:?} biological capacity: {flows:?}");
+        for [(smaller, smaller_bio), (larger, larger_bio)] in flows.array_windows() {
+            let measured_ratio = larger.flow / smaller.flow;
+            let rated_ratio = larger.rated_flow / smaller.rated_flow;
+            assert!(rated_ratio > 1.0);
+            assert!(
+                (measured_ratio / rated_ratio - 1.0).abs() <= FLOW_RATIO_TOLERANCE,
+                "{kind:?} {:?}/{:?}: measured nozzle ratio {measured_ratio:.3}, rated {rated_ratio:.3}",
+                larger.size,
+                smaller.size,
+            );
+            assert!(
+                larger_bio > smaller_bio,
+                "{kind:?} biological capacity: {smaller_bio} -> {larger_bio}"
+            );
         }
     }
 }
 
 #[test]
-fn large_filter_catches_more_particles_with_less_load_per_particle() {
-    let results = [FilterSize::Small, FilterSize::Large].map(|size| {
+fn large_filter_clears_particles_faster_with_less_load_per_particle() {
+    const CLEARING_TICKS: u32 = 70;
+
+    let [small_captured, large_captured] = [FilterSize::Small, FilterSize::Large].map(|size| {
         let mut w = world();
         let id = add(&mut w, DeviceKind::SpongeFilter, size, 72, false);
-        let d = w.device(id).unwrap();
-        let art = w.device_kinds().for_device(d);
-        let (x, y) = d.intakes(art).next().unwrap();
-        let waste = w.materials().id("detritus").unwrap();
-        let before = w.material_counts()[usize::from(waste.0)];
-        w.set_cell(x - 1, y, waste).unwrap();
-        w.set_cell(x - 2, y, waste).unwrap();
+        let detritus = w.materials().id("detritus").unwrap();
+        let water = w.materials().id("water").unwrap();
+
+        // Both sponges have intakes at x=65 and x=79. Start the same
+        // detritus cloud above and at least three columns away from them.
+        // As the particles sink, current can carry them into intake range.
+        for x in (57..=62).chain(82..=87) {
+            for y in (42..=72).step_by(2) {
+                assert_eq!(w.cell(x, y).unwrap().material, water);
+                w.set_cell(x, y, detritus).unwrap();
+            }
+        }
+        let remaining = |w: &World| w.material_counts()[usize::from(detritus.0)];
+        let before = remaining(&w);
         w.tick();
-        let left = w.material_counts()[usize::from(waste.0)] - before;
-        (left, w.device_status(id).unwrap().media_load)
+        assert_eq!(remaining(&w), before, "{size:?} captured on tick one");
+        for _ in 1..CLEARING_TICKS {
+            w.tick();
+        }
+
+        let captured = u16::try_from(before - remaining(&w)).unwrap();
+        let status = w.device_status(id).unwrap();
+        let medium_flow = w
+            .device_kinds()
+            .art(DeviceKind::SpongeFilter, FilterSize::Medium)
+            .rated_flow;
+        // Media load accounts for every lost cell and scales inversely
+        // with the rated flow, so settling and decay cannot count as capture.
+        let capacity = w.ecology().filtration.capacity * (status.rated_flow / medium_flow);
+        let expected_load = f32::from(captured) / capacity;
+        assert!(
+            (status.media_load - expected_load).abs() < 1e-6,
+            "{size:?}: {captured} cells gone, media load {} (expected {expected_load})",
+            status.media_load
+        );
+        captured
     });
 
-    let [(small_left, small_load), (large_left, large_load)] = results;
-    assert_eq!(small_left, 1);
-    assert_eq!(large_left, 0);
-    // Large captured two particles, Small captured one.
-    assert!(large_load > 0.0 && large_load / 2.0 < small_load);
+    assert!(small_captured >= 4, "Small captured only {small_captured}");
+    assert!(
+        large_captured >= 2 * small_captured,
+        "after {CLEARING_TICKS} ticks, Large captured {large_captured} and Small {small_captured}",
+    );
 }
 
 fn assert_footprint(w: &World, d: &Device) {
