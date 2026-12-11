@@ -101,17 +101,40 @@ fn mean_co2(world: &World) -> f64 {
 
 #[test]
 fn a_stocked_planted_tank_draws_down_co2_in_daylight_and_releases_it_at_night() {
-    let mut tank = tank(FIELDS, EcosystemMode::Full);
-    stock(&mut tank);
-    plant(&mut tank);
-    // Start below the surface equilibrium so an initial drop isn't just outgassing.
-    fill_co2(&mut tank, 0.04);
-    let start = mean_co2(&tank);
+    let planted = |fields| {
+        let mut tank = tank(fields, EcosystemMode::Full);
+        stock(&mut tank);
+        plant(&mut tank);
+        // Start below the surface equilibrium so an initial drop isn't just outgassing.
+        fill_co2(&mut tank, 0.04);
+        tank.set_time_of_day(12 * 60);
+        tank
+    };
+    let mut tank = planted(FIELDS);
+    // The same tank in daylight with the light zeroed: plants only respire.
+    let dark = FIELDS.replace("surface = 1.0", "surface = 0.0");
+    assert_ne!(dark, FIELDS);
+    let mut fish_only = planted(&dark);
     let start_total = tank.field(CO2).total();
-    tank.set_time_of_day(12 * 60);
     run(&mut tank, 40);
-    let day = mean_co2(&tank);
+    run(&mut fish_only, 40);
+    // Diffusion into the air rows moves CO₂ between cells but not the total
+    // (the tank starts below the surface equilibrium, so nothing vents).
     let day_total = tank.field(CO2).total();
+    let control_total = fish_only.field(CO2).total();
+    assert!(
+        control_total >= start_total,
+        "without light the tank only gains CO₂: {start_total:.4} -> {control_total:.4}"
+    );
+    assert!(
+        day_total < control_total - 0.5,
+        "photosynthesis draws down: {day_total:.4} vs {control_total:.4}"
+    );
+    assert!(
+        day_total < start_total,
+        "{start_total:.4} -> {day_total:.4}"
+    );
+
     let mut plants_only = tank.clone();
     while let Some(creature) = plants_only.creatures().last() {
         assert!(plants_only.remove_creature(creature.id()));
@@ -121,36 +144,47 @@ fn a_stocked_planted_tank_draws_down_co2_in_daylight_and_releases_it_at_night() 
     assert!(plants_only.field(CO2).total() > day_total + 0.5);
     tank.set_time_of_day(0);
     run(&mut tank, 40);
-    let night = mean_co2(&tank);
-    assert!(day < start - 0.005, "{start:.4} -> {day:.4}");
+    let night_total = tank.field(CO2).total();
     assert!(
-        day_total < start_total,
-        "{start_total:.4} -> {day_total:.4}"
+        night_total > day_total + 0.5,
+        "{day_total:.4} -> {night_total:.4}"
     );
-    assert!(night > day + 0.01, "{day:.4} -> {night:.4}");
     assert!(tank.field(CO2).values().iter().all(|&value| value >= 0.0));
 }
 
 #[test]
 fn surface_agitation_lowers_the_co2_equilibrium_in_a_fish_only_tank() {
+    let no_agitation = FIELDS.replace("agitation_outgassing = 0.5", "agitation_outgassing = 0.0");
     let mut calm = tank(FIELDS, EcosystemMode::Full);
     stock(&mut calm);
     let mut agitated = calm.clone();
     agitate(&mut agitated);
+    // A filter whose agitation doesn't vent anything, to isolate the term.
+    let mut filtered = tank(&no_agitation, EcosystemMode::Full);
+    stock(&mut filtered);
+    agitate(&mut filtered);
     run(&mut calm, 120);
     run(&mut agitated, 120);
+    run(&mut filtered, 120);
     let early = mean_co2(&calm);
     assert!(early > 0.01, "fish haven't added detectable CO₂: {early}");
     assert!(agitated.has_surface_current_ripples());
+    assert!(filtered.has_surface_current_ripples());
 
     run(&mut calm, 3_480);
     run(&mut agitated, 3_480);
+    run(&mut filtered, 3_480);
     let calm_equilibrium = mean_co2(&calm);
     let agitated_equilibrium = mean_co2(&agitated);
+    let filtered_equilibrium = mean_co2(&filtered);
     assert!(calm_equilibrium > early + 0.02);
     assert!(
         agitated_equilibrium < calm_equilibrium - 0.01,
         "calm {calm_equilibrium:.4}, agitated {agitated_equilibrium:.4}"
+    );
+    assert!(
+        agitated_equilibrium < filtered_equilibrium - 0.01,
+        "agitation term: filtered {filtered_equilibrium:.4}, agitated {agitated_equilibrium:.4}"
     );
     run(&mut calm, 120);
     run(&mut agitated, 120);
@@ -176,6 +210,7 @@ fn full_mode_rates_are_inert_in_simple_mode() {
         .replace("photosynthesis = 0.003", "photosynthesis = 0.0")
         .replace("surface_outgassing = 0.025", "surface_outgassing = 0.0")
         .replace("agitation_outgassing = 0.5", "agitation_outgassing = 0.0");
+    assert_ne!(disabled, FIELDS);
     let stocked = |fields| {
         let mut tank = tank(fields, EcosystemMode::Simple);
         stock(&mut tank);
@@ -186,15 +221,29 @@ fn full_mode_rates_are_inert_in_simple_mode() {
     };
     let mut simple = stocked(FIELDS);
     let mut control = stocked(&disabled);
-    let mut full = simple.clone();
-    full.set_ecosystem_mode(EcosystemMode::Full);
     for minute in [12 * 60, 0] {
-        for tank in [&mut simple, &mut control, &mut full] {
+        for tank in [&mut simple, &mut control] {
             tank.set_time_of_day(minute);
             run(tank, 15);
         }
         assert_eq!(simple.field(CO2).values(), control.field(CO2).values());
-        assert_ne!(simple.field(CO2).values(), full.field(CO2).values());
+        assert_eq!(simple.state_hash(), control.state_hash());
+    }
+}
+
+#[test]
+fn gas_exchange_bumps_the_fields_version_once_per_field_step() {
+    let mut tank = tank(FIELDS, EcosystemMode::Full);
+    stock(&mut tank);
+    plant(&mut tank);
+    tank.set_time_of_day(12 * 60);
+    run(&mut tank, 2);
+    for _ in 0..8 {
+        let before = tank.fields_version();
+        for _ in 0..FIELD_EVERY {
+            tank.tick();
+        }
+        assert!(tank.fields_version() - before <= 1);
     }
 }
 
