@@ -190,7 +190,7 @@ pub(super) struct Life {
     /// Per field cell: the light from the top and the light from the two
     /// side panes, kept apart so a dirty column or a dirty row can redo
     /// its own part. Derived, never saved: a loaded world counts every
-    /// block, which rebuilds both.
+    /// block, which rebuilds both. Empty when there is no side light.
     light_top: Vec<f32>,
     light_side: Vec<f32>,
     /// Scratch: field columns whose light needs recomputing.
@@ -325,6 +325,7 @@ impl Life {
         let field = Field::new(width, height);
         let fw = field.width();
         let blocks = fw * field.height();
+        let side_blocks = if eco.light.side > 0.0 { blocks } else { 0 };
         Self {
             state_in_use: ecology_cell_state(&eco),
             eco,
@@ -345,8 +346,8 @@ impl Life {
             opacity: vec![(0.0, 0.0, 0.0); blocks],
             film_water: vec![0; blocks],
             film_water_total: 0,
-            light_top: vec![0.0; blocks],
-            light_side: vec![0.0; blocks],
+            light_top: vec![0.0; side_blocks],
+            light_side: vec![0.0; side_blocks],
             columns: Vec::new(),
             rows: Vec::new(),
             opacity_dirty: vec![true; blocks],
@@ -1957,42 +1958,48 @@ impl World {
             }
             columns[b % fw] = true;
             rows[b / fw] = true;
-            let (x0, y0) = ((b % fw) * FIELD_SCALE, (b / fw) * FIELD_SCALE);
-            let (x1, y1) = (
-                (x0 + FIELD_SCALE).min(self.width),
-                (y0 + FIELD_SCALE).min(self.height),
+            let (fx, fy) = (b % fw, b / fw);
+            let (water, frac) = count_block(
+                &self.cells,
+                &self.algae.coat,
+                (&life.opacity_of, &life.flags),
+                life.water,
+                (self.width, self.height),
+                (fx, fy),
             );
-            let (mut opaque, mut watery, mut film, mut water) = (0u32, 0u32, 0u32, 0u8);
-            for y in y0..y1 {
-                for i in y * self.width + x0..y * self.width + x1 {
-                    let m = usize::from(self.cells[i].material.0);
-                    opaque += u32::from(life.opacity_of[m]);
-                    watery += u32::from(life.flags[m] & WATERY != 0);
-                    water += u8::from(Some(self.cells[i].material) == life.water);
-                    film += u32::from(self.algae.coat[i] & super::algae::DENSITY_MASK);
-                }
-            }
             life.film_water_total =
                 life.film_water_total + usize::from(water) - usize::from(life.film_water[b]);
             life.film_water[b] = water;
             if water == 0 && self.algae.glass != 0 {
                 self.algae.clear_dry_glass(b, fw);
             }
-            #[allow(clippy::cast_precision_loss)] // ≤ 64
-            let area = ((x1 - x0) * (y1 - y0)) as f32;
-            #[allow(clippy::cast_precision_loss)] // ≤ 64 × 255
-            let frac = (
-                opaque as f32 / (area * 255.0),
-                watery as f32 / area,
-                film as f32 / (area * 15.0),
-            );
             life.opacity[b] = frac;
         }
         let cfg = life.eco.light;
         let mut changed = false;
-        let attenuate = |l: f32, (o, w, film): (f32, f32, f32)| {
-            l * ((1.0 - cfg.opaque * o) * (1.0 - cfg.water * w) * (1.0 - 0.5 * film))
-        };
+        if cfg.side == 0.0 {
+            // No side light: the light from the top alone, written down the
+            // dirty columns, and nothing is kept beyond the light itself.
+            for (fx, _) in columns.iter().enumerate().filter(|(_, d)| **d) {
+                let mut l = cfg.surface;
+                for fy in 0..fh {
+                    let b = fy * fw + fx;
+                    if life.light.values()[b].to_bits() != l.to_bits() {
+                        life.light.set(b, l);
+                        changed = true;
+                    }
+                    let (o, w, film) = life.opacity[b];
+                    l *= cfg.clear(o, w, film);
+                }
+            }
+            life.rows = rows;
+            life.columns = columns;
+            if changed {
+                life.version += 1;
+            }
+            return;
+        }
+        let attenuate = |l: f32, (o, w, film): (f32, f32, f32)| l * cfg.clear(o, w, film);
         // A cell's light is the top light and both side lights, up to the
         // light at the surface. Written only when it changed.
         let mut put = |life: &mut Life, b: usize| {
@@ -2040,6 +2047,58 @@ impl World {
             life.version += 1;
         }
     }
+
+    /// The fraction of the light that gets through field cell `(fx, fy)`,
+    /// counted from its cells now (not from what the light field last
+    /// counted), by the rule the light field itself uses.
+    pub(crate) fn light_clear(&self, fx: usize, fy: usize) -> f32 {
+        let (_, (o, w, film)) = count_block(
+            &self.cells,
+            &self.algae.coat,
+            (&self.life.opacity_of, &self.life.flags),
+            self.life.water,
+            (self.width, self.height),
+            (fx, fy),
+        );
+        self.life.eco.light.clear(o, w, film)
+    }
+}
+
+/// Counts field cell `(fx, fy)` of a `width` × `height` grid, returning how
+/// many of its cells are water (for surface film) and the fractions of
+/// opaque, watery and algae-coated cells that the light attenuates by.
+fn count_block(
+    cells: &[Cell],
+    coat: &[u8],
+    (opacity_of, flags): (&[u8], &[u8]),
+    water: Option<MaterialId>,
+    (width, height): (usize, usize),
+    (fx, fy): (usize, usize),
+) -> (u8, (f32, f32, f32)) {
+    let (x0, y0) = (fx * FIELD_SCALE, fy * FIELD_SCALE);
+    let (x1, y1) = (
+        (x0 + FIELD_SCALE).min(width),
+        (y0 + FIELD_SCALE).min(height),
+    );
+    let (mut opaque, mut watery, mut film, mut water_cells) = (0u32, 0u32, 0u32, 0u8);
+    for y in y0..y1 {
+        for i in y * width + x0..y * width + x1 {
+            let m = usize::from(cells[i].material.0);
+            opaque += u32::from(opacity_of[m]);
+            watery += u32::from(flags[m] & WATERY != 0);
+            water_cells += u8::from(Some(cells[i].material) == water);
+            film += u32::from(coat[i] & super::algae::DENSITY_MASK);
+        }
+    }
+    #[allow(clippy::cast_precision_loss)] // ≤ 64
+    let area = ((x1 - x0) * (y1 - y0)) as f32;
+    #[allow(clippy::cast_precision_loss)] // ≤ 64 × 255
+    let frac = (
+        opaque as f32 / (area * 255.0),
+        watery as f32 / area,
+        film as f32 / (area * 15.0),
+    );
+    (water_cells, frac)
 }
 
 /// Finds an open (non-blocked) field cell at `(fx, fy)` or one step along

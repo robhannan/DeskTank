@@ -146,49 +146,23 @@ impl Site {
     /// at the bottom, so its presets plant what that light can keep alive.
     fn bed_light(&self, world: &World, x: usize) -> f32 {
         let cfg = world.ecology().light;
-        let water = world.materials().id("water");
         let fx = x / FIELD_SCALE;
         // The field cell holding the bed's top grain sees the light left by
         // the whole field cells above it.
         let fy = self.bed_top(x).saturating_sub(1) / FIELD_SCALE;
         let mut top = cfg.surface;
         for above in 0..fy {
-            top *= self.field_cell_clear(world, water, fx, above);
+            top *= world.light_clear(fx, above);
         }
         let columns = self.w.div_ceil(FIELD_SCALE);
         let (mut left, mut right) = (cfg.side, cfg.side);
         for beside in 0..fx {
-            left *= self.field_cell_clear(world, water, beside, fy);
+            left *= world.light_clear(beside, fy);
         }
         for beside in (fx + 1..columns).rev() {
-            right *= self.field_cell_clear(world, water, beside, fy);
+            right *= world.light_clear(beside, fy);
         }
         (top + (left + right)).min(cfg.surface)
-    }
-
-    /// The fraction of light that gets through field cell `(fx, fy)`: what
-    /// its water and its opaque cells leave.
-    fn field_cell_clear(
-        &self,
-        world: &World,
-        water: Option<MaterialId>,
-        fx: usize,
-        fy: usize,
-    ) -> f32 {
-        let cfg = world.ecology().light;
-        let (x0, y0) = (fx * FIELD_SCALE, fy * FIELD_SCALE);
-        let (mut opaque, mut watery, mut area) = (0.0, 0.0, 0.0);
-        for cell in (y0..y0 + FIELD_SCALE).flat_map(|y| {
-            (x0..(x0 + FIELD_SCALE).min(self.w)).filter_map(move |x| world.cell(x, y))
-        }) {
-            area += 1.0;
-            watery += f32::from(u8::from(Some(cell.material) == water));
-            opaque += world
-                .materials()
-                .get(cell.material)
-                .map_or(1.0, |m| m.opacity);
-        }
-        (1.0 - cfg.opaque * opaque / area) * (1.0 - cfg.water * watery / area)
     }
 
     /// The first of `names` whose lowest light is a safe margin under the
@@ -1279,10 +1253,11 @@ fn terraces(site: &mut Site, low: usize, high: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{FieldKind, MaterialTable, WorldConfig};
+    use crate::{Brush, FieldKind, MaterialTable, Rect, WorldConfig};
 
     /// The bed light a preset plants against is the light the field gives
-    /// the cell above the bed, side light and all.
+    /// the cell above the bed, side light and all, with leaves and another
+    /// watery liquid than water in the way.
     #[test]
     fn bed_light_matches_the_light_field() {
         let (w, h) = (160, 128);
@@ -1310,17 +1285,36 @@ mod tests {
         }
         let soil = crate::scene::material(&world, "aquasoil").unwrap();
         site.lay_bed(&mut world, soil).unwrap();
+        let before = site.bed_light(&world, 40);
+        // In the row of the left bed's top (rows 96..104): two field cells
+        // of leaves, whose opacity the light field counts quantized to 1/255,
+        // and one of fertiliser, a watery liquid that isn't `water`.
+        let leaf = crate::scene::material(&world, "leaf").unwrap();
+        let fertiliser = crate::scene::material(&world, "liquid_fertiliser").unwrap();
+        for (x0, x1, material) in [(8, 24, leaf), (24, 32, fertiliser)] {
+            let rect = Rect {
+                x0,
+                y0: 96,
+                x1,
+                y1: 104,
+            };
+            world.fill_rect(rect, material, Brush::Replace).unwrap();
+        }
         for _ in 0..8 {
             world.tick();
         }
+        // They are still in the way.
+        let leaves = world.material_counts()[usize::from(leaf.0)];
+        assert!(leaves >= 100, "{leaves} leaf cells left");
+        assert!(site.bed_light(&world, 40) < before - 0.01);
         let eco = world.ecology().light;
-        for x in [0, 3, 40, 79, 80, 100, 150, 159] {
+        for x in [0, 3, 40, 60, 70, 79, 80, 100, 150, 159] {
             let at_bed = site.bed_light(&world, x);
             let field = world
                 .field(FieldKind::Light)
                 .at_cell(x, site.bed_top(x) - 1);
             assert!(
-                (at_bed - field).abs() < 1e-3,
+                (at_bed - field).abs() < 1e-6,
                 "column {x}: bed light {at_bed}, field {field}"
             );
             assert!(at_bed <= eco.surface);

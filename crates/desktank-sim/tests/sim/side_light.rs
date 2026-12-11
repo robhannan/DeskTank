@@ -118,6 +118,97 @@ fn a_light_change_reaches_its_row_and_its_column() {
     );
 }
 
+/// Rock glued in one field cell (8 × 8 cells) at field column `fx`, row
+/// `fy`.
+fn patch(w: &mut World, fx: usize, fy: usize) {
+    let rock = w.materials().id("rock").unwrap();
+    let r = Rect {
+        x0: fx * 8,
+        y0: fy * 8,
+        x1: fx * 8 + 8,
+        y1: fy * 8 + 8,
+    };
+    w.fill_rect(r, rock, Brush::Replace).unwrap();
+    let body = w.body_at(r.x0, r.y0).unwrap();
+    assert!(w.set_anchored(body, true));
+}
+
+#[test]
+fn a_patch_of_rock_changes_the_light_below_it_and_keeps_the_side_light_there() {
+    // One field cell of rock dirties its column and its own row only: the
+    // rows below it stay clean, so their side light is not worked out again,
+    // but their top light is, and the two still add up as in a fresh tank.
+    let (fx, fy) = (12, 5);
+    let (x, y) = (fx * 8 + 4, 100);
+    let build = |side: f32, patched: bool| {
+        let mut w = tank(320, 128, side);
+        if patched {
+            patch(&mut w, fx, fy);
+        }
+        settle(&mut w);
+        w
+    };
+    let (mut live, mut top_only) = (build(0.2, false), build(0.0, false));
+    let before = live.field(FieldKind::Light).values().to_vec();
+    let side_before = light(&live, x, y) - light(&top_only, x, y);
+    assert!(side_before > 0.05, "side light at the cell: {side_before}");
+    patch(&mut live, fx, fy);
+    patch(&mut top_only, fx, fy);
+    settle(&mut live);
+    settle(&mut top_only);
+    // Below the patch the light fell, by the top light it shades.
+    assert!(light(&live, x, y) < before[(y / 8) * 40 + fx] - 0.1);
+    // The side light there is what it was.
+    let side_after = light(&live, x, y) - light(&top_only, x, y);
+    assert!(
+        (side_after - side_before).abs() < 1e-5,
+        "side light {side_before} then {side_after}"
+    );
+    // Columns the patch doesn't shade are not touched below its row.
+    for (b, &l) in live.field(FieldKind::Light).values().iter().enumerate() {
+        let (cx, cy) = (b % 40, b / 40);
+        if cx != fx && cy > fy {
+            assert_eq!(l.to_bits(), before[b].to_bits(), "({cx}, {cy})");
+        }
+    }
+    // The whole field is the one a fresh tank with the patch has.
+    let fresh = build(0.2, true);
+    assert_eq!(
+        live.field(FieldKind::Light).values(),
+        fresh.field(FieldKind::Light).values()
+    );
+}
+
+#[test]
+fn no_side_light_leaves_cells_alone_that_a_dirty_row_would_overwrite() {
+    // Without side light only the columns that changed are written: a light
+    // value set by hand elsewhere in the row of a change is left as it was.
+    let mut w = tank(320, 128, 0.0);
+    settle(&mut w);
+    let (cx, cy) = (200, 100);
+    let before = light(&w, cx, cy);
+    let under = light(&w, 3 * 8 + 4, cy + 16);
+    w.add_to_field(FieldKind::Light, cx, cy, -0.25);
+    let lowered = light(&w, cx, cy);
+    assert!(lowered < before - 0.2);
+    // Rock in the same field row, another column.
+    patch(&mut w, 3, cy / 8);
+    settle(&mut w);
+    assert_eq!(light(&w, cx, cy).to_bits(), lowered.to_bits());
+    // The patch shades its own column below it.
+    assert!(light(&w, 3 * 8 + 4, cy + 16) < under - 0.1);
+}
+
+#[test]
+fn a_fields_file_without_a_side_light_is_the_top_light_alone() {
+    let table = MaterialTable::builtin().unwrap();
+    let old = FIELDS.replace("side = 0.15\n", "");
+    assert!(old != FIELDS && !old.lines().any(|l| l.starts_with("side")));
+    let eco = Ecology::from_toml("", &old, &table, false).unwrap();
+    assert_eq!(eco.light.side, 0.0);
+    assert!((eco.light.surface - 1.0).abs() < 1e-6);
+}
+
 #[test]
 fn no_side_light_leaves_the_top_light_alone() {
     let mut w = tank(320, 128, 0.0);
