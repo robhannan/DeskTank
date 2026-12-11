@@ -249,6 +249,7 @@ struct FullFieldsDef {
     oxygen_equilibrium: f32,
     ambient_temperature: f32,
     diffusion: FullDiffusionDef,
+    co2: Option<FullCo2Config>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -604,12 +605,25 @@ pub struct Diffusing {
     pub decay: f32,
 }
 
-/// Full-mode settings, in `FieldKind::FULL` order.
+/// Full-mode settings, with additional fields in `FieldKind::FULL` order.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct FullFieldsConfig {
     pub diffusion: [f32; FieldKind::FULL.len()],
     /// Initial concentrations and replacement-water values.
     pub replacement: [f32; FieldKind::FULL.len()],
+    pub co2: FullCo2Config,
+}
+
+/// Full-mode CO₂ sources and sinks (rates per world second).
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FullCo2Config {
+    pub creature_respiration: f32,
+    pub plant_respiration: f32,
+    pub photosynthesis: f32,
+    pub surface_equilibrium: f32,
+    pub surface_outgassing: f32,
+    pub agitation_outgassing: f32,
 }
 
 /// How light falls through the tank.
@@ -1367,10 +1381,7 @@ fn full_fields(
     nutrient_diffusion: f32,
     current_speed: f32,
 ) -> Result<FullFieldsConfig, EcologyError> {
-    let legacy = def.is_none();
-    let def = if let Some(def) = def {
-        def
-    } else {
+    let builtin = || {
         #[derive(Deserialize)]
         struct BuiltinEcosystem {
             ecosystem: FullFieldsDef,
@@ -1379,8 +1390,13 @@ fn full_fields(
             .map_err(|source| EcologyError::Parse {
                 file: "fields",
                 source,
-            })?
-            .ecosystem
+            })
+            .map(|file| file.ecosystem)
+    };
+    let legacy = def.is_none();
+    let def = match def {
+        Some(def) => def,
+        None => builtin()?,
     };
     let diffusion = if legacy {
         // Older custom files already have a stable diffusion/current pair.
@@ -1415,9 +1431,37 @@ fn full_fields(
             "oxygen equilibrium and ambient temperature must be finite and >= 0",
         ));
     }
+    // Custom files predating the carbon cycle inherit the built-in rates.
+    let co2 = match def.co2 {
+        Some(co2) => co2,
+        None => builtin()?
+            .co2
+            .ok_or_else(|| invalid(&|| "ecosystem.co2".to_owned(), "missing built-in rates"))?,
+    };
+    for (name, rate) in [
+        ("creature_respiration", co2.creature_respiration),
+        ("plant_respiration", co2.plant_respiration),
+        ("photosynthesis", co2.photosynthesis),
+        ("surface_outgassing", co2.surface_outgassing),
+        ("agitation_outgassing", co2.agitation_outgassing),
+    ] {
+        if !(0.0..=1.0).contains(&rate) {
+            return Err(invalid(
+                &|| format!("ecosystem.co2.{name}"),
+                "rate must be within 0..=1 per second",
+            ));
+        }
+    }
+    if !co2.surface_equilibrium.is_finite() || co2.surface_equilibrium < 0.0 {
+        return Err(invalid(
+            &|| "ecosystem.co2.surface_equilibrium".to_owned(),
+            "concentration must be finite and >= 0",
+        ));
+    }
     Ok(FullFieldsConfig {
         diffusion,
         replacement,
+        co2,
     })
 }
 
