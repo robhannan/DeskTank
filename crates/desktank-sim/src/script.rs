@@ -39,7 +39,7 @@
 //! x = 20             # footprint centre, in cells from the top left
 //! y = 60
 //! device = "bubbler" # "bubbler", "internal_filter", "sponge_filter", "hob_filter", "under_gravel_filter" or "under_gravel_panel" ("filter_outlet" aliases internal_filter; see `Placeable`)
-//! # size = "medium" # Optional: "small", "medium" or "large" for sizeable filters.
+//! # size = "medium" # Optional: "small", "medium" or "large" for sizeable filters (other devices ignore it).
 //!
 //! [[water_change]]
 //! tick = 600         # tick to change the water on (see `World::water_change`)

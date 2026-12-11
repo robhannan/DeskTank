@@ -54,7 +54,7 @@ fn large_filter_catches_more_particles_with_less_load_per_particle() {
         let d = w.device(id).unwrap();
         let art = w.device_kinds().for_device(d);
         let (x, y) = d.intakes(art).next().unwrap();
-        let waste = w.materials().id("waste").unwrap();
+        let waste = w.materials().id("detritus").unwrap();
         let before = w.material_counts()[usize::from(waste.0)];
         w.set_cell(x - 1, y, waste).unwrap();
         w.set_cell(x - 2, y, waste).unwrap();
@@ -152,7 +152,13 @@ fn resize_keeps_a_sponge_on_its_bed_and_a_hob_on_the_rim() {
     let old = *w.device(hob).unwrap();
     assert!(w.set_device_size(hob, FilterSize::Large));
     let new = *w.device(hob).unwrap();
-    assert_eq!((new.x, new.y, new.bands), (old.x, 0, old.bands));
+    // It widens about its centre (Small 18 → Large 31 cells wide), so one
+    // hung near the right glass still fits.
+    let width = |d: &Device| w.device_kinds().for_device(d).size.0;
+    let centre2 = |d: &Device| 2 * d.x + width(d);
+    assert!(centre2(&new).abs_diff(centre2(&old)) <= 1);
+    assert!(new.x + width(&new) <= w.width());
+    assert_eq!((new.y, new.bands), (0, old.bands));
     assert!(new.facing_left);
     assert_footprint(&w, &new);
 

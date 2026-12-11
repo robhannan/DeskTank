@@ -743,6 +743,15 @@ impl World {
                 };
                 resized.y = y;
             }
+            // A rim filter grows and shrinks about its centre, so one near
+            // either glass can still widen (clamped inside the tank).
+            Mount::Rim => {
+                let Some(max_x) = self.width.checked_sub(art.size.0) else {
+                    return false;
+                };
+                let centre2 = 2 * old.x + old_art.size.0;
+                resized.x = (centre2.saturating_sub(art.size.0) / 2).min(max_x);
+            }
             _ => {}
         }
         let submerged = if art.mount == Mount::Rim {

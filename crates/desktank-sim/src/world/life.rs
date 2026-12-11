@@ -1597,10 +1597,10 @@ impl World {
 
         let mut target_div = vec![0.0_f32; n_cells];
         if cfg.intake_speed > 0.0 && cfg.intake_reach > 0 {
-            let reach = (cfg.intake_reach as usize).div_ceil(FIELD_SCALE).max(1);
+            let intake_reach = (cfg.intake_reach as usize).div_ceil(FIELD_SCALE).max(1);
             for &(fx, fy, [in_x, in_y], scale, reach_scale) in &intake_sources {
                 #[allow(clippy::cast_precision_loss)] // small field dimensions
-                let r_max = reach as f32 * reach_scale;
+                let r_max = intake_reach as f32 * reach_scale;
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let ireach = (r_max.ceil() as usize).min(fw.max(fh));
                 let y0 = fy.saturating_sub(ireach);
