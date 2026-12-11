@@ -383,14 +383,17 @@ target computes the same bits.
     Simple mode.
   - Living creatures release CO₂ in proportion to their current body
     length. Plant cells release CO₂ during their usual random-tick visits.
-    Photosynthesis takes CO₂ up according to local light multiplied by
-    daylight, so plant respiration dominates at night. Uptake stops at zero.
+    Plant respiration runs day and night; photosynthesis takes CO₂ up
+    according to local light multiplied by daylight and outweighs it by
+    day, so respiration dominates at night. Uptake stops at zero.
     CO₂ bubbles still dissolve into the field. At the surface, CO₂ above
     equilibrium escapes faster in columns with stronger filter-driven
     ripples (the filters' cached surface agitation). This replaces the
     uniform `decay`, which Full mode ignores. Away-time catch-up applies
     only diffusion and the current, not the gas exchange. The rates are
-    in `[ecosystem.co2]` in `assets/fields.toml`.
+    in `[ecosystem.co2]` in `assets/fields.toml`. A Full-mode tank with
+    life keeps its CO₂ field stepping (respiration adds CO₂ every field
+    step), so the field never settles asleep.
 
   Planned chemistry and equipment:
 
