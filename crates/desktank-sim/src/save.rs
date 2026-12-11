@@ -27,7 +27,8 @@
 //! `save::v19::Save` for 19, `save::v20::Save` for 20, `save::v21::Save`
 //! for 21, `save::v22::Save` for 22, `save::v23::Save` for 23,
 //! `save::v24::Save` for 24, `save::v25::Save` for 25, `save::v26::Save` for 26,
-//! `save::v27::Save` for 27, `save::v28::Save` for 28).
+//! `save::v27::Save` for 27, `save::v28::Save` for 28,
+//! `save::v29::Save` for 29).
 //! The grid inside it is stored
 //! as planes: material and state run-length encoded, colour noise as its
 //! difference from the noise a fresh tank has there (mostly zero runs for
@@ -74,6 +75,8 @@
 //! Version 26 stores loose powder bands. Loose powder in earlier saves
 //! load unbanded. Version 27 changes the scale of creature satiety.
 //! Version 28 stores each device's size. Devices in earlier saves are Medium.
+//! Version 29 stores Full ecosystem fields when enabled. Earlier saves load
+//! in Simple mode.
 //! Random streams are derived from `(seed, tick, stream)` (SPEC
 //! §2.1), so no generator state is stored. Lookups built from the material,
 //! species and reaction tables are rebuilt on load; the tables come from
@@ -144,6 +147,7 @@ pub(crate) mod v25;
 pub(crate) mod v26;
 pub(crate) mod v27;
 pub(crate) mod v28;
+pub(crate) mod v29;
 pub(crate) mod v3;
 pub(crate) mod v4;
 pub(crate) mod v5;
@@ -155,7 +159,7 @@ pub(crate) mod v9;
 /// The first eight bytes of every save.
 pub const MAGIC: [u8; 8] = *b"DeskTank";
 /// The format version [`encode`] writes.
-pub const FORMAT_VERSION: u16 = 28;
+pub const FORMAT_VERSION: u16 = 29;
 /// Envelope header size in bytes.
 pub const HEADER_LEN: usize = 20;
 /// Largest uncompressed payload a save may declare (256 MiB): bounds the
@@ -202,7 +206,7 @@ pub enum SaveError {
 /// Encodes `world` as a save file of the current [`FORMAT_VERSION`].
 #[must_use]
 pub fn encode(world: &World) -> Vec<u8> {
-    let snapshot = world.to_v28();
+    let snapshot = world.to_v29();
     // Serialising plain data to a Vec can't fail.
     let raw = postcard::to_allocvec(&snapshot).unwrap_or_default();
     wrap(FORMAT_VERSION, &raw)
@@ -233,6 +237,7 @@ fn wrap(version: u16, raw: &[u8]) -> Vec<u8> {
 pub fn decode(bytes: &[u8], materials: MaterialTable) -> Result<World, SaveError> {
     let (version, payload) = open(bytes)?;
     let mut world = match version {
+        29 => World::from_v29(decode_snapshot(payload)?, materials)?,
         28 => World::from_v28(decode_snapshot(payload)?, materials)?,
         26 | 27 => World::from_v26(decode_snapshot::<v27::Save>(payload)?, materials, None)?,
         25 => World::from_v25(decode_snapshot(payload)?, materials)?,
@@ -469,7 +474,7 @@ mod tests {
         assert!(world.set_device_maturity(sponge, 0.25));
         world.tick();
         let encoded = encode(&world);
-        assert_eq!(check(&encoded), Ok(28));
+        assert_eq!(check(&encoded), Ok(FORMAT_VERSION));
         let mut loaded = decode(&encoded, materials).unwrap();
         assert_eq!(loaded.state_hash(), world.state_hash());
         assert_eq!(loaded.device(internal).unwrap().size, FilterSize::Small);
@@ -571,6 +576,38 @@ mod tests {
             assert_eq!(check(&bytes), Ok(FORMAT_VERSION));
             let loaded_again = decode(&bytes, materials.clone()).unwrap();
             assert_eq!(loaded_again.state_hash(), world.state_hash());
+        }
+    }
+
+    #[test]
+    fn v28_loads_in_simple_ecosystem_mode() {
+        let materials = MaterialTable::builtin().unwrap();
+        let mut world = World::new(crate::WorldConfig::default(), materials.clone()).unwrap();
+        world.add_to_field(crate::FieldKind::Nutrient, 0, 0, 0.5);
+        let old = wrap(28, &postcard::to_allocvec(&world.to_v28()).unwrap());
+        let loaded = decode(&old, materials).unwrap();
+        assert_eq!(loaded.ecosystem_mode(), crate::EcosystemMode::Simple);
+        assert_eq!(loaded.state_hash(), world.state_hash());
+        assert!(loaded.try_field(crate::FieldKind::Ammonia).is_none());
+    }
+
+    #[test]
+    fn rejects_invalid_full_ecosystem_fields() {
+        let materials = MaterialTable::builtin().unwrap();
+        let mut world = World::new(crate::WorldConfig::default(), materials.clone()).unwrap();
+        world.set_ecosystem_mode(crate::EcosystemMode::Full);
+        let snapshot = world.to_v29();
+        for values in [
+            vec![],
+            vec![f32::NAN; world.field(crate::FieldKind::O2).values().len()],
+        ] {
+            let mut bad = snapshot.clone();
+            bad.ecosystem.as_mut().unwrap()[3].values = values;
+            let bytes = wrap(FORMAT_VERSION, &postcard::to_allocvec(&bad).unwrap());
+            assert!(matches!(
+                decode(&bytes, materials.clone()),
+                Err(SaveError::Invalid(_))
+            ));
         }
     }
 

@@ -11,6 +11,7 @@
 //! width = 160        # grid size in cells (default 160×90)
 //! height = 90
 //! water_level = 0.96 # fraction of the height (default 0.96)
+//! ecosystem_mode = "full" # "simple" by default
 //! starter = true     # lay out the starter scene first (default false)
 //! preset = "nature"  # or build a New Tank preset ("nature", "iwagumi", "dutch",
 //!                    # "artificial" or "empty"; default: none); not with `starter`
@@ -81,8 +82,8 @@ use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
 use crate::{
-    BodyId, Brush, Creature, CreatureId, FilterSize, MaterialTable, NewTankConfig, Placeable,
-    PlantSpeciesTable, Propagule, TankPreset, World, WorldConfig, WorldError,
+    BodyId, Brush, Creature, CreatureId, EcosystemMode, FilterSize, MaterialTable, NewTankConfig,
+    Placeable, PlantSpeciesTable, Propagule, TankPreset, World, WorldConfig, WorldError,
 };
 
 /// Most creatures one `[[creature]]` entry may add.
@@ -225,6 +226,8 @@ pub struct WorldSpec {
     pub height: usize,
     /// Water level as a fraction of the height.
     pub water_level: f32,
+    /// Which ecosystem fields to simulate.
+    pub ecosystem_mode: EcosystemMode,
     /// Lay out the host's starter scene before the script runs.
     pub starter: bool,
     /// Build the world from this New Tank preset instead of an empty tank.
@@ -256,6 +259,7 @@ impl Default for WorldSpec {
             width: 160,
             height: 90,
             water_level: WorldConfig::default().water_level,
+            ecosystem_mode: EcosystemMode::default(),
             starter: false,
             preset: None,
             layered: false,
@@ -597,7 +601,8 @@ impl Script {
         Ok(())
     }
 
-    /// The world configuration for `seed`.
+    /// The grid configuration for `seed`. Use [`Self::build_world`] to
+    /// apply the preset and ecosystem mode as well.
     #[must_use]
     pub fn world_config(&self, seed: u64) -> WorldConfig {
         WorldConfig {
@@ -628,12 +633,15 @@ impl Script {
     ///
     /// Returns an error if the size or water level is out of range.
     pub fn build_world(&self, seed: u64) -> Result<World, ScriptError> {
-        if let Some(config) = self.new_tank_config(seed) {
-            return Ok(config.build()?);
-        }
-        let materials =
-            MaterialTable::builtin().map_err(|e| WorldError::Materials(e.to_string()))?;
-        Ok(World::new(self.world_config(seed), materials)?)
+        let mut world = if let Some(config) = self.new_tank_config(seed) {
+            config.build()?
+        } else {
+            let materials =
+                MaterialTable::builtin().map_err(|e| WorldError::Materials(e.to_string()))?;
+            World::new(self.world_config(seed), materials)?
+        };
+        world.set_ecosystem_mode(self.world.ecosystem_mode);
+        Ok(world)
     }
 
     /// A player that replays this script against one world.
