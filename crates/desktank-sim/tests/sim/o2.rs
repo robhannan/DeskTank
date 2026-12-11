@@ -39,6 +39,14 @@ fn with_o2(fields: &str, key: &str, value: &str) -> String {
     format!("{head}\n[ecosystem.o2]\n{edited}\n[{tail}")
 }
 
+/// `fields.toml` with the O₂ diffusion (`[ecosystem.diffusion] o2`) replaced.
+fn with_o2_diffusion(fields: &str, value: f32) -> String {
+    let fields = fields.replace("\r\n", "\n");
+    let edited = fields.replacen("\no2 = 24.0\n", &format!("\no2 = {value:?}\n"), 1);
+    assert_ne!(edited, fields, "o2 diffusion {value}");
+    edited
+}
+
 fn with_rates(fields: &str, keys: &[&str], value: &str) -> String {
     keys.iter().fold(fields.to_owned(), |fields, key| {
         with_o2(&fields, key, value)
@@ -114,11 +122,22 @@ fn run(world: &mut World, seconds: u32) {
     }
 }
 
-/// Moves every water field cell's O₂ by `amount` (negative to deplete).
+/// Moves every water field cell's O₂ by `amount` (negative to deplete),
+/// from the tank's top water row down.
 fn shift_o2(world: &mut World, amount: f32) {
-    for y in (SURFACE..HEIGHT).step_by(FIELD_SCALE) {
+    for y in (world.surface_row()..HEIGHT).step_by(FIELD_SCALE) {
         for x in (0..WIDTH).step_by(FIELD_SCALE) {
             world.add_to_field(O2, x, y, amount);
+        }
+    }
+}
+
+/// Adds `amount` of CO₂ to every water field cell, so plants aren't
+/// CO₂-starved.
+fn feed_co2(world: &mut World, amount: f32) {
+    for y in (SURFACE..HEIGHT).step_by(FIELD_SCALE) {
+        for x in (0..WIDTH).step_by(FIELD_SCALE) {
+            world.add_to_field(FieldKind::Co2, x, y, amount);
         }
     }
 }
@@ -136,6 +155,8 @@ fn a_stocked_planted_tank_gains_o2_in_daylight_and_loses_it_at_night() {
         let mut tank = tank(fields, EcosystemMode::Full);
         stock(&mut tank);
         plant(&mut tank);
+        // Photosynthesis needs CO₂ to take up.
+        feed_co2(&mut tank, 0.5);
         tank.set_time_of_day(12 * 60);
         tank
     };
@@ -295,10 +316,8 @@ fn bubblers_and_surface_agitation_restore_depleted_o2_faster_than_calm_water() {
 #[test]
 fn decaying_waste_uses_o2_where_it_lies() {
     let local = with_o2(FIELDS, "surface_exchange", "0.0");
-    let local = with_o2(&local, "agitation_exchange", "0.0")
-        .replace("\r\n", "\n")
-        .replace("o2 = 24.0", "o2 = 0.0");
-    assert!(local.contains("o2 = 0.0"));
+    let local = with_o2(&local, "agitation_exchange", "0.0");
+    let local = with_o2_diffusion(&local, 0.0);
     let patch = |with_waste: bool| {
         let mut tank = tank(&local, EcosystemMode::Full);
         let sand = tank.materials().id("sand").unwrap();
@@ -325,7 +344,8 @@ fn decaying_waste_uses_o2_where_it_lies() {
     };
     let with_waste = patch(true);
     let control = patch(false);
-    // The pile spreads a little along the ledge: sum the field cells around it.
+    // With no diffusion the O₂ the pile uses comes from the field cells it
+    // lies in; sum a band of them so the pile's footprint is covered.
     let near = |tank: &World| {
         let field = tank.field(O2);
         (3..10)
@@ -350,11 +370,60 @@ fn decaying_waste_uses_o2_where_it_lies() {
 }
 
 #[test]
+fn away_time_catch_up_leaves_o2_alone_as_decay_use_is_live_only() {
+    let mut tank = tank(FIELDS, EcosystemMode::Full);
+    let sand = tank.materials().id("sand").unwrap();
+    let waste = tank.materials().id("waste").unwrap();
+    let ledge = Rect {
+        x0: 40,
+        y0: 88,
+        x1: 56,
+        y1: HEIGHT,
+    };
+    tank.fill_rect(ledge, sand, Brush::Replace).unwrap();
+    let pile = Rect {
+        x0: 40,
+        y0: 80,
+        x1: 48,
+        y1: 88,
+    };
+    tank.fill_rect(pile, waste, Brush::Replace).unwrap();
+    run(&mut tank, 1);
+    let before = tank.field(O2).total();
+    tank.catch_up(60);
+    // Diffusion keeps the total; nothing restores what decay would use.
+    let after = tank.field(O2).total();
+    assert!(
+        (after - before).abs() < 1e-3,
+        "catch-up: {before:.4} -> {after:.4}"
+    );
+}
+
+#[test]
+fn photosynthesis_makes_less_o2_in_a_co2_starved_tank() {
+    // Seal the tank so only the plants change the total.
+    let sealed = with_rates(FIELDS, &["surface_exchange", "agitation_exchange"], "0.0");
+    let gain = |co2: f32| {
+        let mut tank = tank(&sealed, EcosystemMode::Full);
+        plant(&mut tank);
+        feed_co2(&mut tank, co2);
+        tank.set_time_of_day(12 * 60);
+        shift_o2(&mut tank, -0.3);
+        let before = tank.field(O2).total();
+        run(&mut tank, 30);
+        tank.field(O2).total() - before
+    };
+    let (starved, fed) = (gain(0.0), gain(0.5));
+    assert!(fed > 0.0, "fed plants make O₂: {fed:.3}");
+    assert!(
+        starved < fed * 0.5,
+        "starved {starved:.3} should be well under fed {fed:.3}"
+    );
+}
+
+#[test]
 fn surface_exchange_moves_o2_towards_saturation_from_either_side() {
-    let fields = FIELDS
-        .replace("\r\n", "\n")
-        .replace("o2 = 24.0", "o2 = 0.0");
-    assert!(fields.contains("o2 = 0.0"));
+    let fields = with_o2_diffusion(FIELDS, 0.0);
     let mut tank = tank(&fields, EcosystemMode::Full);
     run(&mut tank, 2);
     let (below, above, deep) = (
@@ -379,13 +448,21 @@ fn surface_exchange_moves_o2_towards_saturation_from_either_side() {
 
 #[test]
 fn a_brim_full_tank_has_no_surface_to_exchange_through() {
+    // Nothing else uses or makes O₂: no life, decay or current.
     let mut tank = tank_at(FIELDS, EcosystemMode::Full, 1.0);
     assert_eq!(tank.surface_row(), 0);
+    // Deplete every row, the top one too: a surface pass at row 0 would
+    // pull it back towards saturation and the total would rise.
     shift_o2(&mut tank, -0.5);
-    let before = tank.field(O2).values().to_vec();
+    assert!(tank.field(O2).at_cell(0, 0) < 0.6);
+    let before = tank.field(O2).total();
     run(&mut tank, 5);
-    assert_eq!(tank.field(O2).values().len(), before.len());
     assert!(tank.field(O2).values().iter().all(|&v| v.is_finite()));
+    let after = tank.field(O2).total();
+    assert!(
+        (after - before).abs() < 1e-3,
+        "O₂ is conserved without a surface: {before:.4} -> {after:.4}"
+    );
 }
 
 #[test]
@@ -430,20 +507,29 @@ fn o2_rates_are_inert_in_simple_mode() {
 }
 
 #[test]
-fn o2_exchange_bumps_the_fields_version_at_most_once_per_field_step() {
-    let mut tank = tank(FIELDS, EcosystemMode::Full);
-    stock(&mut tank);
-    plant(&mut tank);
-    tank.set_time_of_day(12 * 60);
-    shift_o2(&mut tank, -0.3);
-    run(&mut tank, 2);
-    for _ in 0..8 {
-        let before = tank.fields_version();
-        for _ in 0..FIELD_EVERY {
-            tank.tick();
-        }
-        assert!(tank.fields_version() - before <= 1);
-    }
+fn o2_exchange_adds_no_field_version_bumps_beyond_the_co2_ones() {
+    let steps = |fields: &str| {
+        let mut tank = tank(fields, EcosystemMode::Full);
+        stock(&mut tank);
+        plant(&mut tank);
+        tank.set_time_of_day(12 * 60);
+        shift_o2(&mut tank, -0.3);
+        run(&mut tank, 2);
+        (0..8)
+            .map(|_| {
+                let before = tank.fields_version();
+                for _ in 0..FIELD_EVERY {
+                    tank.tick();
+                }
+                tank.fields_version() - before
+            })
+            .collect::<Vec<_>>()
+    };
+    let with_o2 = steps(FIELDS);
+    // CO₂ already bumps once per step; the O₂ rates must add nothing.
+    let without_o2 = steps(&with_rates(FIELDS, &RATES, "0.0"));
+    assert!(with_o2.iter().all(|&bumps| bumps <= 1), "{with_o2:?}");
+    assert_eq!(with_o2, without_o2);
 }
 
 #[test]
