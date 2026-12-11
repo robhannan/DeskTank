@@ -14,8 +14,8 @@ A missing file or omitted key uses its default. Saves apply within a second
 while the window is running. An invalid file logs an error to stderr and
 keeps the last good settings, or uses defaults at startup. Explicit
 `--sway`, `--sway-on-battery`, `--easy-mode`, `--creature-cap` and
-`--catch-up` and `--oled` flags take precedence. Use `--catch-up=false` or
-`--oled=false` to turn one off when the file enables it.
+`--catch-up`, `--oled` and `--ecosystem-mode` flags take precedence. Use
+`--catch-up=false` or `--oled=false` to turn one off when the file enables it.
 
 ```toml
 version = 1
@@ -34,11 +34,14 @@ sway = false
 sway_on_battery = false
 
 [life]
-# Omit either key to keep the tank's setting. A new tank starts with
+# Omit these keys to keep the tank's settings. A new tank starts with
 # easy mode off and a cap of 60. The cap accepts 1–128 and cannot be
 # lowered below the tank's current population.
 # easy_mode = false
 # population_cap = 60
+# "simple" by default. "full" adds ammonia, nitrite, nitrate, dissolved
+# oxygen and temperature. Returning to "simple" drops those fields.
+# ecosystem_mode = "full"
 # Advance the tank when it reopens or resumes after a power or visibility pause.
 catch_up = false
 
