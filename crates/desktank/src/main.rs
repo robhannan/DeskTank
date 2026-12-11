@@ -13,7 +13,7 @@ mod persist;
 mod window;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use desktank_sim::EcosystemMode;
+use desktank_sim::{EcosystemMode, HEATER_TARGET_RANGE};
 
 /// A lightweight pixel-art aquarium for your desktop.
 #[derive(Debug, Parser)]
@@ -96,6 +96,16 @@ fn parse_ecosystem_mode(s: &str) -> Result<EcosystemMode, String> {
         .ok_or_else(|| format!("unknown ecosystem mode {s:?}; expected simple or full"))
 }
 
+/// Parses a `--heater-target` in degrees Celsius, `10..=35`.
+fn parse_heater_target(s: &str) -> Result<f32, String> {
+    let target: f32 = s.parse().map_err(|_| format!("{s:?} is not a number"))?;
+    if HEATER_TARGET_RANGE.contains(&target) {
+        Ok(target)
+    } else {
+        Err(format!("{s:?} is not in 10..=35 °C"))
+    }
+}
+
 /// Parses a `--latitude` in degrees north, `-90..=90`.
 fn parse_latitude(s: &str) -> Result<f64, String> {
     let degrees: f64 = s.parse().map_err(|_| format!("{s:?} is not a number"))?;
@@ -153,6 +163,15 @@ struct WindowArgs {
     /// Ecosystem mode: `simple` (default) or `full`. Saved with the tank.
     #[arg(long, value_name = "MODE", value_parser = parse_ecosystem_mode)]
     ecosystem_mode: Option<EcosystemMode>,
+    /// Heater on or off in Full mode (`--heater=false` turns it off). On by
+    /// default. Saved with the tank.
+    #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "true")]
+    heater: Option<bool>,
+    /// Heater target in Full mode, in degrees Celsius (10 to 35; default 25).
+    /// The heater only warms: it never cools below the room. Saved with the
+    /// tank.
+    #[arg(long, value_name = "CELSIUS", value_parser = parse_heater_target)]
+    heater_target: Option<f32>,
     /// Where sunrise and sunset come from: `fixed` (06:30 and 20:30) or
     /// `location` (the sun where you are). The window has no OS location, so
     /// `location` needs --latitude and --longitude.
@@ -314,6 +333,8 @@ fn main() -> ExitCode {
                 catch_up: args.catch_up,
                 time_ratio: args.time_ratio,
                 ecosystem_mode: args.ecosystem_mode,
+                heater: args.heater,
+                heater_target: args.heater_target,
                 daylight_schedule: args.daylight_schedule,
                 latitude: args.latitude,
                 longitude: args.longitude,
@@ -495,6 +516,29 @@ mod tests {
             Cli::try_parse_from(["desktank", "window", "--ecosystem-mode", "unknown"]).is_err()
         );
         assert!(config::parse("[life]\necosystem_mode = 'unknown'").is_err());
+    }
+
+    #[test]
+    fn parses_the_heater_flags() {
+        let heater = |args: &[&str]| {
+            let cli = Cli::try_parse_from(["desktank", "window"].iter().chain(args)).unwrap();
+            let Command::Window(w) = cli.command else {
+                panic!("not a window command");
+            };
+            (w.heater, w.heater_target)
+        };
+        assert_eq!(heater(&[]), (None, None));
+        assert_eq!(heater(&["--heater"]), (Some(true), None));
+        assert_eq!(heater(&["--heater=false"]), (Some(false), None));
+        assert_eq!(heater(&["--heater-target", "26.5"]), (None, Some(26.5)));
+        assert_eq!(heater(&["--heater-target=10"]), (None, Some(10.0)));
+        for bad in ["9.9", "35.1", "nan", "inf", "warm", ""] {
+            assert!(
+                Cli::try_parse_from(["desktank", "window", "--heater-target", bad]).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(Cli::try_parse_from(["desktank", "window", "--heater=maybe"]).is_err());
     }
 
     #[test]
