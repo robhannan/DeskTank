@@ -1399,27 +1399,85 @@ fn diffusing(name: &'static str, d: DiffusingDef) -> Result<Diffusing, EcologyEr
     })
 }
 
+/// The built-in `[ecosystem]` settings, which older custom files inherit.
+fn builtin_ecosystem() -> Result<FullFieldsDef, EcologyError> {
+    #[derive(Deserialize)]
+    struct BuiltinEcosystem {
+        ecosystem: FullFieldsDef,
+    }
+    toml::from_str::<BuiltinEcosystem>(FIELDS)
+        .map_err(|source| EcologyError::Parse {
+            file: "fields",
+            source,
+        })
+        .map(|file| file.ecosystem)
+}
+
+fn co2_rates(def: Option<FullCo2Config>) -> Result<FullCo2Config, EcologyError> {
+    let co2 = match def {
+        Some(co2) => co2,
+        None => builtin_ecosystem()?
+            .co2
+            .ok_or_else(|| invalid(&|| "ecosystem.co2".to_owned(), "missing built-in rates"))?,
+    };
+    for (name, rate) in [
+        ("creature_respiration", co2.creature_respiration),
+        ("plant_respiration", co2.plant_respiration),
+        ("photosynthesis", co2.photosynthesis),
+        ("surface_outgassing", co2.surface_outgassing),
+        ("agitation_outgassing", co2.agitation_outgassing),
+    ] {
+        if !(0.0..=1.0).contains(&rate) {
+            return Err(invalid(
+                &|| format!("ecosystem.co2.{name}"),
+                "rate must be within 0..=1 per second",
+            ));
+        }
+    }
+    if !co2.surface_equilibrium.is_finite() || co2.surface_equilibrium < 0.0 {
+        return Err(invalid(
+            &|| "ecosystem.co2.surface_equilibrium".to_owned(),
+            "concentration must be finite and >= 0",
+        ));
+    }
+    Ok(co2)
+}
+
+fn o2_rates(def: Option<FullO2Config>) -> Result<FullO2Config, EcologyError> {
+    let o2 = match def {
+        Some(o2) => o2,
+        None => builtin_ecosystem()?
+            .o2
+            .ok_or_else(|| invalid(&|| "ecosystem.o2".to_owned(), "missing built-in rates"))?,
+    };
+    for (name, rate) in [
+        ("creature_respiration", o2.creature_respiration),
+        ("plant_respiration", o2.plant_respiration),
+        ("photosynthesis", o2.photosynthesis),
+        ("decay", o2.decay),
+        ("surface_exchange", o2.surface_exchange),
+        ("agitation_exchange", o2.agitation_exchange),
+        ("bubble_exchange", o2.bubble_exchange),
+    ] {
+        if !(0.0..=1.0).contains(&rate) {
+            return Err(invalid(
+                &|| format!("ecosystem.o2.{name}"),
+                "rate or fraction must be within 0..=1",
+            ));
+        }
+    }
+    Ok(o2)
+}
+
 fn full_fields(
     def: Option<FullFieldsDef>,
     nutrient_diffusion: f32,
     current_speed: f32,
 ) -> Result<FullFieldsConfig, EcologyError> {
-    let builtin = || {
-        #[derive(Deserialize)]
-        struct BuiltinEcosystem {
-            ecosystem: FullFieldsDef,
-        }
-        toml::from_str::<BuiltinEcosystem>(FIELDS)
-            .map_err(|source| EcologyError::Parse {
-                file: "fields",
-                source,
-            })
-            .map(|file| file.ecosystem)
-    };
     let legacy = def.is_none();
     let def = match def {
         Some(def) => def,
-        None => builtin()?,
+        None => builtin_ecosystem()?,
     };
     let diffusion = if legacy {
         // Older custom files already have a stable diffusion/current pair.
@@ -1454,55 +1512,9 @@ fn full_fields(
             "oxygen equilibrium and ambient temperature must be finite and >= 0",
         ));
     }
-    // Custom files predating the carbon cycle inherit the built-in rates.
-    let co2 = match def.co2 {
-        Some(co2) => co2,
-        None => builtin()?
-            .co2
-            .ok_or_else(|| invalid(&|| "ecosystem.co2".to_owned(), "missing built-in rates"))?,
-    };
-    for (name, rate) in [
-        ("creature_respiration", co2.creature_respiration),
-        ("plant_respiration", co2.plant_respiration),
-        ("photosynthesis", co2.photosynthesis),
-        ("surface_outgassing", co2.surface_outgassing),
-        ("agitation_outgassing", co2.agitation_outgassing),
-    ] {
-        if !(0.0..=1.0).contains(&rate) {
-            return Err(invalid(
-                &|| format!("ecosystem.co2.{name}"),
-                "rate must be within 0..=1 per second",
-            ));
-        }
-    }
-    if !co2.surface_equilibrium.is_finite() || co2.surface_equilibrium < 0.0 {
-        return Err(invalid(
-            &|| "ecosystem.co2.surface_equilibrium".to_owned(),
-            "concentration must be finite and >= 0",
-        ));
-    }
-    let o2 = match def.o2 {
-        Some(o2) => o2,
-        None => builtin()?
-            .o2
-            .ok_or_else(|| invalid(&|| "ecosystem.o2".to_owned(), "missing built-in rates"))?,
-    };
-    for (name, rate) in [
-        ("creature_respiration", o2.creature_respiration),
-        ("plant_respiration", o2.plant_respiration),
-        ("photosynthesis", o2.photosynthesis),
-        ("decay", o2.decay),
-        ("surface_exchange", o2.surface_exchange),
-        ("agitation_exchange", o2.agitation_exchange),
-        ("bubble_exchange", o2.bubble_exchange),
-    ] {
-        if !(0.0..=1.0).contains(&rate) {
-            return Err(invalid(
-                &|| format!("ecosystem.o2.{name}"),
-                "rate or fraction must be within 0..=1",
-            ));
-        }
-    }
+    // Custom files predating the carbon cycle or O₂ inherit the built-in rates.
+    let co2 = co2_rates(def.co2)?;
+    let o2 = o2_rates(def.o2)?;
     Ok(FullFieldsConfig {
         diffusion,
         replacement,
@@ -1729,12 +1741,43 @@ mod tests {
         let t = MaterialTable::builtin().unwrap();
         let fields = FIELDS.replace("\r\n", "\n");
         let (head, rest) = fields.split_once("\n[ecosystem.co2]\n").unwrap();
-        let (_, tail) = rest.split_once("# Light is not diffused").unwrap();
-        let without = format!("{head}# Light is not diffused{tail}");
+        // Leave the O₂ table (and its comment) in place.
+        let (_, tail) = rest.split_once("# Full-mode O₂.").unwrap();
+        let without = format!("{head}# Full-mode O₂.{tail}");
         assert!(!without.contains("\n[ecosystem.co2]\n"));
+        assert!(without.contains("\n[ecosystem.o2]\n"));
         let inherited = Ecology::from_toml("", &without, &t, true).unwrap();
         let builtin = Ecology::builtin(&t).unwrap();
         assert_eq!(inherited.full.co2, builtin.full.co2);
+    }
+
+    #[test]
+    fn a_fields_file_without_o2_rates_inherits_the_builtin_ones() {
+        let t = MaterialTable::builtin().unwrap();
+        let fields = FIELDS.replace("\r\n", "\n");
+        let (head, rest) = fields.split_once("\n# Full-mode O₂.").unwrap();
+        let (_, tail) = rest.split_once("\n# Light is not diffused").unwrap();
+        let without = format!("{head}\n# Light is not diffused{tail}");
+        assert!(!without.contains("[ecosystem.o2]"));
+        assert!(without.contains("\n[ecosystem.co2]\n"));
+        let inherited = Ecology::from_toml("", &without, &t, true).unwrap();
+        let builtin = Ecology::builtin(&t).unwrap();
+        assert_eq!(inherited.full.o2, builtin.full.o2);
+    }
+
+    #[test]
+    fn out_of_range_o2_rates_are_rejected() {
+        let t = MaterialTable::builtin().unwrap();
+        let fields = FIELDS.replace("\r\n", "\n");
+        for (from, to) in [
+            ("decay = 0.002", "decay = -0.1"),
+            ("surface_exchange = 0.025", "surface_exchange = 1.5"),
+            ("bubble_exchange = 0.05", "bubble_exchange = nan"),
+        ] {
+            assert!(fields.contains(from), "{from}");
+            let bad = fields.replacen(from, to, 1);
+            assert!(Ecology::from_toml("", &bad, &t, true).is_err(), "{to}");
+        }
     }
 
     #[test]

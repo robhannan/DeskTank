@@ -1106,7 +1106,7 @@ impl World {
 
     /// One random tick of the living cell at index `i`, acting for `k`
     /// ticks of world time.
-    #[allow(clippy::many_single_char_names)] // cell maths
+    #[allow(clippy::many_single_char_names, clippy::too_many_lines)] // cell maths; one block per behaviour
     fn visit(&mut self, i: usize, k: u16, daylight: Option<f32>) {
         let cell = self.cells[i];
         let m = usize::from(cell.material.0);
@@ -1154,14 +1154,7 @@ impl World {
             }
         }
         if let Some(d) = decay {
-            if self.life.flags[m] & (POLLUTANT | FOOD) != 0 {
-                // Organic matter breaking down uses O₂ (no RNG; Full mode only).
-                #[allow(clippy::cast_precision_loss)] // small constant
-                let used = self.life.eco.full.o2.decay * kf / super::TICKS_PER_SECOND as f32;
-                if let Some(o2) = self.life.field_mut(FieldKind::O2) {
-                    o2.add_at_cell(x, y, -used);
-                }
-            }
+            self.use_o2_for_decay(m, x, y, k);
             let age = cell.state.saturating_add(self.decay_step(m, k));
             if age >= d.after_ticks {
                 self.decay_cell(i, d.into);
@@ -1218,6 +1211,19 @@ impl World {
             }
             self.release(rule.release, x, y);
             return;
+        }
+    }
+
+    /// Organic matter breaking down uses O₂ where it lies (Full mode only,
+    /// no RNG), over `k` ticks.
+    fn use_o2_for_decay(&mut self, m: usize, x: usize, y: usize, k: u16) {
+        if self.life.flags[m] & (POLLUTANT | FOOD) == 0 {
+            return;
+        }
+        #[allow(clippy::cast_precision_loss)] // small constant
+        let used = self.life.eco.full.o2.decay * f32::from(k) / super::TICKS_PER_SECOND as f32;
+        if let Some(o2) = self.life.field_mut(FieldKind::O2) {
+            o2.add_at_cell(x, y, -used);
         }
     }
 
@@ -2076,9 +2082,9 @@ impl World {
                 let fraction = ((cfg.o2.surface_exchange + cfg.o2.agitation_exchange * agitation)
                     * FIELD_DT)
                     .min(1.0);
-                let next = previous + (saturation - previous) * fraction;
-                if next != previous {
-                    o2.set(index, next);
+                let delta = (saturation - previous) * fraction;
+                if delta.abs() > 0.0 {
+                    o2.set(index, previous + delta);
                     o2.wake();
                 }
             }
