@@ -857,6 +857,47 @@ fn inspecting_pins_a_two_page_card_that_clicks_turn() {
 }
 
 #[test]
+fn filter_size_tools_place_and_resize_a_filter_while_paused() {
+    let mut t = paused();
+    t.select(slot(&t, "device bubbler"));
+    assert!(!t.can_size_device());
+    t.select(slot(&t, "device internal_filter"));
+    assert!(t.can_size_device());
+    assert_eq!(t.placement_device_size(), "medium");
+    assert!(t.set_placement_device_size("oversize").is_err());
+    t.set_placement_device_size("small").unwrap();
+    assert_eq!(t.placement_device_size(), "small");
+    drag(&mut t, 4, 30);
+    let (ghost, fits) = t.tools.ghost(t.tank.world()).unwrap();
+    assert!(fits);
+    assert_eq!(ghost.size, FilterSize::Small);
+
+    down(&mut t, PRIMARY, 4, 30);
+    t.pointer_up(PRIMARY);
+    let (x, y) = px(&t, 4, 30);
+    let line = t.inspect_at(x, y);
+    assert!(line.ends_with(" 4 30 small 200"), "{line}");
+    assert_eq!(t.material_at(4, 49), "water");
+    let line = t.set_device_size(1, "large").unwrap();
+    assert!(line.ends_with(" large 800"), "{line}");
+    assert_eq!(t.material_at(4, 49), "device");
+    assert_eq!(t.placement_device_size(), "small");
+
+    // A small filter at the foot of the other wall has no room to grow.
+    down(&mut t, PRIMARY, 124, 70);
+    t.pointer_up(PRIMARY);
+    assert_eq!(t.tank.world().devices().count(), 2);
+    let hash = t.state_hash();
+    assert_eq!(
+        t.set_device_size(2, "large").unwrap_err(),
+        "Large filter doesn't fit here"
+    );
+    assert!(t.set_device_size(1, "oversize").is_err());
+    assert!(t.set_device_size(99, "medium").is_err());
+    assert_eq!(t.state_hash(), hash);
+}
+
+#[test]
 fn device_inspect_rinse_and_guard_round_trip() {
     let mut t = paused();
     t.select(slot(&t, "device internal_filter"));

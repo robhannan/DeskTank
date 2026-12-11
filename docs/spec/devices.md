@@ -155,6 +155,12 @@ cells. Filters come first (four kinds); the bubbler follows (DV7).
   pure air diffuser (the prefab bubbler, DV7) it shows its mount position
   and `air diffuser`. A panel shows its floor mount and `connected` or
   `disconnected`. The diffuser and panels have no filtration actions.
+  For an internal, sponge or HOB filter, the card also shows its size and
+  rated flow in L/h. On desktop, `[` and `]` choose the next filter's
+  size, and `,` and `.` resize the inspected filter at its mount. On the
+  web, the palette and the owner's inspect controls offer Small, Medium
+  and Large buttons. The placement ghost shows the selected size. A
+  resize that would not fit leaves the filter unchanged and reports why.
   Drag-to-move (keeping state) and flow/air dials come
   later. Non-interactive hosts (screensaver, lock screen) just run the
   devices.

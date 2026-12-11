@@ -73,7 +73,9 @@
     be offered only while their setting is on.
     `G` / `Shift+G` step the top tabs, `H` / `Shift+H` the sub-tabs, `1`–`0`
     pick within the open sub-category, `P` picks how the selected plant
-    starts, and `C` picks the selected creature’s colour morph. Scrolling
+    starts, and `C` picks the selected creature’s colour morph. On desktop,
+    `[` and `]` pick the placement size for a selected internal, sponge or
+    HOB filter, and `,` and `.` resize one while inspecting it. Scrolling
     over the palette steps through the sub-categories on into the next
     tab. The `palette = "top/sub"` field in each material, plant or
     species TOML sets where it appears. A tab with one sub-category can

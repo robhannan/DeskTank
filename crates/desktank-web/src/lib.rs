@@ -49,9 +49,10 @@ use desktank_sim::tools::{
     self, AddRefused, Button, Inspection, Outcome, PaletteItem, PalettePath, Tool, Tools,
 };
 use desktank_sim::{
-    CreatureCard, CreatureId, DEFAULT_CREATURE_CAP, DeviceId, MAX_CREATURE_CAP, MaterialTable,
-    Mount, NeedReading, NewTankConfig, PlantStart, RinseKind, Script, Species, TankPreset, World,
-    WorldConfig, catch_up_seconds, cheats, dimensions_cm as sim_dimensions_cm, save,
+    CreatureCard, CreatureId, DEFAULT_CREATURE_CAP, DeviceId, FilterSize, MAX_CREATURE_CAP,
+    MaterialTable, Mount, NeedReading, NewTankConfig, PlantStart, RinseKind, Script, Species,
+    TankPreset, World, WorldConfig, catch_up_seconds, cheats, dimensions_cm as sim_dimensions_cm,
+    save,
 };
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -862,6 +863,32 @@ impl WebTank {
         flipped
     }
 
+    /// Whether the selected device tool offers a choice of filter sizes.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = canSizeDevice))]
+    #[must_use]
+    pub fn can_size_device(&self) -> bool {
+        self.tools.can_size(self.tank.world())
+    }
+
+    /// The size of the next sizeable filter placed.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = placementDeviceSize))]
+    #[must_use]
+    pub fn placement_device_size(&self) -> String {
+        self.tools.device_size().name().to_owned()
+    }
+
+    /// Sets the size of the next sizeable filter placed and updates its ghost.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if the size name is unknown.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setPlacementDeviceSize))]
+    pub fn set_placement_device_size(&mut self, size: &str) -> Result<(), String> {
+        self.tools.set_device_size(parse_filter_size(size)?);
+        self.sync_cursor();
+        Ok(())
+    }
+
     /// Whether the magnify tool is currently selected.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = isMagnify))]
     #[must_use]
@@ -1125,6 +1152,38 @@ impl WebTank {
         let (x, y) = world.device(dev_id).map_or((0, 0), |d| (d.x, d.y));
         device_inspect_line(world, dev_id, x, y)
             .ok_or_else(|| "That device is no longer in the tank".to_owned())
+    }
+
+    /// Resizes filter `id` at its mount and returns its updated inspect line.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if the size is unknown, the device is missing or
+    /// has a fixed size, or the new footprint does not fit.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setDeviceSize))]
+    pub fn set_device_size(&mut self, id: u32, size: &str) -> Result<String, String> {
+        let size = parse_filter_size(size)?;
+        let missing = || "That device is no longer in the tank".to_owned();
+        let id = u16::try_from(id).map(DeviceId).map_err(|_| missing())?;
+        let world = self.tank.world_mut();
+        let status = world.device_status(id).ok_or_else(missing)?;
+        if !status.sizeable {
+            return Err("That device has a fixed size".to_owned());
+        }
+        if size != status.size {
+            if !world.set_device_size(id, size) {
+                return Err(format!("{} filter doesn't fit here", size.label()));
+            }
+            self.dirty = true;
+            self.edited(1);
+            self.tank.invalidate();
+            self.sync_cursor();
+        }
+        let world = self.tank.world();
+        let d = world.device(id).ok_or_else(missing)?;
+        let art = world.device_kinds().for_device(d);
+        let (x, y) = d.cells(art).next().ok_or_else(missing)?;
+        device_inspect_line(world, id, x, y).ok_or_else(missing)
     }
 
     /// Toggles device `id`'s intake guard and returns its updated inspect
@@ -1902,7 +1961,8 @@ fn creature_line(card: &CreatureCard, over: &str, x: usize, y: usize) -> String 
 }
 
 /// Formats a device's inspect line for `web/main.ts` (D27, DV3–DV7):
-/// - Filter: `device <kind> <id> <place> <flow> <load_pct> <maturity_pct> <guard> <fry_safe> <x> <y>`
+/// - Filter: `device <kind> <id> <place> <flow> <load_pct> <maturity_pct> <guard> <fry_safe> <x> <y>`,
+///   followed by `<size> <rated_flow_l_h>` if it is sizeable.
 /// - Air diffuser (e.g. bubbler): `device <kind> <id> <place> air <x> <y>`
 /// - Floor panel: `device <kind> <id> floor <connected|disconnected> <x> <y>`
 ///
@@ -1910,7 +1970,7 @@ fn creature_line(card: &CreatureCard, over: &str, x: usize, y: usize) -> String 
 /// `"rim"` for rim mounts, and `"floor"` for floor mounts.
 fn device_inspect_line(world: &World, id: DeviceId, x: usize, y: usize) -> Option<String> {
     let s = world.device_status(id)?;
-    let mount = world.device_kinds().get(s.kind).mount;
+    let mount = world.device_kinds().for_device(world.device(id)?).mount;
     let place = match mount {
         Mount::SideGlass => {
             if s.facing_left {
@@ -1937,14 +1997,23 @@ fn device_inspect_line(world: &World, id: DeviceId, x: usize, y: usize) -> Optio
     }
     let guard = if s.intake_guard { "on" } else { "off" };
     let fry_safe = if s.fry_safe { "yes" } else { "no" };
-    Some(format!(
+    let mut line = format!(
         "device {} {} {place} {:.1} {:.0} {:.0} {guard} {fry_safe} {x} {y}",
         s.kind.name(),
         id.0,
         s.flow,
         s.media_load * 100.0,
         s.maturity * 100.0,
-    ))
+    );
+    if s.sizeable {
+        use std::fmt::Write;
+        let _ = write!(line, " {} {:.0}", s.size.name(), s.rated_flow);
+    }
+    Some(line)
+}
+
+fn parse_filter_size(size: &str) -> Result<FilterSize, String> {
+    FilterSize::from_name(size).ok_or_else(|| format!("unknown filter size {size:?}"))
 }
 
 fn to_button(code: u32) -> Option<Button> {

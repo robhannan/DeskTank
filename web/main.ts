@@ -164,6 +164,7 @@ const deviceHardRinseBtn = $<HTMLButtonElement>("device-hard-rinse");
 const deviceReplaceBtn = $<HTMLButtonElement>("device-replace");
 const deviceGuardLabel = $("device-guard-label");
 const deviceGuardInput = $<HTMLInputElement>("device-guard");
+const deviceSize = $("device-size");
 const playBtn = $<HTMLButtonElement>("play");
 const stepBtn = $<HTMLButtonElement>("step");
 const seedInput = $<HTMLInputElement>("seed");
@@ -172,6 +173,7 @@ const capStockOut = $<HTMLOutputElement>("set-creature-cap-stock");
 const brushInput = $<HTMLInputElement>("brush");
 const zoomSelect = $<HTMLSelectElement>("zoom");
 const flipBtn = $<HTMLButtonElement>("flip");
+const placementDeviceSize = $("placement-device-size");
 const buildingBar = $("building-bar");
 const buildingLabel = $<HTMLOutputElement>("building-label");
 const buildingNearBtn = $<HTMLButtonElement>("building-near");
@@ -1377,6 +1379,7 @@ function face(faces: Uint8Array, i: number) {
 
 function choose(i: number, focus = false) {
   tank.select(i);
+  syncInspectControls();
   showSelection(focus);
   kick();
 }
@@ -1485,6 +1488,7 @@ function showSelection(focus = false) {
   showPropagules();
   showMorphs();
   showFlip();
+  showFilterSize(placementDeviceSize, tank.canSizeDevice() ? tank.placementDeviceSize() : undefined);
 }
 
 // The selected plant's start chips (its species' own propagules, then a whole
@@ -1670,6 +1674,13 @@ function closeDeviceActions() {
   inspectedDeviceCell = null;
 }
 
+function showFilterSize(control: HTMLElement, size?: string) {
+  control.hidden = !size;
+  for (const button of control.querySelectorAll("button")) {
+    button.setAttribute("aria-pressed", String(button.value === size));
+  }
+}
+
 function showDeviceLine(rest: string[], preserveCell = false) {
   const [name, id, place] = rest;
   const placeText =
@@ -1687,11 +1698,12 @@ function showDeviceLine(rest: string[], preserveCell = false) {
     announce(`${label(name)} #${id} · ${placeText} · ${status === "air" ? "air diffuser" : status} · cell ${x}, ${y}`);
     return;
   }
-  const [, , , flow, load, maturity, guard, frySafe, rawX, rawY] = rest;
+  const [, , , flow, load, maturity, guard, frySafe, rawX, rawY, size, ratedFlow] = rest;
   const [x, y] = preserveCell && inspectedDeviceCell ? inspectedDeviceCell : [rawX, rawY];
   inspectedDeviceCell = [x, y];
   const guardText = frySafe === "yes" ? "fry-safe" : `guard ${guard}`;
-  const text = `${label(name)} #${id} · ${placeText} · flow ${flow} cells/s · load ${load}% · maturity ${maturity}% · ${guardText} · cell ${x}, ${y}`;
+  const sizeText = size ? ` · ${size} · ${ratedFlow} L/h` : "";
+  const text = `${label(name)} #${id} · ${placeText}${sizeText} · flow ${flow} cells/s · load ${load}% · maturity ${maturity}% · ${guardText} · cell ${x}, ${y}`;
   inspected = null;
   closeName();
   inspectedDeviceId = Number(id);
@@ -1699,6 +1711,7 @@ function showDeviceLine(rest: string[], preserveCell = false) {
   if (owner && !handingOver) {
     deviceGuardLabel.hidden = frySafe === "yes";
     deviceGuardInput.checked = guard === "on";
+    showFilterSize(deviceSize, size);
     deviceActions.hidden = false;
   } else {
     deviceActions.hidden = true;
@@ -1727,6 +1740,17 @@ function runDeviceGuardToggle() {
     kick();
   } catch (err) {
     closeDeviceActions();
+    flash(String(err));
+  }
+}
+
+function resizeInspectedDevice(size: string) {
+  if (!owner || handingOver || inspectedDeviceId === null) return;
+  try {
+    const [, ...rest] = tank.setDeviceSize(inspectedDeviceId, size).split(" ");
+    showDeviceLine(rest);
+    kick();
+  } catch (err) {
     flash(String(err));
   }
 }
@@ -2384,6 +2408,14 @@ function wireInput() {
   );
   zoomSelect.addEventListener("change", pickZoom);
   flipBtn.addEventListener("click", flipDevice);
+  for (const button of placementDeviceSize.querySelectorAll("button")) {
+    button.addEventListener("click", () => {
+      if (!owner || handingOver || !tank.canSizeDevice()) return;
+      tank.setPlacementDeviceSize(button.value);
+      showFilterSize(placementDeviceSize, tank.placementDeviceSize());
+      kick();
+    });
+  }
   buildingNearBtn.addEventListener("click", () => stepBuildingBand(-1));
   buildingFarBtn.addEventListener("click", () => stepBuildingBand(1));
   buildingFrontBtn.addEventListener("click", toggleBuildingFront);
@@ -2411,6 +2443,9 @@ function wireInput() {
   deviceHardRinseBtn.addEventListener("click", () => runDeviceRinse("hard"));
   deviceReplaceBtn.addEventListener("click", () => runDeviceRinse("replace"));
   deviceGuardInput.addEventListener("change", runDeviceGuardToggle);
+  for (const button of deviceSize.querySelectorAll("button")) {
+    button.addEventListener("click", () => resizeInspectedDevice(button.value));
+  }
   // The input mirrors into the card, so the page's shortcuts must not see
   // its keys (the document handler skips inputs); Enter names, Escape cancels.
   nameInput.addEventListener("focus", () => {
