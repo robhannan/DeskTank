@@ -12,6 +12,8 @@
 //! 1.0 is "plenty"), diffusion constants are in cells² per second and rates
 //! per world second (SPEC §2.1).
 
+use core::ops::RangeInclusive;
+
 use serde::Deserialize;
 
 use crate::TICKS_PER_SECOND;
@@ -58,6 +60,26 @@ impl EcosystemMode {
         [Self::Simple, Self::Full]
             .into_iter()
             .find(|mode| mode.name() == name)
+    }
+}
+
+/// Targets a heater accepts, in °C.
+pub const HEATER_TARGET_RANGE: RangeInclusive<f32> = 10.0..=35.0;
+
+/// A tank's heater (SPEC §2.3): a tank-level setting, with no device in the
+/// water. Only Full mode uses it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Heater {
+    /// Whether the heater warms the water.
+    pub on: bool,
+    /// The temperature it warms the water to, in °C. It never cools.
+    pub target: f32,
+}
+
+impl Heater {
+    /// A heater that is on at `target`.
+    pub(crate) const fn on_at(target: f32) -> Self {
+        Self { on: true, target }
     }
 }
 
