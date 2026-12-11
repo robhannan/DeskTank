@@ -414,13 +414,36 @@ target computes the same bits.
     `assets/fields.toml`; older files without the table inherit the
     built-in ones. Nitrification's use of O₂ waits for the nitrogen
     cycle.
+  - Temperature (°C) starts at the room's `ambient_temperature`. The
+    water closes a fraction of its gap to the room each second through
+    the surface row and the side and bottom walls (three rates: a surface
+    pass, a wall pass for the left and right columns and a bottom pass; a
+    corner takes both), and interior cells follow by diffusion. The
+    **heater** is a tank-level setting, not a placed device, so it needs no
+    art: it is on at 25 °C in a new tank (`heater_target` in
+    `[ecosystem.temperature]`), and a tank saved in version 30 or later
+    stores its on/off state and its target (10 to 35 °C). While on, it
+    warms every field cell still below the target by `heater_rate` degrees
+    per second and stops exactly at the target, like a thermostat. It
+    never cools, so a target below the room does nothing, and a tank with
+    the heater off drifts to the room. It is tank-wide rather than at one
+    spot (the cells over the air above the water too, which nothing
+    reads), so a held tank is uniform and the field rests instead of
+    chasing a gradient. A heater too weak for the room gap sits below its
+    target at the cold edges. Version 30 saves store the heater; older
+    saves load with the ecology's default (on). The heater setting is kept
+    but inert in Simple mode, and is hashed in Full mode only. Like the
+    gases, heat exchange and the heater run on live ticks only: away-time
+    catch-up applies diffusion and the current alone. The rates are in
+    `[ecosystem.temperature]` in `assets/fields.toml`; older files without
+    the table inherit the built-in ones. Fresh replacement water from a
+    water change is at the room temperature, so the heater warms it back.
 
   Planned chemistry and equipment:
 
   - a nitrogen cycle: waste becomes ammonia, bacteria colonies on the
     substrate and filter turn it into nitrite and then nitrate, and
-    plants absorb ammonia and nitrate;
-  - a heater temperature setting.
+    plants absorb ammonia and nitrate.
 
   Each species has tolerances for these values.
 - *T6 (simple mode):*
