@@ -82,12 +82,16 @@ pub struct Life {
 }
 
 impl Life {
-    pub fn apply_ecosystem_mode(self, world: &mut World, previous: Self) {
+    /// Applies a changed override and reports whether it edited the tank.
+    pub fn apply_ecosystem_mode(self, world: &mut World, previous: Self) -> bool {
         if let Some(mode) = self.ecosystem_mode
             && self.ecosystem_mode != previous.ecosystem_mode
+            && world.ecosystem_mode() != mode
         {
             world.set_ecosystem_mode(mode);
+            return true;
         }
+        false
     }
 }
 
