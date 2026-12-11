@@ -1312,13 +1312,13 @@ fn building_of(table: config::Building) -> Option<Building> {
     })
 }
 
-fn apply_life(world: &mut World, life: Life, previous: Life) {
+/// Applies the life settings and reports whether the ecosystem mode changed.
+fn apply_life(world: &mut World, life: Life, previous: Life) -> bool {
     if let Some(ratio) = life.time_ratio
         && life.time_ratio != previous.time_ratio
     {
         world.set_time_ratio(ratio);
     }
-    life.apply_ecosystem_mode(world, previous);
     if let Some(easy) = life.easy_mode
         && life.easy_mode != previous.easy_mode
     {
@@ -1336,6 +1336,7 @@ fn apply_life(world: &mut World, life: Life, previous: Life) {
             );
         }
     }
+    life.apply_ecosystem_mode(world, previous)
 }
 
 /// Bounds a wall-clock gap and skips short absences or a clock that went back.
@@ -1436,7 +1437,11 @@ impl ApplicationHandler<Wake> for App {
                     self.power.signals().source,
                     PowerSource::Battery { .. }
                 ));
-                apply_life(s.tank.world_mut(), self.settings.life, Life::default());
+                if apply_life(s.tank.world_mut(), self.settings.life, Life::default())
+                    && let Some(persist) = &mut self.persist
+                {
+                    persist.mark_changed();
+                }
                 if self.settings.life.catch_up
                     && self.persist.as_ref().is_some_and(Persistence::owns)
                     && let Some(path) = path
@@ -1487,7 +1492,11 @@ impl ApplicationHandler<Wake> for App {
                 if new.sway_on_battery != old.sway_on_battery {
                     s.tank.set_allow_sway_on_battery(new.sway_on_battery);
                 }
-                apply_life(s.tank.world_mut(), settings.life, self.settings.life);
+                if apply_life(s.tank.world_mut(), settings.life, self.settings.life)
+                    && let Some(persist) = &mut self.persist
+                {
+                    persist.mark_changed();
+                }
                 if settings.display.oled != self.settings.display.oled {
                     s.tank.set_oled(settings.display.oled);
                 }

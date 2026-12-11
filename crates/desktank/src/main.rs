@@ -468,11 +468,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(world.ecosystem_mode(), EcosystemMode::Simple);
-        config
-            .life
-            .apply_ecosystem_mode(&mut world, config::Life::default());
+        assert!(
+            config
+                .life
+                .apply_ecosystem_mode(&mut world, config::Life::default())
+        );
         assert_eq!(world.ecosystem_mode(), EcosystemMode::Full);
-        config::Life::default().apply_ecosystem_mode(&mut world, config.life);
+        assert!(!config::Life::default().apply_ecosystem_mode(&mut world, config.life));
         assert_eq!(world.ecosystem_mode(), EcosystemMode::Full);
 
         let cli =
@@ -487,7 +489,7 @@ mod tests {
                 ..config::CliOverrides::default()
             },
         );
-        effective.life.apply_ecosystem_mode(&mut world, config.life);
+        assert!(effective.life.apply_ecosystem_mode(&mut world, config.life));
         assert_eq!(world.ecosystem_mode(), EcosystemMode::Simple);
         assert!(
             Cli::try_parse_from(["desktank", "window", "--ecosystem-mode", "unknown"]).is_err()

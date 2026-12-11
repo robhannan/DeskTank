@@ -189,7 +189,9 @@ mod macos {
                 (world, None)
             };
             let mut tank = Tank::new(world, TankConfig::default());
-            apply_settings(&mut tank, settings, Life::default());
+            if apply_settings(&mut tank, settings, Life::default()) {
+                persist.mark_changed();
+            }
             if settings.life.catch_up
                 && persist.owns()
                 && let Some(path) = path
@@ -262,7 +264,9 @@ mod macos {
                     if settings.overlay.tint.to_bits() != self.settings.overlay.tint.to_bits() {
                         s.needs_static_frame = true;
                     }
-                    apply_settings(&mut s.tank, settings, self.settings.life);
+                    if apply_settings(&mut s.tank, settings, self.settings.life) {
+                        self.persist.mark_changed();
+                    }
                     if settings.daylight != self.settings.daylight {
                         // Look the schedule up again on the next clock tick
                         // (the next time the overlay runs), and let go of the
@@ -481,7 +485,8 @@ mod macos {
         }
     }
 
-    fn apply_settings(tank: &mut Tank, settings: Config, previous_life: Life) {
+    /// Applies the settings and reports whether the ecosystem mode changed.
+    fn apply_settings(tank: &mut Tank, settings: Config, previous_life: Life) -> bool {
         let synced = settings.daylight.location_sync();
         tank.set_location_sync(synced);
         if !synced {
@@ -492,7 +497,6 @@ mod macos {
         tank.set_overlay_water_alpha(Some(settings.overlay.tint));
         let life = settings.life;
         let world = tank.world_mut();
-        life.apply_ecosystem_mode(world, previous_life);
         if let Some(ratio) = life.time_ratio
             && life.time_ratio != previous_life.time_ratio
         {
@@ -515,6 +519,7 @@ mod macos {
                 );
             }
         }
+        life.apply_ecosystem_mode(world, previous_life)
     }
 
     fn catch_up(tank: &mut Tank, since: SystemTime) {
