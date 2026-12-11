@@ -250,6 +250,7 @@ struct FullFieldsDef {
     ambient_temperature: f32,
     diffusion: FullDiffusionDef,
     co2: Option<FullCo2Config>,
+    o2: Option<FullO2Config>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -612,6 +613,7 @@ pub(crate) struct FullFieldsConfig {
     /// Initial concentrations and replacement-water values.
     pub replacement: [f32; FieldKind::FULL.len()],
     pub co2: FullCo2Config,
+    pub o2: FullO2Config,
 }
 
 /// Full-mode CO₂ sources and sinks (rates per world second).
@@ -624,6 +626,27 @@ pub(crate) struct FullCo2Config {
     pub surface_equilibrium: f32,
     pub surface_outgassing: f32,
     pub agitation_outgassing: f32,
+}
+
+/// Full-mode O₂ sources and sinks (rates per world second). The surface
+/// and bubblers pull O₂ towards the `oxygen_equilibrium` concentration.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FullO2Config {
+    /// Per mm of the creature's body length.
+    pub creature_respiration: f32,
+    /// Per living plant cell.
+    pub plant_respiration: f32,
+    /// Per light-facing plant cell at full light and daylight.
+    pub photosynthesis: f32,
+    /// Per decaying cell of waste, detritus, dead plant matter or food.
+    pub decay: f32,
+    /// Fraction of the gap to saturation closed per second in calm water.
+    pub surface_exchange: f32,
+    /// Additional fraction per second per unit of surface agitation.
+    pub agitation_exchange: f32,
+    /// Fraction of the local gap to saturation closed by each bubble released.
+    pub bubble_exchange: f32,
 }
 
 /// How light falls through the tank.
@@ -1458,10 +1481,33 @@ fn full_fields(
             "concentration must be finite and >= 0",
         ));
     }
+    let o2 = match def.o2 {
+        Some(o2) => o2,
+        None => builtin()?
+            .o2
+            .ok_or_else(|| invalid(&|| "ecosystem.o2".to_owned(), "missing built-in rates"))?,
+    };
+    for (name, rate) in [
+        ("creature_respiration", o2.creature_respiration),
+        ("plant_respiration", o2.plant_respiration),
+        ("photosynthesis", o2.photosynthesis),
+        ("decay", o2.decay),
+        ("surface_exchange", o2.surface_exchange),
+        ("agitation_exchange", o2.agitation_exchange),
+        ("bubble_exchange", o2.bubble_exchange),
+    ] {
+        if !(0.0..=1.0).contains(&rate) {
+            return Err(invalid(
+                &|| format!("ecosystem.o2.{name}"),
+                "rate or fraction must be within 0..=1",
+            ));
+        }
+    }
     Ok(FullFieldsConfig {
         diffusion,
         replacement,
         co2,
+        o2,
     })
 }
 

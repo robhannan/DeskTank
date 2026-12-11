@@ -102,6 +102,7 @@ use rand_pcg::Pcg32;
 use super::plants::PlantDepth;
 use super::{TICKS_PER_SECOND, World, WorldError};
 use crate::ecology::AlgaeConfig;
+use crate::field::FieldKind;
 use crate::grid::Rect;
 use crate::hash::Fnv64;
 use crate::material::{MaterialId, MaterialTable, MovementClass};
@@ -986,10 +987,16 @@ impl World {
         &self.creatures.list
     }
 
-    /// Adds the living creatures' CO₂ for one Full-mode field step.
+    /// Takes the living creatures' O₂ and adds their CO₂ for one Full-mode
+    /// field step.
     pub(super) fn respire_creatures(&mut self) {
-        let per_mm = self.life.eco.full.co2.creature_respiration * crate::field::FIELD_DT;
-        if per_mm == 0.0 {
+        let step = crate::field::FIELD_DT;
+        let cfg = self.life.eco.full;
+        let (co2_per_mm, o2_per_mm) = (
+            cfg.co2.creature_respiration * step,
+            cfg.o2.creature_respiration * step,
+        );
+        if co2_per_mm == 0.0 && o2_per_mm == 0.0 {
             return;
         }
         for creature in &self.creatures.list {
@@ -1001,7 +1008,11 @@ impl World {
             };
             #[allow(clippy::cast_precision_loss)] // species lengths are a few hundred mm
             let length = self.length_mm(creature).max(1) as f32;
-            self.life.co2.add_at_cell(x, y, length * per_mm);
+            self.life.co2.add_at_cell(x, y, length * co2_per_mm);
+            if let Some(o2) = self.life.field_mut(FieldKind::O2) {
+                // Clamped at zero by the field.
+                o2.add_at_cell(x, y, -length * o2_per_mm);
+            }
         }
     }
 

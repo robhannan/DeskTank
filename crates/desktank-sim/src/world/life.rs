@@ -1154,6 +1154,14 @@ impl World {
             }
         }
         if let Some(d) = decay {
+            if self.life.flags[m] & (POLLUTANT | FOOD) != 0 {
+                // Organic matter breaking down uses O₂ (no RNG; Full mode only).
+                #[allow(clippy::cast_precision_loss)] // small constant
+                let used = self.life.eco.full.o2.decay * kf / super::TICKS_PER_SECOND as f32;
+                if let Some(o2) = self.life.field_mut(FieldKind::O2) {
+                    o2.add_at_cell(x, y, -used);
+                }
+            }
             let age = cell.state.saturating_add(self.decay_step(m, k));
             if age >= d.after_ticks {
                 self.decay_cell(i, d.into);
@@ -1465,12 +1473,30 @@ impl World {
             return;
         }
         self.write_cell(x, y, emits, &mut None);
+        self.aerate_at(x, y);
         if let Some(air) = self.life.air
             && let Some(top) = (0..y)
                 .rev()
                 .find(|&ty| self.cells[ty * self.width + x].material == air)
         {
             self.write_cell(x, top, water, &mut None);
+        }
+    }
+
+    /// Dissolves a little O₂ where a bubble is released into the water, in
+    /// Full mode: the gap to saturation closes by `bubble_exchange`. It rides
+    /// on the release the bubbler already rolled, so it draws no RNG.
+    fn aerate_at(&mut self, x: usize, y: usize) {
+        let cfg = self.life.eco.full;
+        let Some(i) = FieldKind::O2.full_index() else {
+            return;
+        };
+        let saturation = cfg.replacement[i];
+        if let Some(o2) = self.life.field_mut(FieldKind::O2) {
+            let gap = saturation - o2.at_cell(x, y);
+            if gap > 0.0 {
+                o2.add_at_cell(x, y, gap * cfg.o2.bubble_exchange);
+            }
         }
     }
 
@@ -1986,7 +2012,7 @@ impl World {
         self.refresh_light();
         let co2_decay = if self.life.full_fields.is_some() {
             self.respire_creatures();
-            self.outgas_co2();
+            self.exchange_surface_gases();
             0.0
         } else {
             self.life.eco.co2.decay
@@ -2010,15 +2036,20 @@ impl World {
         }
     }
 
-    /// Vents excess CO₂ through the top water layer. Reuses the filter's
-    /// cached surface-ripple strength so calm and agitated columns can differ.
-    fn outgas_co2(&mut self) {
+    /// Exchanges gas through the top water layer: excess CO₂ vents, and O₂
+    /// moves towards saturation from either side. Reuses the filter's cached
+    /// surface-ripple strength so calm and agitated columns can differ.
+    fn exchange_surface_gases(&mut self) {
         // No surface when the tank is brim-full (row 0) or has no water.
         if self.surface_row == 0 || self.surface_row >= self.height {
             return;
         }
         let life = &mut self.life;
-        let cfg = life.eco.full.co2;
+        let cfg = life.eco.full;
+        let o2_index = FieldKind::O2.full_index();
+        // Replacement water is saturated.
+        let saturation = o2_index.map_or(0.0, |i| cfg.replacement[i]);
+        let mut o2 = o2_index.and_then(|i| Some(&mut life.full_fields.as_mut()?[i]));
         let fy = self.surface_row / FIELD_SCALE;
         let row_start = fy * life.co2.width();
         for (fx, &agitation) in life.surface_agitation.iter().enumerate() {
@@ -2028,15 +2059,27 @@ impl World {
                 continue;
             }
             let previous = life.co2.values()[index];
-            let excess = previous - cfg.surface_equilibrium;
+            let excess = previous - cfg.co2.surface_equilibrium;
             if excess > 0.0 {
-                let fraction = ((cfg.surface_outgassing + cfg.agitation_outgassing * agitation)
+                let fraction = ((cfg.co2.surface_outgassing
+                    + cfg.co2.agitation_outgassing * agitation)
                     * FIELD_DT)
                     .min(1.0);
                 let next = previous - excess * fraction;
                 if next < previous {
                     life.co2.set(index, next);
                     life.co2.wake();
+                }
+            }
+            if let Some(o2) = o2.as_deref_mut() {
+                let previous = o2.values()[index];
+                let fraction = ((cfg.o2.surface_exchange + cfg.o2.agitation_exchange * agitation)
+                    * FIELD_DT)
+                    .min(1.0);
+                let next = previous + (saturation - previous) * fraction;
+                if next != previous {
+                    o2.set(index, next);
+                    o2.wake();
                 }
             }
         }
