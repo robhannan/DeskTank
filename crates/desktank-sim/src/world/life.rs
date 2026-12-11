@@ -2013,7 +2013,8 @@ impl World {
     /// Vents excess CO₂ through the top water layer. Reuses the filter's
     /// cached surface-ripple strength so calm and agitated columns can differ.
     fn outgas_co2(&mut self) {
-        if self.surface_row >= self.height {
+        // No surface when the tank is brim-full (row 0) or has no water.
+        if self.surface_row == 0 || self.surface_row >= self.height {
             return;
         }
         let life = &mut self.life;
@@ -2029,8 +2030,9 @@ impl World {
             let previous = life.co2.values()[index];
             let excess = previous - cfg.surface_equilibrium;
             if excess > 0.0 {
-                let fraction =
-                    (cfg.surface_outgassing + cfg.agitation_outgassing * agitation) * FIELD_DT;
+                let fraction = ((cfg.surface_outgassing + cfg.agitation_outgassing * agitation)
+                    * FIELD_DT)
+                    .min(1.0);
                 let next = previous - excess * fraction;
                 if next < previous {
                     life.co2.set(index, next);
