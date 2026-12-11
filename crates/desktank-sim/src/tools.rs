@@ -394,11 +394,7 @@ impl Tools {
 
     /// Steps through the available filter sizes, stopping at either end.
     pub fn step_device_size(&mut self, delta: i32) -> FilterSize {
-        let index = self
-            .device_size
-            .index()
-            .saturating_add_signed(delta as isize);
-        self.device_size = FilterSize::ALL[index.min(FilterSize::ALL.len() - 1)];
+        self.device_size = self.device_size.step(delta);
         self.device_size
     }
 

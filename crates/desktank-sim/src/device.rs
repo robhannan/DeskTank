@@ -164,6 +164,13 @@ impl FilterSize {
         }
     }
 
+    /// Steps up or down, stopping at the smallest or largest size.
+    #[must_use]
+    pub fn step(self, delta: i32) -> Self {
+        let index = self.index().saturating_add_signed(delta as isize);
+        Self::ALL[index.min(Self::ALL.len() - 1)]
+    }
+
     pub(crate) const fn index(self) -> usize {
         self as usize
     }
