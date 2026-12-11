@@ -3,10 +3,37 @@
 use std::collections::HashSet;
 
 use desktank_render::{
-    SettingsContent, SettingsEvent, SettingsKey, SettingsRow, SettingsRowKind, UiSize,
+    FieldOverlay, SettingsContent, SettingsEvent, SettingsKey, SettingsRow, SettingsRowKind, Tank,
+    UiSize,
 };
 
+use crate::HostKind;
 use crate::touch::{Point, TOUCH_SLOP, TouchEvent};
+
+/// Saved Activity preferences. The Dream shares the tank and always draws with both off.
+#[derive(Clone, Copy, Default)]
+pub(super) struct DebugOverlays {
+    field: Option<FieldOverlay>,
+    ruler: bool,
+}
+
+impl DebugOverlays {
+    pub(super) fn from_preferences(field: &str, ruler: bool) -> Self {
+        Self {
+            field: FieldOverlay::from_name(field),
+            ruler,
+        }
+    }
+
+    pub(super) fn apply(self, tank: &mut Tank, host: HostKind) {
+        let overlays = match host {
+            HostKind::App => self,
+            HostKind::Dream => Self::default(),
+        };
+        tank.set_field_overlay(overlays.field);
+        tank.set_ruler(overlays.ruler);
+    }
+}
 
 /// First line: `title<TAB>Title`. Following lines are
 /// `heading|button|text<TAB>key<TAB>label`,
@@ -176,6 +203,46 @@ impl ModalTouch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_overlay_names_match_the_saved_choices() {
+        for (name, expected) in [
+            ("", None),
+            (
+                "nutrient",
+                Some(FieldOverlay::Scalar(desktank_sim::FieldKind::Nutrient)),
+            ),
+            (
+                "co2",
+                Some(FieldOverlay::Scalar(desktank_sim::FieldKind::Co2)),
+            ),
+            (
+                "light",
+                Some(FieldOverlay::Scalar(desktank_sim::FieldKind::Light)),
+            ),
+            ("flow", Some(FieldOverlay::Flow)),
+            ("future-field", None),
+        ] {
+            assert_eq!(DebugOverlays::from_preferences(name, false).field, expected);
+        }
+    }
+
+    #[test]
+    fn debug_overlays_follow_the_activity_on_a_shared_tank() {
+        let world = crate::new_world(crate::tv_grid(1920, 1080)).unwrap();
+        let mut tank = Tank::new(world, desktank_render::TankConfig::default());
+        let enabled = DebugOverlays::from_preferences("flow", true);
+        for (host, field, ruler) in [
+            (HostKind::App, Some(FieldOverlay::Flow), true),
+            (HostKind::Dream, None, false),
+            (HostKind::App, Some(FieldOverlay::Flow), true),
+        ] {
+            enabled.apply(&mut tank, host);
+            assert_eq!((tank.field_overlay(), tank.ruler()), (field, ruler));
+        }
+        DebugOverlays::default().apply(&mut tank, HostKind::App);
+        assert_eq!((tank.field_overlay(), tank.ruler()), (None, false));
+    }
 
     #[test]
     fn parses_main_and_confirmation_views() {

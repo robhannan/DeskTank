@@ -460,6 +460,60 @@ test("Settings opens from the palette's gear slot and its toggles persist", asyn
   expect(await recordedFatals(logStart)).toEqual([]);
 });
 
+test("Debug settings cycle the field overlay and save both overlays", async ({ device }) => {
+  const television = await isTelevision();
+  expect(await shell("pm", "clear", PACKAGE)).toContain("Success");
+  const open = async () => {
+    const since = await logcatTime();
+    expect(await shell("am", "start", "-W", "-n", ACTIVITY, "--ez", "open_settings", "true"))
+      .toContain("Status: ok");
+    await waitForLog(since, settingsLine("focus scale"), SLOW, "the settings window opened on Scale");
+    return since;
+  };
+  const opened = await open();
+  const initial = await captureSettings(device, "debug-settings-start", ({ focusY }) => focusY !== undefined);
+
+  // Up wraps from Scale to the last interactive row.
+  const ruler = await logcatTime();
+  await key("DPAD_UP");
+  await waitForLog(ruler, settingsLine("focus ruler"), SLOW, "the focus on Ruler overlay");
+  if (television) {
+    await key("DPAD_CENTER");
+  } else {
+    const focused = await captureSettings(device, "debug-settings-ruler", ({ focusY }) =>
+      focusY !== undefined && initial.focusY !== undefined && focusY > initial.focusY,
+    );
+    if (focused.focusY === undefined) throw new Error("no focused Ruler overlay row");
+    const surface = await waitForFirstFrame("App", opened, SLOW);
+    await tapAt({
+      x: Math.floor(surface.width / 2),
+      y: Math.floor(focused.focusY * surface.height / focused.imageHeight),
+    });
+  }
+  const rulerOn = '<boolean name="ruler" value="true"';
+  await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain(rulerOn);
+
+  const field = await logcatTime();
+  await key("DPAD_UP");
+  await waitForLog(field, settingsLine("focus field_overlay"), SLOW, "the focus on Field overlay");
+  // From the default Off, Left wraps to Water flow and Right wraps back to Off.
+  const savedField = (name: string) => `<string name="field_overlay">${name}</string>`;
+  await key("DPAD_LEFT");
+  await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain(savedField("flow"));
+  for (const name of ["", "nutrient", "co2", "light"]) {
+    await key("DPAD_RIGHT");
+    await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain(savedField(name));
+  }
+  expect(await readPrefs()).not.toMatch(/name="pending_(?:scale|preset)"/);
+
+  await shell("am", "force-stop", PACKAGE);
+  await open();
+  const prefs = await readPrefs();
+  expect(prefs).toContain(savedField("light"));
+  expect(prefs).toContain(rulerOn);
+  expect(await recordedFatals(opened)).toEqual([]);
+});
+
 test("Dream settings opens over the tank and saves scale and backend for the next start", async ({ device }) => {
   const television = await isTelevision();
   const launchSettings = async () => {

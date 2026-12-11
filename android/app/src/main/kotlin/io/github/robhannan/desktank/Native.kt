@@ -35,6 +35,8 @@ internal object Native {
     const val PENDING_PRESET = "pending_preset"
     const val EASY_MODE = "easy_mode"
     const val OLED = "oled"
+    const val FIELD_OVERLAY = "field_overlay"
+    const val RULER = "ruler"
     /** The HUD's UI size step: 0 small, 1 normal (the default), 2 large, 3 extra large. */
     const val UI_SIZE = "ui_size"
     const val UI_SIZE_NORMAL = 1
@@ -118,13 +120,19 @@ internal object Native {
         setEasyMode(id, preferences(context).getBoolean(EASY_MODE, false))
     }
 
-    /** Appearance and easy mode are shared by all hosts. Settings can open before either one. */
-    fun applyLivePreference(context: Context, key: String) {
+    fun applyDebugOverlays(context: Context, id: Long) {
+        val prefs = preferences(context)
+        setDebugOverlays(id, prefs.getString(FIELD_OVERLAY, "").orEmpty(), prefs.getBoolean(RULER, false))
+    }
+
+    /** Appearance and easy mode are shared by all hosts. Debug overlays apply to the Activity. */
+    fun applyLivePreference(context: Context, id: Long, key: String) {
         if (!initialized) return
         when (key) {
             OLED -> applyOled(context, 0)
             UI_SIZE -> applyUiSize(context, 0)
-            else -> applyEasyMode(context, 0)
+            EASY_MODE -> applyEasyMode(context, 0)
+            FIELD_OVERLAY, RULER -> applyDebugOverlays(context, id)
         }
     }
 
@@ -202,6 +210,8 @@ internal object Native {
     )
 
     @JvmStatic private external fun setEasyMode(id: Long, enabled: Boolean)
+
+    @JvmStatic private external fun setDebugOverlays(id: Long, field: String, ruler: Boolean)
 
     @JvmStatic private external fun setTool(id: Long, spec: String?)
 
