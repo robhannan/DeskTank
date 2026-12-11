@@ -1795,9 +1795,8 @@ impl World {
             let seconds = f32::from(k) / super::TICKS_PER_SECOND as f32;
             let uptake = cfg.photosynthesis * light.unwrap_or(0.0) * daylight;
             let amount = ((cfg.plant_respiration - uptake) * seconds).max(-co2);
-            if amount != 0.0 {
-                self.add_to_field(FieldKind::Co2, x, y, amount);
-            }
+            // Straight into the field: the field step bumps the version once.
+            self.life.co2.add_at_cell(x, y, amount);
         }
         // Pearling (SPEC §2.7, T6d): under strong light and high CO₂, a
         // healthy plant releases small oxygen bubbles (`air_bubble`) from
