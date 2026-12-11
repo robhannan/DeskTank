@@ -1021,7 +1021,7 @@ impl World {
                 self.daylight_schedule(),
             ))
         });
-        self.visit_living(self.life.budget, 1, daylight);
+        self.visit_living(self.life.budget, 1, daylight, true);
     }
 
     pub(super) fn catch_up_cells(&mut self, start: u64) {
@@ -1035,8 +1035,9 @@ impl World {
             .life
             .budget
             .max(usize::try_from(min_visits).unwrap_or(usize::MAX));
-        // The host supplies the current daylight, not its history while away.
-        self.visit_living(budget, ticks, None);
+        // The host supplies the current daylight, not its history while away,
+        // and the live-only gas sinks (see `visit`) stay off with it.
+        self.visit_living(budget, ticks, None, false);
         let stride = self.width.div_ceil(CATCH_UP_SPAWN_COLUMNS);
         for s in 0..self.life.eco.spawns.len() {
             let rule = self.life.eco.spawns[s];
@@ -1058,7 +1059,7 @@ impl World {
         }
     }
 
-    fn visit_living(&mut self, budget: usize, ticks: u32, daylight: Option<f32>) {
+    fn visit_living(&mut self, budget: usize, ticks: u32, daylight: Option<f32>, live: bool) {
         let total = self.life.living.total;
         let n = budget.min(total);
         self.life.stats = RandomTickStats {
@@ -1099,15 +1100,17 @@ impl World {
             if dt.fract() > 0.0 && self.life.chance(dt.fract()) {
                 k = k.saturating_add(1);
             }
-            self.visit(i as usize, k, daylight);
+            self.visit(i as usize, k, daylight, live);
         }
         self.life.batch = batch;
     }
 
     /// One random tick of the living cell at index `i`, acting for `k`
-    /// ticks of world time.
+    /// ticks of world time. Dissolved-gas sources and sinks (decay's O₂ use,
+    /// plant exchange) run only on `live` visits: away-time catch-up has no
+    /// matching respiration or surface exchange to balance them.
     #[allow(clippy::many_single_char_names, clippy::too_many_lines)] // cell maths; one block per behaviour
-    fn visit(&mut self, i: usize, k: u16, daylight: Option<f32>) {
+    fn visit(&mut self, i: usize, k: u16, daylight: Option<f32>, live: bool) {
         let cell = self.cells[i];
         let m = usize::from(cell.material.0);
         if self.life.flags[m] & LIVING == 0 {
@@ -1154,7 +1157,9 @@ impl World {
             }
         }
         if let Some(d) = decay {
-            self.use_o2_for_decay(m, x, y, k);
+            if live {
+                self.use_o2_for_decay(m, x, y, k);
+            }
             let age = cell.state.saturating_add(self.decay_step(m, k));
             if age >= d.after_ticks {
                 self.decay_cell(i, d.into);
@@ -2086,9 +2091,11 @@ impl World {
                 let fraction = ((cfg.o2.surface_exchange + cfg.o2.agitation_exchange * agitation)
                     * FIELD_DT)
                     .min(1.0);
-                let delta = (saturation - previous) * fraction;
-                if delta.abs() > 0.0 {
-                    o2.set(index, previous + delta);
+                // Rounding near saturation can leave the value unchanged: let
+                // the field rest rather than waking it every step.
+                let next = previous + (saturation - previous) * fraction;
+                if next != previous {
+                    o2.set(index, next);
                     o2.wake();
                 }
             }
@@ -2613,6 +2620,40 @@ mod tests {
                 .devices
                 .refresh(4, w.chunks[4].bounds, width, &cells, &flags)
         );
+    }
+
+    #[test]
+    fn surface_o2_exchange_rounding_to_nothing_leaves_a_resting_field_asleep() {
+        let config = WorldConfig {
+            width: 160,
+            height: 96,
+            seed: 4,
+            water_level: 0.833_333_3,
+        };
+        let mut w = World::new(config, MaterialTable::builtin().unwrap()).unwrap();
+        w.set_ecosystem_mode(crate::EcosystemMode::Full);
+        let o2 = crate::FieldKind::O2;
+        let index = o2.full_index().unwrap();
+        let active = |w: &World| w.life.full_fields.as_ref().unwrap()[index].is_active();
+        // Water a single ulp short of saturation: the exchange's step is far
+        // smaller than f32 can add, so the value can't change.
+        let fy = w.surface_row() / crate::field::FIELD_SCALE;
+        let cell = fy * w.field(o2).width();
+        let short = f32::from_bits(1.0_f32.to_bits() - 1);
+        // A uniform field rests after a few steps.
+        for _ in 0..40 {
+            w.tick();
+        }
+        assert!(!active(&w), "the field is at rest");
+        w.life.full_fields.as_mut().unwrap()[index].set(cell, short);
+        w.exchange_surface_gases();
+        assert_eq!(w.field(o2).values()[cell], short);
+        assert!(!active(&w), "a rounded-away exchange leaves it asleep");
+        // A real gap still wakes it.
+        w.life.full_fields.as_mut().unwrap()[index].set(cell, 0.5);
+        w.exchange_surface_gases();
+        assert!(w.field(o2).values()[cell] > 0.5);
+        assert!(active(&w));
     }
 
     #[test]

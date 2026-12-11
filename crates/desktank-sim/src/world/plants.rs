@@ -1798,9 +1798,17 @@ impl World {
             let amount = ((full.co2.plant_respiration - uptake) * seconds).max(-co2);
             // Straight into the field: the field step bumps the version once.
             self.life.co2.add_at_cell(x, y, amount);
-            // The same photosynthesis makes O₂ (the field clamps it at zero).
+            // The same photosynthesis makes O₂, limited by the CO₂ it
+            // actually took up (the field clamps O₂ at zero).
             if let Some(o2) = self.life.field_mut(FieldKind::O2) {
-                let made = full.o2.photosynthesis * sunlit - full.o2.plant_respiration;
+                let wanted = uptake * seconds;
+                let taken = full.co2.plant_respiration * seconds - amount;
+                let available = if wanted > 0.0 {
+                    (taken / wanted).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                let made = full.o2.photosynthesis * sunlit * available - full.o2.plant_respiration;
                 o2.add_at_cell(x, y, made * seconds);
             }
         }

@@ -404,10 +404,16 @@ target computes the same bits.
     ripples (the same cached surface agitation and pass as CO₂ venting).
     Each bubble a bubbler or other air device releases closes part of the
     local gap to saturation, so aeration needs no new reaction rule and
-    changes no Simple-mode state. O₂ never goes below zero. The rates are
-    in `[ecosystem.o2]` in `assets/fields.toml`; older files without the
-    table inherit the built-in ones. Nitrification's use of O₂ waits for
-    the nitrogen cycle.
+    changes no Simple-mode state. A plant's O₂ from photosynthesis is
+    scaled by how much of its CO₂ uptake the local CO₂ allowed, so
+    CO₂-starved plants make proportionally less. O₂ never goes below
+    zero. Like respiration and the surface exchange, decay's O₂ use runs
+    on live ticks only; away-time catch-up applies diffusion and the
+    current alone. The O₂ field rests once the exchange no longer
+    changes it. The rates are in `[ecosystem.o2]` in
+    `assets/fields.toml`; older files without the table inherit the
+    built-in ones. Nitrification's use of O₂ waits for the nitrogen
+    cycle.
 
   Planned chemistry and equipment:
 
