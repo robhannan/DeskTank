@@ -932,6 +932,41 @@ impl WebTank {
         Ok(())
     }
 
+    /// Whether the tank's heater is on (it acts in Full mode only).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = heaterOn))]
+    #[must_use]
+    pub fn heater_on(&self) -> bool {
+        self.tank.world().heater().on
+    }
+
+    /// The heater's target in °C.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = heaterTarget))]
+    #[must_use]
+    pub fn heater_target(&self) -> f32 {
+        self.tank.world().heater().target
+    }
+
+    /// Turns the heater on or off and marks the tank dirty if it changes.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setHeaterOn))]
+    pub fn set_heater_on(&mut self, on: bool) {
+        let world = self.tank.world_mut();
+        if world.heater().on != on {
+            world.set_heater_on(on);
+            self.dirty = true;
+        }
+    }
+
+    /// Sets the heater's target in °C, clamped to the heater's range (10 to
+    /// 35; a NaN is ignored), and marks the tank dirty if it changes.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setHeaterTarget))]
+    pub fn set_heater_target(&mut self, celsius: f32) {
+        let world = self.tank.world_mut();
+        let previous = world.heater().target;
+        if world.set_heater_target(celsius).to_bits() != previous.to_bits() {
+            self.dirty = true;
+        }
+    }
+
     /// Sets the life-time multiplier (1 is real time), clamped to the sim's
     /// range. Marks the tank dirty when it changes.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setTimeRatio))]
