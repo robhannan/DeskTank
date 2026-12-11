@@ -35,7 +35,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::field::{FIELD_DT, FIELD_SCALE, FieldKind, MAX_DIFFUSION};
+use crate::field::{FIELD_DT, FIELD_SCALE, FieldKind, HEATER_TARGET_RANGE, MAX_DIFFUSION};
 use crate::material::{MaterialId, MaterialTable, MovementClass};
 use crate::world::TICKS_PER_SECOND;
 
@@ -48,6 +48,8 @@ pub(crate) use variety::{
 
 /// Longest decay time, in seconds (ages are `u16` ticks).
 pub const MAX_DECAY_TIME: f32 = 3000.0;
+/// Fastest a heater may warm water, in degrees per world second.
+const MAX_HEATER_RATE: f32 = 10.0;
 
 const REACTIONS: &str = include_str!("../../../assets/reactions.toml");
 const FIELDS: &str = include_str!("../../../assets/fields.toml");
@@ -251,6 +253,7 @@ struct FullFieldsDef {
     diffusion: FullDiffusionDef,
     co2: Option<FullCo2Config>,
     o2: Option<FullO2Config>,
+    temperature: Option<FullTemperatureConfig>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -614,6 +617,7 @@ pub(crate) struct FullFieldsConfig {
     pub replacement: [f32; FieldKind::FULL.len()],
     pub co2: FullCo2Config,
     pub o2: FullO2Config,
+    pub temperature: FullTemperatureConfig,
 }
 
 /// Full-mode CO₂ sources and sinks (rates per world second).
@@ -647,6 +651,24 @@ pub(crate) struct FullO2Config {
     pub agitation_exchange: f32,
     /// Fraction of the local gap to saturation closed by each bubble released.
     pub bubble_exchange: f32,
+}
+
+/// Full-mode heat exchange and the default heater (rates per world second).
+/// The water exchanges heat with the room, at the `ambient_temperature`
+/// replacement value, through the surface row and the side and bottom walls.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FullTemperatureConfig {
+    /// The target of a new tank's heater, in °C.
+    pub heater_target: f32,
+    /// Degrees a heater adds per second to each water cell below its target.
+    pub heater_rate: f32,
+    /// Fraction of the gap to ambient closed per second at the surface.
+    pub surface_exchange: f32,
+    /// Fraction of the gap to ambient closed per second at each side wall.
+    pub wall_exchange: f32,
+    /// Fraction of the gap to ambient closed per second at the bottom.
+    pub bottom_exchange: f32,
 }
 
 /// How light falls through the tank.
@@ -1469,6 +1491,45 @@ fn o2_rates(def: Option<FullO2Config>) -> Result<FullO2Config, EcologyError> {
     Ok(o2)
 }
 
+fn temperature_rates(
+    def: Option<FullTemperatureConfig>,
+) -> Result<FullTemperatureConfig, EcologyError> {
+    let t = match def {
+        Some(t) => t,
+        None => builtin_ecosystem()?.temperature.ok_or_else(|| {
+            invalid(
+                &|| "ecosystem.temperature".to_owned(),
+                "missing built-in rates",
+            )
+        })?,
+    };
+    for (name, rate) in [
+        ("surface_exchange", t.surface_exchange),
+        ("wall_exchange", t.wall_exchange),
+        ("bottom_exchange", t.bottom_exchange),
+    ] {
+        if !(0.0..=1.0).contains(&rate) {
+            return Err(invalid(
+                &|| format!("ecosystem.temperature.{name}"),
+                "fraction must be within 0..=1 per second",
+            ));
+        }
+    }
+    if !(0.0..=MAX_HEATER_RATE).contains(&t.heater_rate) {
+        return Err(invalid(
+            &|| "ecosystem.temperature.heater_rate".to_owned(),
+            "rate must be within 0..=10 degrees per second",
+        ));
+    }
+    if !HEATER_TARGET_RANGE.contains(&t.heater_target) {
+        return Err(invalid(
+            &|| "ecosystem.temperature.heater_target".to_owned(),
+            "target must be within 10..=35 °C",
+        ));
+    }
+    Ok(t)
+}
+
 fn full_fields(
     def: Option<FullFieldsDef>,
     nutrient_diffusion: f32,
@@ -1515,11 +1576,13 @@ fn full_fields(
     // Custom files predating the carbon cycle or O₂ inherit the built-in rates.
     let co2 = co2_rates(def.co2)?;
     let o2 = o2_rates(def.o2)?;
+    let temperature = temperature_rates(def.temperature)?;
     Ok(FullFieldsConfig {
         diffusion,
         replacement,
         co2,
         o2,
+        temperature,
     })
 }
 

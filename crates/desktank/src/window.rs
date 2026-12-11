@@ -1312,7 +1312,8 @@ fn building_of(table: config::Building) -> Option<Building> {
     })
 }
 
-/// Applies the life settings and reports whether the ecosystem mode changed.
+/// Applies the life settings and reports whether the ecosystem mode or
+/// heater changed.
 fn apply_life(world: &mut World, life: Life, previous: Life) -> bool {
     if let Some(ratio) = life.time_ratio
         && life.time_ratio != previous.time_ratio
@@ -1336,7 +1337,7 @@ fn apply_life(world: &mut World, life: Life, previous: Life) -> bool {
             );
         }
     }
-    life.apply_ecosystem_mode(world, previous)
+    life.apply_ecosystem(world, previous)
 }
 
 /// Bounds a wall-clock gap and skips short absences or a clock that went back.
