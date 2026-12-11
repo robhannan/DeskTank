@@ -67,7 +67,7 @@ impl EcosystemMode {
 pub enum FieldKind {
     /// Dissolved nutrients: from fertilisers, detritus and aquasoil.
     Nutrient,
-    /// Dissolved CO₂: from CO₂ bubbles.
+    /// Dissolved CO₂: from CO₂ bubbles and, in Full mode, respiration.
     Co2,
     /// Light reaching each field cell from the surface (0 to the surface
     /// level), derived from the cells above.

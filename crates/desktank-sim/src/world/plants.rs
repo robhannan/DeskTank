@@ -1720,10 +1720,16 @@ impl World {
     /// One random tick of the cell at `i` if it is a plant part, seed or
     /// cutting (see the module docs), acting for `k` ticks. Returns whether
     /// it was one.
-    pub(super) fn visit_plant(&mut self, i: usize, cell: Cell, k: u16) -> bool {
+    pub(super) fn visit_plant(
+        &mut self,
+        i: usize,
+        cell: Cell,
+        k: u16,
+        daylight: Option<f32>,
+    ) -> bool {
         match self.plants.part(cell.material) {
             Some(part) => {
-                self.visit_plant_cell(i, cell, part, k);
+                self.visit_plant_cell(i, cell, part, k, daylight);
                 true
             }
             None => self.visit_propagule(i, cell, k),
@@ -1732,7 +1738,14 @@ impl World {
 
     /// One random tick of a plant part cell.
     #[allow(clippy::many_single_char_names)] // cell maths
-    fn visit_plant_cell(&mut self, i: usize, cell: Cell, part: Part, k: u16) {
+    fn visit_plant_cell(
+        &mut self,
+        i: usize,
+        cell: Cell,
+        part: Part,
+        k: u16,
+        daylight: Option<f32>,
+    ) {
         let Some(p) = self.plants.table.get(&cell.state) else {
             return;
         };
@@ -1774,6 +1787,16 @@ impl World {
                     p.sums[k] += v;
                     p.counts[k] += 1;
                 }
+            }
+        }
+        if let Some(daylight) = daylight {
+            let cfg = self.life.eco.full.co2;
+            #[allow(clippy::cast_precision_loss)] // small constant
+            let seconds = f32::from(k) / super::TICKS_PER_SECOND as f32;
+            let uptake = cfg.photosynthesis * light.unwrap_or(0.0) * daylight;
+            let amount = ((cfg.plant_respiration - uptake) * seconds).max(-co2);
+            if amount != 0.0 {
+                self.add_to_field(FieldKind::Co2, x, y, amount);
             }
         }
         // Pearling (SPEC §2.7, T6d): under strong light and high CO₂, a
