@@ -249,7 +249,11 @@ fn gas_exchange_bumps_the_fields_version_once_per_field_step() {
 
 #[test]
 fn full_outgassing_acts_only_on_surface_excess_and_keeps_chunks_asleep() {
-    let fields = FIELDS.replace("[co2]\ndiffusion = 24.0", "[co2]\ndiffusion = 0.0");
+    // Windows checkouts may have CRLF line endings.
+    let fields = FIELDS
+        .replace("\r\n", "\n")
+        .replace("[co2]\ndiffusion = 24.0", "[co2]\ndiffusion = 0.0");
+    assert!(fields.contains("[co2]\ndiffusion = 0.0"));
     let mut tank = tank(&fields, EcosystemMode::Full);
     run(&mut tank, 2);
     tank.add_to_field(CO2, 0, SURFACE, 1.0);
