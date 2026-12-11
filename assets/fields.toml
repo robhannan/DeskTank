@@ -57,8 +57,9 @@ emits = "air_bubble"
 rate = 0.7
 
 # The water change (T6, a tray action): replaces `fraction` of the water,
-# so the nutrient and CO₂ fields lose that fraction, and siphons these
-# materials out of the tank.
+# so the nutrient and CO₂ fields lose that fraction (in Full mode the
+# `[ecosystem]` fields also blend toward their replacement values), and
+# siphons these materials out of the tank.
 [water_change]
 fraction = 0.5
 siphon = ["waste", "detritus", "dead_plant", "sinking_pellet", "bloodworm", "algae_wafer", "brine_shrimp"]

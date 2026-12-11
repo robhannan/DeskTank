@@ -460,7 +460,13 @@ impl World {
             EcosystemMode::Full => {
                 let replacement = self.life.eco.full.replacement;
                 self.life.full_fields.get_or_insert_with(|| {
-                    Box::new(replacement.map(|value| Field::filled(self.width, self.height, value)))
+                    // Awake, so a uniform start still takes one step under
+                    // an existing current before it settles.
+                    Box::new(replacement.map(|value| {
+                        let mut field = Field::filled(self.width, self.height, value);
+                        field.wake();
+                        field
+                    }))
                 });
             }
         }
@@ -1343,10 +1349,14 @@ impl World {
         }
     }
 
+    /// A field disabled in Simple mode reads as zero, as out-of-range
+    /// cells do.
     fn gate_open(&self, g: Gate, x: usize, y: usize) -> bool {
-        self.life
-            .field(g.field)
-            .is_some_and(|field| g.holds(field.at_cell(x, y)))
+        g.holds(
+            self.life
+                .field(g.field)
+                .map_or(0.0, |field| field.at_cell(x, y)),
+        )
     }
 
     fn gates_open(&self, gates: Gates, x: usize, y: usize) -> bool {

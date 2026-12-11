@@ -76,7 +76,8 @@
 //! load unbanded. Version 27 changes the scale of creature satiety.
 //! Version 28 stores each device's size. Devices in earlier saves are Medium.
 //! Version 29 stores Full ecosystem fields when enabled. Earlier saves load
-//! in Simple mode.
+//! in Simple mode. A Simple save is the version 28 payload plus one byte
+//! for the absent Full fields.
 //! Random streams are derived from `(seed, tick, stream)` (SPEC
 //! §2.1), so no generator state is stored. Lookups built from the material,
 //! species and reaction tables are rebuilt on load; the tables come from
