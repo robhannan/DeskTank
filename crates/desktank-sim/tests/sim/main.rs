@@ -22,6 +22,7 @@ mod filter_sizes;
 mod filtration;
 mod floaters;
 mod hardscape;
+mod heater;
 mod hob_filter;
 mod lifecycle;
 mod live_food;

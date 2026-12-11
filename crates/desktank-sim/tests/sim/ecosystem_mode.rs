@@ -86,6 +86,9 @@ fn full_fields_round_trip_and_continue_stepping() {
 fn full_fields_diffuse_on_schedule_without_waking_chunks() {
     let mut world = world(24, 24);
     world.set_ecosystem_mode(EcosystemMode::Full);
+    // The default heater would keep warming the fresh water towards its
+    // target; this test is about diffusion from an even start.
+    world.set_heater_on(false);
     tick(&mut world, 24);
     assert_eq!(world.awake_chunks(), 0);
     let before = FieldKind::FULL.map(|kind| world.field(kind).get(1, 1));
@@ -108,8 +111,13 @@ fn full_fields_diffuse_on_schedule_without_waking_chunks() {
     let settled = FieldKind::FULL.map(|kind| world.field(kind).values().to_vec());
     tick(&mut world, 4 * FIELD_EVERY);
     for (kind, values) in FieldKind::FULL.into_iter().zip(settled) {
-        assert_eq!(world.field(kind).values(), values);
+        // The extra warmth keeps draining to the room through the walls.
+        if kind != FieldKind::Temperature {
+            assert_eq!(world.field(kind).values(), values);
+        }
     }
+    let warmth = world.field(FieldKind::Temperature).total() - 22.0 * 9.0;
+    assert!(warmth > 0.0 && warmth < 1.0 - 1e-3, "{warmth}");
     assert_eq!(world.awake_chunks(), 0);
 }
 
@@ -157,10 +165,17 @@ fn full_fields_advect_with_the_filter_current() {
 #[test]
 fn water_change_uses_the_configured_replacement_water() {
     let materials = MaterialTable::builtin().unwrap();
+    for edit in [
+        "fraction = 0.5",
+        "oxygen_equilibrium = 1.0",
+        "ambient_temperature = 22.0",
+    ] {
+        assert!(FIELDS.contains(edit), "{edit}");
+    }
     let fields = FIELDS
         .replace("fraction = 0.5", "fraction = 0.25")
         .replace("oxygen_equilibrium = 1.0", "oxygen_equilibrium = 0.8")
-        .replace("ambient_temperature = 24.0", "ambient_temperature = 20.0");
+        .replace("ambient_temperature = 22.0", "ambient_temperature = 20.0");
     let ecology = Ecology::from_toml("", &fields, &materials, true).unwrap();
     let mut world = World::with_ecology(config(16, 16), materials, ecology).unwrap();
     world.set_ecosystem_mode(EcosystemMode::Full);
