@@ -202,8 +202,13 @@ fn no_side_light_leaves_cells_alone_that_a_dirty_row_would_overwrite() {
 #[test]
 fn a_fields_file_without_a_side_light_is_the_top_light_alone() {
     let table = MaterialTable::builtin().unwrap();
-    let old = FIELDS.replace("side = 0.15\n", "");
-    assert!(old != FIELDS && !old.lines().any(|l| l.starts_with("side")));
+    // Line by line, so a CRLF checkout (Windows) drops the line too.
+    let old = FIELDS
+        .lines()
+        .filter(|l| !l.starts_with("side ="))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(old.lines().count() < FIELDS.lines().count());
     let eco = Ecology::from_toml("", &old, &table, false).unwrap();
     assert_eq!(eco.light.side, 0.0);
     assert!((eco.light.surface - 1.0).abs() < 1e-6);
