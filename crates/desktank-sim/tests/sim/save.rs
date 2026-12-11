@@ -720,7 +720,7 @@ fn a_version_12_fixture_loads() {
     assert_eq!(d.media_load, 0.0);
     assert_eq!(d.maturity, 0.0);
     assert!(!d.intake_guard);
-    let art = w.device_kinds().get(d.kind).clone();
+    let art = w.device_kinds().for_device(&d).clone();
     let art = &art;
     let device = id(&w, "device");
     assert!(

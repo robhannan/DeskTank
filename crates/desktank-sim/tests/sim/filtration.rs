@@ -27,7 +27,7 @@ fn world(width: usize, height: usize, seed: u64) -> World {
 /// Returns the first open water cell immediately adjacent to device `dev`'s intake.
 fn intake_water_cell(w: &World, dev: desktank_sim::DeviceId) -> (usize, usize) {
     let d = w.device(dev).unwrap();
-    let art = w.device_kinds().get(d.kind);
+    let art = w.device_kinds().for_device(d);
     let (ix, iy) = d.intakes(art).next().unwrap();
     let water = w.materials().id("water").unwrap();
     for (dx, dy) in [

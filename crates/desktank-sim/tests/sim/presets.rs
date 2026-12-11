@@ -300,7 +300,7 @@ fn artificial_tank_has_exactly_one_ornament_clear_of_everything() {
                     assert!(a.x1 <= b.x0 || b.x1 <= a.x0, "{what}: rock overlaps");
                 }
                 for d in w.devices() {
-                    let art = w.device_kinds().get(d.kind);
+                    let art = w.device_kinds().for_device(d);
                     assert!(
                         orn.bounds.x1 <= d.x || d.x + art.size.0 <= orn.bounds.x0,
                         "{what}: {:?} overlaps",

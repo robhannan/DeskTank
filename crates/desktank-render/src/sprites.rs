@@ -28,14 +28,15 @@
 //! texels that glow differently in their alpha (eye whites [`ALPHA_EYE`],
 //! pupils [`ALPHA_UNLIT`]; still opaque to every other test).
 
+use std::collections::BTreeMap;
+
+use desktank_sim::species::Glow;
 use desktank_sim::{
-    Creature, Device, DeviceKind, DeviceKinds, LifeStage, Pane, Part, PlantGhost, SpeciesId,
-    SpeciesTable, TEXELS_PER_CELL, TICKS_PER_SECOND, World,
+    Creature, Device, DeviceArt, DeviceKind, DeviceKinds, FilterSize, LifeStage, Pane, Part,
+    PlantGhost, SpeciesId, SpeciesTable, TEXELS_PER_CELL, TICKS_PER_SECOND, World,
 };
 
-/// Atlas width in texels; species shelves stack downwards. 512 wide keeps
-/// the stack within WebGL2's guaranteed 2048 texels tall now that species
-/// carry several colour morphs of large art (the axolotl alone has three).
+/// Atlas width in texels; height-sorted shelves stack downwards.
 pub const ATLAS_WIDTH: usize = 512;
 /// Maximum sprite slices reserved per device (and for the placement ghost),
 /// covering telescoping tubes even in tall `HiDPI` tanks without displacing
@@ -109,6 +110,12 @@ struct Entry {
     frames: usize,
 }
 
+#[derive(Clone, Copy)]
+enum Owner {
+    Species(usize),
+    Device(DeviceKind, FilterSize),
+}
+
 /// The packed atlas image and where each species' looks are in it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Atlas {
@@ -118,19 +125,18 @@ pub struct Atlas {
     pub size: (u32, u32),
     /// By species id, then look ([`desktank_sim::Species::look`]).
     entries: Vec<Vec<Entry>>,
-    /// By device kind, in [`DeviceKind::ALL`] order (D27).
-    devices: Vec<Entry>,
+    /// By device kind and the size option of its art (D27).
+    devices: BTreeMap<(DeviceKind, FilterSize), Entry>,
     /// By species id: the glow colour (sRGB-encoded, 0–1), strength and
     /// whether it pulses, for species that glow.
     glows: Vec<Option<([f32; 3], f32, bool)>>,
 }
 
 impl Atlas {
-    /// Packs every species' frames and every device kind's (D27) onto
+    /// Packs every species' frames and every device size's (D27) onto
     /// shelves, tallest first. Frames that don't fit the width are wrapped
     /// onto further rows of the same strip.
     #[must_use]
-    #[allow(clippy::many_single_char_names)] // texel maths
     pub fn build(species: &SpeciesTable, device_kinds: &DeviceKinds) -> Self {
         let mut entries = vec![Vec::new(); 256];
         let mut glows = vec![None; 256];
@@ -144,7 +150,7 @@ impl Atlas {
                 .map(|g| (g.colour.map(|c| f32::from(c) / 255.0), g.strength, g.pulse));
             // Its looks, then its pane looks (#371) after them.
             for look in s.looks.iter().chain(&s.pane_looks) {
-                let owner = Some(usize::from(s.id.0));
+                let owner = Owner::Species(usize::from(s.id.0));
                 arts.push((
                     &look.frames,
                     &look.fine_frames,
@@ -154,16 +160,21 @@ impl Atlas {
                 ));
             }
         }
-        for art in device_kinds.iter() {
-            let size = (art.sprite.width, art.sprite.height);
-            arts.push((
+        let device_arts = device_kinds.iter().flat_map(|medium| {
+            FilterSize::ALL
+                .into_iter()
+                .filter(|&size| medium.sizeable() || size == FilterSize::Medium)
+                .map(|size| device_kinds.art(medium.kind, size))
+        });
+        arts.extend(device_arts.map(|art| {
+            (
                 &art.sprite.frames,
                 &art.sprite.fine_frames,
-                size,
+                (art.sprite.width, art.sprite.height),
                 None,
-                None,
-            ));
-        }
+                Owner::Device(art.kind, art.filter_size),
+            )
+        }));
         // Shelf packing: the tallest strips first, so each row's strips are
         // of similar height (base and fine strips are packed separately).
         let mut strips: Vec<(usize, bool)> = (0..arts.len())
@@ -184,9 +195,11 @@ impl Atlas {
                 origins[strip.0].0 = at;
             }
         }
-        let mut devices = Vec::new();
-        let mut placed = Vec::new();
-        for (&(base, fine_frames, size, glow, owner), &(origin, fine)) in arts.iter().zip(&origins)
+        let mut devices = BTreeMap::new();
+        let height = shelf.finish().max(1);
+        let mut image = vec![0; ATLAS_WIDTH * height * 4];
+        for ((base, fine_frames, size, glow, owner), (origin, fine)) in
+            arts.into_iter().zip(origins)
         {
             let entry = Entry {
                 origin,
@@ -195,36 +208,14 @@ impl Atlas {
                 frames: base.len(),
             };
             match owner {
-                Some(id) => entries[id].push(entry),
-                None => devices.push(entry),
-            }
-            placed.push((base, fine_frames, size, origin, fine, glow));
-        }
-        let height = shelf.finish().max(1);
-        let mut image = vec![0; ATLAS_WIDTH * height * 4];
-        for (base, fine_frames, (w, h), origin, fine, glow) in placed {
-            for (frames, origin, size) in
-                [(base, origin, (w, h)), (fine_frames, fine, (w * 2, h * 2))]
-            {
-                for (f, texels) in frames.iter().enumerate() {
-                    let (fx, fy) = Self::frame_origin(origin, size, f);
-                    for (i, t) in texels.iter().enumerate() {
-                        let (x, y) = (fx + i % size.0, fy + i / size.0);
-                        let o = (y * ATLAS_WIDTH + x) * 4;
-                        image[o..o + 4].copy_from_slice(t);
-                        if let Some(g) = glow
-                            && t[3] > 0
-                        {
-                            let rgb = [t[0], t[1], t[2]];
-                            if g.unlit.contains(&rgb) {
-                                image[o + 3] = ALPHA_UNLIT;
-                            } else if g.eyes.contains(&rgb) {
-                                image[o + 3] = ALPHA_EYE;
-                            }
-                        }
-                    }
+                Owner::Species(id) => entries[id].push(entry),
+                Owner::Device(kind, size) => {
+                    devices.insert((kind, size), entry);
                 }
             }
+            let (w, h) = size;
+            Self::write_frames(&mut image, base, origin, size, glow);
+            Self::write_frames(&mut image, fine_frames, fine, (w * 2, h * 2), glow);
         }
         let side = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         Self {
@@ -233,6 +224,33 @@ impl Atlas {
             entries,
             devices,
             glows,
+        }
+    }
+
+    fn write_frames(
+        image: &mut [u8],
+        frames: &[Vec<[u8; 4]>],
+        origin: (usize, usize),
+        size: (usize, usize),
+        glow: Option<&Glow>,
+    ) {
+        for (frame, texels) in frames.iter().enumerate() {
+            let (frame_x, frame_y) = Self::frame_origin(origin, size, frame);
+            for (i, texel) in texels.iter().enumerate() {
+                let (x, y) = (frame_x + i % size.0, frame_y + i / size.0);
+                let offset = (y * ATLAS_WIDTH + x) * 4;
+                image[offset..offset + 4].copy_from_slice(texel);
+                if let Some(glow) = glow
+                    && texel[3] > 0
+                {
+                    let rgb = [texel[0], texel[1], texel[2]];
+                    if glow.unlit.contains(&rgb) {
+                        image[offset + 3] = ALPHA_UNLIT;
+                    } else if glow.eyes.contains(&rgb) {
+                        image[offset + 3] = ALPHA_EYE;
+                    }
+                }
+            }
         }
     }
 
@@ -431,7 +449,7 @@ impl Atlas {
         ghost: Option<bool>,
         sprites: &mut Vec<Sprite>,
     ) {
-        let art = world.device_kinds().get(d.kind);
+        let art = world.device_kinds().for_device(d);
         let height = art.size.1;
         let span = d.span(art);
         let (look, depth) = match ghost {
@@ -440,7 +458,7 @@ impl Atlas {
         };
         let available = MAX_SPRITES - sprites.len();
         let mut push = |rows, world_y, depth| {
-            sprites.push(self.device_sprite_slice(world, d, rows, world_y, look, depth));
+            sprites.push(self.device_sprite_slice(art, d, rows, world_y, look, depth));
         };
         if let Some((top_end, bottom_start)) = art.tube_stretch
             && span > height
@@ -478,19 +496,14 @@ impl Atlas {
     /// A vertical cell-aligned slice, with its top at an explicit world row.
     fn device_sprite_slice(
         &self,
-        world: &World,
+        art: &DeviceArt,
         d: &Device,
         rows: std::ops::Range<usize>,
         world_y: usize,
         look: [f32; 2],
         depth: f32,
     ) -> Sprite {
-        let art = world.device_kinds().get(d.kind);
-        let k = DeviceKind::ALL
-            .iter()
-            .position(|&k| k == d.kind)
-            .unwrap_or(0);
-        let entry = self.devices[k];
+        let entry = self.devices[&(art.kind, art.filter_size)];
         let (base_origin, base_fine) = Self::origins(&entry, 0);
         let w = art.size.0;
         let h = rows.len();
@@ -614,52 +627,45 @@ fn ghost_cell(x: usize, y: usize, colour: [u8; 3], tint: f32) -> Sprite {
 /// Packs narrow creature and device strips side-by-side onto shared rows
 /// within [`ATLAS_WIDTH`] so the atlas stays inside WebGL2's 2048-texel limit.
 struct Shelf {
-    x: usize,
-    y: usize,
+    /// Each shareable shelf's next free column and top row.
+    rows: Vec<(usize, usize)>,
     height: usize,
 }
 
 impl Shelf {
     fn new() -> Self {
         Self {
-            x: 0,
-            y: 0,
+            rows: Vec::new(),
             height: 0,
         }
     }
 
     /// Allocates a `frames`-frame strip of `w × h` texels. Single-row strips
     /// (`frames * w <= ATLAS_WIDTH`) pack side-by-side so `frame_origin` never
-    /// wraps (`frame < frames <= ATLAS_WIDTH / w`); multi-row strips always
-    /// start at `x = 0` on a fresh row.
+    /// wraps (`frame < frames <= ATLAS_WIDTH / w`). Strips arrive in
+    /// descending height order, so they can also fill earlier shelf ends.
+    /// Multi-row strips always start at `x = 0` on dedicated rows.
     fn alloc(&mut self, frames: usize, (w, h): (usize, usize)) -> (usize, usize) {
         let strip_w = w.saturating_mul(frames);
-        let strip_h = h * frames.div_ceil((ATLAS_WIDTH / w).max(1));
         if strip_w <= ATLAS_WIDTH {
-            if self.x + strip_w > ATLAS_WIDTH {
-                self.y += self.height;
-                self.x = 0;
-                self.height = 0;
+            if let Some((x, y)) = self
+                .rows
+                .iter_mut()
+                .find(|row| row.0 + strip_w <= ATLAS_WIDTH)
+            {
+                let origin = (*x, *y);
+                *x += strip_w;
+                return origin;
             }
-            let origin = (self.x, self.y);
-            self.x += strip_w;
-            debug_assert!(self.x <= ATLAS_WIDTH);
-            self.height = self.height.max(strip_h);
-            origin
-        } else {
-            if self.height > 0 {
-                self.y += self.height;
-                self.x = 0;
-                self.height = 0;
-            }
-            let origin = (0, self.y);
-            self.y += strip_h;
-            origin
+            self.rows.push((strip_w, self.height));
         }
+        let origin = (0, self.height);
+        self.height += h * frames.div_ceil((ATLAS_WIDTH / w).max(1));
+        origin
     }
 
     fn finish(self) -> usize {
-        self.y + self.height
+        self.height
     }
 }
 
@@ -1484,7 +1490,7 @@ mod tests {
         // Six devices, one extra HOB slice and seven extra telescoping slices.
         assert_eq!(atlas.instances(&w, &mut sprites, &mut out), 14);
         for d in w.devices() {
-            let art = w.device_kinds().get(d.kind);
+            let art = w.device_kinds().for_device(d);
             let (cw, ch) = art.size;
             let slices = if d.kind == DeviceKind::UnderGravelFilter {
                 assert_eq!(d.y, w.surface_row() + 1);
@@ -1543,6 +1549,37 @@ mod tests {
                         let t = art.sprite.fine_frames[0][y * fw + x];
                         let o = ((fy + y - y0_f) * ATLAS_WIDTH + fx + x) * 4;
                         assert_eq!(&atlas.image[o..o + 4], &t);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sized_ghosts_use_their_coarse_and_fine_frames() {
+        let w = world();
+        let atlas = Atlas::build(w.species(), w.device_kinds());
+        let mut sprites = Vec::new();
+        for medium in w.device_kinds().iter().filter(|art| art.sizeable()) {
+            for size in FilterSize::ALL {
+                let (ghost, fits) = w.device_placement_sized(medium.kind, size, 32, 40, false);
+                let art = w.device_kinds().for_device(&ghost);
+                sprites.clear();
+                atlas.push_device(&w, &ghost, Some(fits), &mut sprites);
+                assert_eq!(sprites.len(), 1);
+                let sprite = &sprites[0];
+                assert_eq!(sprite.size, art.size);
+                for ((ox, oy), pixels, width) in [
+                    (sprite.origin, &art.sprite.frames[0], art.sprite.width),
+                    (
+                        sprite.fine,
+                        &art.sprite.fine_frames[0],
+                        art.sprite.width * 2,
+                    ),
+                ] {
+                    for (i, texel) in pixels.iter().enumerate() {
+                        let offset = ((oy + i / width) * ATLAS_WIDTH + ox + i % width) * 4;
+                        assert_eq!(&atlas.image[offset..offset + 4], texel);
                     }
                 }
             }
