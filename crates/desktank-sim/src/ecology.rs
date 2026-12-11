@@ -247,6 +247,7 @@ struct DiffusingDef {
 #[serde(deny_unknown_fields)]
 struct LightDef {
     surface: f32,
+    side: f32,
     water: f32,
     opaque: f32,
 }
@@ -590,6 +591,9 @@ pub struct Diffusing {
 pub struct LightConfig {
     /// Light entering at the top.
     pub surface: f32,
+    /// Light entering each row of field cells at the left and at the right
+    /// pane (from 0 to `surface`).
+    pub side: f32,
     /// Fraction a field cell of water absorbs.
     pub water: f32,
     /// Fraction a field cell full of opaque cells blocks.
@@ -1344,14 +1348,21 @@ fn stable(diffusion: f32, speed: f32) -> bool {
 
 fn light(d: LightDef) -> Result<LightConfig, EcologyError> {
     let unit = |v: f32| v.is_finite() && (0.0..=1.0).contains(&v);
-    if !(unit(d.surface) && unit(d.water) && unit(d.opaque)) {
+    if !(unit(d.surface) && unit(d.side) && unit(d.water) && unit(d.opaque)) {
         return Err(invalid(
             &|| "field light".to_owned(),
             "values must be within 0..=1",
         ));
     }
+    if d.side > d.surface {
+        return Err(invalid(
+            &|| "field light".to_owned(),
+            "side light can't exceed the surface light",
+        ));
+    }
     Ok(LightConfig {
         surface: d.surface,
+        side: d.side,
         water: d.water,
         opaque: d.opaque,
     })

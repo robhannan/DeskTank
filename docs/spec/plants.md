@@ -18,7 +18,9 @@ grows as a surface coat on hardscape, substrate and glass (§2.3, D28).
   - **environment preferences**: for light, nutrient and CO₂ a range of
     `min`, `optimum` and `max`. Each factor's response is 0 outside
     min..max, 1 at the optimum and linear in between; the growth rate
-    scales with the product of the responses. Also where it can live:
+    scales with the product of the responses (the light is the world's
+    light field, which reaches a plant from the top and through the side
+    panes; [Fields](world.md#fields)). Also where it can live:
     the substrates it roots in or the surfaces it attaches to, and a
     depth range (for example, must reach the surface, or stays in the
     bottom third). With E1, temperature and nitrate join the ranges;

@@ -187,8 +187,16 @@ pub(super) struct Life {
     /// Water counts from the opacity scan, also used by surface film.
     film_water: Vec<u8>,
     film_water_total: usize,
+    /// Per field cell: the light from the top and the light from the two
+    /// side panes, kept apart so a dirty column or a dirty row can redo
+    /// its own part. Derived, never saved: a loaded world counts every
+    /// block, which rebuilds both.
+    light_top: Vec<f32>,
+    light_side: Vec<f32>,
     /// Scratch: field columns whose light needs recomputing.
     columns: Vec<bool>,
+    /// Scratch: field rows whose side light needs recomputing.
+    rows: Vec<bool>,
     /// Field cells whose opacity needs recounting.
     opacity_dirty: Vec<bool>,
     any_opacity_dirty: bool,
@@ -337,7 +345,10 @@ impl Life {
             opacity: vec![(0.0, 0.0, 0.0); blocks],
             film_water: vec![0; blocks],
             film_water_total: 0,
+            light_top: vec![0.0; blocks],
+            light_side: vec![0.0; blocks],
             columns: Vec::new(),
+            rows: Vec::new(),
             opacity_dirty: vec![true; blocks],
             any_opacity_dirty: true,
             census: vec![(0, 0); blocks],
@@ -1928,7 +1939,8 @@ impl World {
     }
 
     /// Recounts opaque and watery cells in the dirty field cells and
-    /// recomputes light down every column that had one.
+    /// recomputes light down every column that had one and in from the
+    /// side panes along every row that had one.
     fn update_light(&mut self) {
         let life = &mut self.life;
         life.any_opacity_dirty = false;
@@ -1936,11 +1948,15 @@ impl World {
         let mut columns = mem::take(&mut life.columns);
         columns.clear();
         columns.resize(fw, false);
+        let mut rows = mem::take(&mut life.rows);
+        rows.clear();
+        rows.resize(fh, false);
         for b in 0..fw * fh {
             if !mem::take(&mut life.opacity_dirty[b]) {
                 continue;
             }
             columns[b % fw] = true;
+            rows[b / fw] = true;
             let (x0, y0) = ((b % fw) * FIELD_SCALE, (b / fw) * FIELD_SCALE);
             let (x1, y1) = (
                 (x0 + FIELD_SCALE).min(self.width),
@@ -1974,18 +1990,51 @@ impl World {
         }
         let cfg = life.eco.light;
         let mut changed = false;
+        let attenuate = |l: f32, (o, w, film): (f32, f32, f32)| {
+            l * ((1.0 - cfg.opaque * o) * (1.0 - cfg.water * w) * (1.0 - 0.5 * film))
+        };
+        // A cell's light is the top light and both side lights, up to the
+        // light at the surface. Written only when it changed.
+        let mut put = |life: &mut Life, b: usize| {
+            let l = (life.light_top[b] + life.light_side[b]).min(cfg.surface);
+            if life.light.values()[b].to_bits() != l.to_bits() {
+                life.light.set(b, l);
+                changed = true;
+            }
+        };
+        // Light from the top, down each dirty column. A cell in a clean row
+        // has its side light already.
         for (fx, _) in columns.iter().enumerate().filter(|(_, d)| **d) {
             let mut l = cfg.surface;
-            for fy in 0..fh {
+            for (fy, &row_dirty) in rows.iter().enumerate() {
                 let b = fy * fw + fx;
-                if life.light.values()[b].to_bits() != l.to_bits() {
-                    life.light.set(b, l);
-                    changed = true;
+                life.light_top[b] = l;
+                l = attenuate(l, life.opacity[b]);
+                if !row_dirty {
+                    put(life, b);
                 }
-                let (o, w, film) = life.opacity[b];
-                l *= (1.0 - cfg.opaque * o) * (1.0 - cfg.water * w) * (1.0 - 0.5 * film);
             }
         }
+        // Light from the panes, along each dirty row: in from the left
+        // pane, and in from the right pane, each losing light cell by cell.
+        // Every cell of the row now has its top light too.
+        for (fy, _) in rows.iter().enumerate().filter(|(_, d)| **d) {
+            let row = fy * fw..(fy + 1) * fw;
+            let mut l = cfg.side;
+            for b in row.clone() {
+                life.light_side[b] = l;
+                l = attenuate(l, life.opacity[b]);
+            }
+            let mut l = cfg.side;
+            for b in row.clone().rev() {
+                life.light_side[b] += l;
+                l = attenuate(l, life.opacity[b]);
+            }
+            for b in row {
+                put(life, b);
+            }
+        }
+        life.rows = rows;
         life.columns = columns;
         if changed {
             life.version += 1;

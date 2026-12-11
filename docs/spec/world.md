@@ -89,11 +89,21 @@
   4th tick (0.2 s), with a per-second decay (CO₂ outgassing) and upwind
   advection by the filter current; diffusion constants are in cells²/s
   (≤ 80 for stability), and a field whose largest change falls below 10⁻⁶
-  stops stepping until something adds to it. Light is not diffused: each
-  field cell gets the light left after the field cells above it (water
-  absorbs a fraction per field cell, opaque cells block in proportion to
-  how full the field cell is), recounted only where cells changed.
-  Constants live in `assets/fields.toml`. The state hash includes the
+  stops stepping until something adds to it. Light is not diffused. A
+  field cell's light is the light from the top plus the light from the
+  left and right panes, at most `surface`. The top light is what is left
+  after the field cells above it (water absorbs a fraction per field cell,
+  opaque cells block in proportion to how full the field cell is, and an
+  algae film takes half its density). Each row of field cells also takes
+  `side` light in at the left pane and at the right pane, and loses it by
+  the same rule along the row: a field cell sees the light left by the
+  field cells between it and the pane, so a rock wall across the tank
+  shades what is behind it from that pane. It is one rule for every tank
+  shape: plants beside the glass, and low in a deep tank, get more light
+  than their column alone gives them, and a small tank is bright all
+  through (`side = 0` is the top light alone). Recounted only where cells
+  changed: a changed field cell redoes the top light of its column and the
+  side light of its row. Constants live in `assets/fields.toml`. The state hash includes the
   nutrient and CO₂ fields.
 - **Devices** (*T5*, placeables). The **bubbler** releases a bubble from
   each top cell with water above at a configured rate; to keep the water
