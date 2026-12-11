@@ -1958,6 +1958,36 @@ fn ecosystem_mode_bindings_apply_to_scripts_and_saves() {
 }
 
 #[test]
+fn heater_bindings_apply_to_scripts_and_saves() {
+    let mut t = paused();
+    assert!(t.heater_on());
+    assert!((t.heater_target() - 25.0).abs() < f32::EPSILON);
+    // Unchanged settings aren't edits.
+    t.set_heater_on(true);
+    t.set_heater_target(25.0);
+    t.set_heater_target(f32::NAN);
+    assert!(!t.save_needed());
+    t.set_heater_on(false);
+    assert!(t.save_needed());
+    t.set_heater_target(99.0);
+    assert!((t.heater_target() - desktank_sim::HEATER_TARGET_RANGE.end()).abs() < f32::EPSILON);
+    t.set_heater_target(27.5);
+    let loaded = WebTank::from_save(&t.export_save(), 512, 288).unwrap();
+    assert!(!loaded.heater_on());
+    assert!((loaded.heater_target() - 27.5).abs() < f32::EPSILON);
+    let scripted = WebTank::from_script(
+        "[world]\necosystem_mode = 'full'\nheater = false\nheater_target = 26.0",
+        1,
+        512,
+        288,
+    )
+    .unwrap();
+    assert!(!scripted.heater_on());
+    assert!((scripted.heater_target() - 26.0).abs() < f32::EPSILON);
+    assert!(WebTank::from_script("[world]\nheater_target = 50", 1, 512, 288).is_err());
+}
+
+#[test]
 fn time_ratio_is_set_clamped_and_marks_dirty() {
     let mut t = paused();
     assert!((t.time_ratio() - 1.0).abs() < f32::EPSILON);
