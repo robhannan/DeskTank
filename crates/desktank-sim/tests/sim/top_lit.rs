@@ -31,7 +31,7 @@ impl Drop for Guard {
 
 /// The built-in ecology with `side = 0`.
 pub fn ecology(materials: &MaterialTable) -> Ecology {
-    let fields = FIELDS.replace("side = 0.4", "side = 0.0");
+    let fields = FIELDS.replace("side = 0.15", "side = 0.0");
     assert!(fields != FIELDS, "assets/fields.toml's side light moved");
     Ecology::from_toml(REACTIONS, &fields, materials, false).unwrap()
 }

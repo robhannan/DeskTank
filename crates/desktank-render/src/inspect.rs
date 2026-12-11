@@ -921,12 +921,25 @@ mod tests {
     use crate::font;
     use desktank_sim::{Ecology, MaterialTable, WorldConfig};
 
-    /// A small tank lit from the top alone: the light through the panes
-    /// (#647) would light all of it, and these tests shade plants with lids.
     fn world() -> World {
+        World::new(
+            WorldConfig {
+                width: 160,
+                height: 90,
+                seed: 3,
+                water_level: 0.9,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap()
+    }
+
+    /// [`world`] with no light through the side panes (#647), for the plant
+    /// need tests whose lids must shade what is under them.
+    fn top_lit_world() -> World {
         let materials = MaterialTable::builtin().unwrap();
         let fields =
-            include_str!("../../../assets/fields.toml").replace("side = 0.4", "side = 0.0");
+            include_str!("../../../assets/fields.toml").replace("side = 0.15", "side = 0.0");
         let reactions = include_str!("../../../assets/reactions.toml");
         let ecology = Ecology::from_toml(reactions, &fields, &materials, false).unwrap();
         World::with_ecology(
@@ -2186,7 +2199,7 @@ mod tests {
     /// minute and left at their own conditions: `[open, shaded, ...]`, left
     /// to right. Nothing is dosed, so CO₂ holds each back.
     fn garden() -> (World, [PlantId; 4]) {
-        let mut w = world();
+        let mut w = top_lit_world();
         let soil = w.materials().id("aquasoil").unwrap();
         w.fill_rect(
             desktank_sim::Rect {

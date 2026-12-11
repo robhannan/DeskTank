@@ -214,6 +214,7 @@ fn a_current_nudges_a_marimo_along_the_bottom() {
 
 #[test]
 fn a_marimo_rolls_down_a_slope_and_settles_at_the_bottom() {
+    let _top = top_lit::guard();
     for run_per_step in 1..=3 {
         let mut w = tank(2, 0.95);
         let s = species(&w, "marimo");

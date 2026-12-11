@@ -413,8 +413,7 @@ fn a_plant_is_inspected_with_its_age_in_life_days() {
     let mut t = paused();
     let world = t.tank.world_mut();
     let aquasoil = world.materials().id("aquasoil").unwrap();
-    // Rotala takes the light a small tank gets through its panes (#647).
-    let rotala = world.plant_species().id("rotala").unwrap();
+    let stem = world.materials().id("stem").unwrap();
     let floor = desktank_sim::Rect {
         x0: 0,
         y0: 62,
@@ -424,12 +423,9 @@ fn a_plant_is_inspected_with_its_age_in_life_days() {
     world
         .fill_rect(floor, aquasoil, desktank_sim::Brush::Replace)
         .unwrap();
-    world
-        .paint_plant(21, 61, 0, rotala, desktank_sim::Propagule::Cuttings)
-        .unwrap();
-    // A day of its life (`LIFE_DAY_TICKS` ticks) and a bit more, after it
-    // has sunk and rooted.
-    for _ in 0..desktank_sim::LIFE_DAY_TICKS + 600 {
+    world.set_cell(21, 61, stem).unwrap();
+    // A day of its life (`LIFE_DAY_TICKS` ticks) and a bit more.
+    for _ in 0..desktank_sim::LIFE_DAY_TICKS + 20 {
         world.tick();
     }
     assert_eq!(t.plant_count(), 1);
@@ -444,7 +440,7 @@ fn a_plant_is_inspected_with_its_age_in_life_days() {
     t.pointer_up(PRIMARY);
     let line = t.take_inspection();
     let age: Vec<_> = line.split(' ').collect();
-    assert_eq!(&age[..2], ["plant", "rotala"], "{line}");
+    assert_eq!(&age[..2], ["plant", "hygrophila"], "{line}");
     assert_eq!(age[3], "1", "one life day old: {line}");
 }
 

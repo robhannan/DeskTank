@@ -268,6 +268,7 @@ fn longest_stalls(seed: u64, minutes: u32) -> Vec<(String, u32)> {
 
 #[test]
 fn swimmers_never_stall_against_plants() {
+    let _top = top_lit::guard();
     // Before depth bands a schooler pressed against a plant towards its
     // school sat still for up to 42 s (848 ticks) here; now a swimmer
     // holds still at most while it shifts band past a plant.
@@ -289,7 +290,6 @@ fn swimmers_never_stall_against_plants() {
 
 #[test]
 fn plant_cells_have_bands_by_part() {
-    let _top = top_lit::guard();
     let stems = thicket(5, "hygrophila");
     let (stem, leaf) = (id(&stems, "stem"), id(&stems, "leaf"));
     let mut spread = std::collections::BTreeSet::new();

@@ -10,7 +10,7 @@ const FIELDS: &str = include_str!("../../../../assets/fields.toml");
 /// An all-water tank whose panes let in `side` light.
 fn tank(width: usize, height: usize, side: f32) -> World {
     let table = MaterialTable::builtin().unwrap();
-    let fields = FIELDS.replace("side = 0.4", &format!("side = {side}"));
+    let fields = FIELDS.replace("side = 0.15", &format!("side = {side}"));
     let ecology = Ecology::from_toml("", &fields, &table, false).unwrap();
     let config = WorldConfig {
         width,
@@ -160,13 +160,13 @@ fn no_side_light_leaves_the_top_light_alone() {
 fn bad_side_light_is_refused() {
     let table = MaterialTable::builtin().unwrap();
     for side in ["1.5", "-0.1"] {
-        let fields = FIELDS.replace("side = 0.4", &format!("side = {side}"));
+        let fields = FIELDS.replace("side = 0.15", &format!("side = {side}"));
         assert!(Ecology::from_toml("", &fields, &table, false).is_err());
     }
     // More than the surface lets in is refused too.
     let fields = FIELDS
         .replace("surface = 1.0", "surface = 0.5")
-        .replace("side = 0.4", "side = 0.6");
+        .replace("side = 0.15", "side = 0.6");
     assert!(Ecology::from_toml("", &fields, &table, false).is_err());
 }
 
@@ -196,4 +196,12 @@ fn a_loaded_tank_has_the_light_of_the_tank_that_saved_it() {
         a.field(FieldKind::Light).values(),
         b.field(FieldKind::Light).values()
     );
+}
+
+#[test]
+fn the_default_side_light_is_room_light_weaker_than_the_lamp() {
+    let table = MaterialTable::builtin().unwrap();
+    let eco = Ecology::from_toml("", FIELDS, &table, false).unwrap();
+    assert!((eco.light.side - 0.15).abs() < 1e-6, "{}", eco.light.side);
+    assert!(eco.light.side < 0.2 * eco.light.surface);
 }

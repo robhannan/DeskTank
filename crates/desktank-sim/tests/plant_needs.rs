@@ -27,7 +27,7 @@ fn tank(height: usize, seed: u64) -> World {
 /// the water under a lid).
 fn top_lit_tank(height: usize, seed: u64) -> World {
     let materials = MaterialTable::builtin().unwrap();
-    let fields = FIELDS.replace("side = 0.4", "side = 0.0");
+    let fields = FIELDS.replace("side = 0.15", "side = 0.0");
     let ecology = Ecology::from_toml(REACTIONS, &fields, &materials, false).unwrap();
     tank_with(height, seed, materials, ecology)
 }
@@ -221,7 +221,7 @@ fn changing_co2_and_nutrients_moves_their_readings_at_once() {
 
 #[test]
 fn two_plants_read_their_own_conditions() {
-    let mut w = top_lit_tank(48, 4);
+    let mut w = tank(48, 4);
     let cabomba = species(&w, "cabomba");
     w.paint_plant(40, 30, 0, cabomba, Propagule::Cuttings)
         .unwrap();

@@ -431,7 +431,7 @@ fn film_total(w: &World) -> usize {
 #[test]
 fn catch_up_grows_film_at_the_live_rate_on_a_large_tank() {
     // 160 × 60 field blocks: more than one catch-up batch.
-    let mut live = top_lit::world(
+    let mut live = World::new(
         WorldConfig {
             width: 1280,
             height: 480,
@@ -439,7 +439,8 @@ fn catch_up_grows_film_at_the_live_rate_on_a_large_tank() {
             water_level: 1.0,
         },
         MaterialTable::builtin().unwrap(),
-    );
+    )
+    .unwrap();
     fill(&mut live, "sand", (0, 440, 1280, 480));
     enrich(&mut live, 1.0);
     let mut caught_up = live.clone();

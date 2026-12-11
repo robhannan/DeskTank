@@ -1328,6 +1328,6 @@ mod tests {
         // The side light is in play: beside the glass the bed is lit well
         // beyond what the water above it alone leaves.
         let top_only = eco.surface * (1.0 - eco.water).powi(12);
-        assert!(site.bed_light(&world, 3) > top_only + 0.2);
+        assert!(site.bed_light(&world, 3) > top_only + 0.1);
     }
 }

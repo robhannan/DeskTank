@@ -487,9 +487,8 @@ fn saves_with_drifting_pieces_round_trip_and_replay_exactly() {
     place(&mut w, 100, 8, "amazon_sword", Propagule::Runners);
     place(&mut w, 120, 14, "java_moss", Propagule::Fragments);
     // A legacy powder cutting too.
-    let rotala = species(&w, "rotala");
-    w.paint_plant(20, 20, 0, rotala, Propagule::Cuttings)
-        .unwrap();
+    let hyg = species(&w, "hygrophila");
+    w.paint_plant(20, 20, 0, hyg, Propagule::Cuttings).unwrap();
     run(&mut w, 15);
     let loose = w.plants().filter(|p| w.plant_unrooted(p.id)).count();
     assert!(loose >= 3, "{loose} loose pieces");
@@ -514,7 +513,6 @@ fn saves_with_drifting_pieces_round_trip_and_replay_exactly() {
 
 #[test]
 fn legacy_powder_cuttings_still_root_and_rot() {
-    let _top = top_lit::guard();
     let mut w = bedded(64, 8, 17);
     let hyg = species(&w, "hygrophila");
     w.paint_plant(80, 40, 1, hyg, Propagule::Cuttings).unwrap();

@@ -95,13 +95,14 @@
   after the field cells above it (water absorbs a fraction per field cell,
   opaque cells block in proportion to how full the field cell is, and an
   algae film takes half its density). Each row of field cells also takes
-  `side` light in at the left pane and at the right pane, and loses it by
+  `side` light in at the left pane and at the right pane (room light, much
+  weaker than the lamp: 0.15 of `surface`), and loses it by
   the same rule along the row: a field cell sees the light left by the
   field cells between it and the pane, so a rock wall across the tank
   shades what is behind it from that pane. It is one rule for every tank
-  shape: plants beside the glass, and low in a deep tank, get more light
-  than their column alone gives them, and a small tank is bright all
-  through (`side = 0` is the top light alone). Recounted only where cells
+  shape: plants beside the glass, and low in a deep tank, get somewhat more
+  light than their column alone gives them (`side = 0` is the top light
+  alone). Recounted only where cells
   changed: a changed field cell redoes the top light of its column and the
   side light of its row. Constants live in `assets/fields.toml`. The state hash includes the
   nutrient and CO₂ fields.

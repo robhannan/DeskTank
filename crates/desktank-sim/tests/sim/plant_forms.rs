@@ -111,7 +111,6 @@ fn of_species(w: &World, s: PlantSpeciesId) -> Vec<PlantInfo> {
 
 #[test]
 fn a_rosette_grows_a_crown_on_the_substrate_with_blades_above_and_roots_below() {
-    let _top = top_lit::guard();
     for name in ["amazon_sword", "vallisneria", "cryptocoryne"] {
         let mut w = bedded(3);
         plant(&mut w, name, 80);
@@ -255,6 +254,7 @@ fn a_carpet_stays_low_and_spreads_sideways_by_runners() {
 
 #[test]
 fn a_root_feeder_grows_more_over_a_buried_root_tab() {
+    let _top = top_lit::guard();
     let grow = |tab: bool, seed: u64| {
         let mut w = bedded(seed);
         if tab {

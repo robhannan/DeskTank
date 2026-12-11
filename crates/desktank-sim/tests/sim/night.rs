@@ -4,7 +4,6 @@
 //! species and live food stay up; and rest is deterministic and saved.
 #![allow(clippy::cast_possible_wrap, clippy::cast_precision_loss)]
 
-use super::top_lit;
 use desktank_sim::night::{BEDTIME, STAGGER_MINUTES, WAKE_TIME, WOKEN_TICKS};
 use desktank_sim::{
     Brush, CreatureId, DaylightSchedule, MaterialTable, PolarDaylight, Rect, TICKS_PER_SECOND,
@@ -23,7 +22,7 @@ const NOON: u16 = 12 * 60;
 const MINUTES: u16 = 24 * 60;
 
 fn world(seed: u64) -> World {
-    let mut w = top_lit::world(
+    let mut w = World::new(
         WorldConfig {
             width: WIDTH,
             height: HEIGHT,
@@ -31,7 +30,8 @@ fn world(seed: u64) -> World {
             water_level: 0.95,
         },
         MaterialTable::builtin().unwrap(),
-    );
+    )
+    .unwrap();
     let sand = w.materials().id("sand").unwrap();
     w.fill_rect(
         Rect {
@@ -131,7 +131,6 @@ fn bedtimes_are_staggered() {
 
 #[test]
 fn each_species_rests_where_it_naturally_would() {
-    let _top = top_lit::guard();
     let mut w = world(11);
     let surface = w.surface_row();
     // A stand of plants in a patch of soil around x = 150.

@@ -13,7 +13,6 @@
 
 use std::collections::BTreeMap;
 
-use super::top_lit;
 use desktank_sim::{
     BAND_REACH, Brush, CreatureId, FieldKind, MaterialId, MaterialTable, PlantInfo, PlantSpeciesId,
     Propagule, Rect, World, WorldConfig, save,
@@ -32,7 +31,7 @@ fn table() -> MaterialTable {
 /// A tank with a flat aquasoil bed (which feeds the water) under the air
 /// band.
 fn tank(seed: u64) -> World {
-    let mut w = top_lit::world(
+    let mut w = World::new(
         WorldConfig {
             width: WIDTH,
             height: HEIGHT,
@@ -40,7 +39,8 @@ fn tank(seed: u64) -> World {
             water_level: 0.9,
         },
         table(),
-    );
+    )
+    .unwrap();
     let soil = id(&w, "aquasoil");
     w.fill_rect(rect(0, HEIGHT - BED, WIDTH, HEIGHT), soil, Brush::Replace)
         .unwrap();
@@ -207,7 +207,6 @@ fn floaters_drift_with_the_current_and_stop_at_the_glass() {
 
 #[test]
 fn a_floating_mat_measurably_shades_the_water_below() {
-    let _top = top_lit::guard();
     let mut w = tank(3);
     // A row of frogbit across the middle third of the surface.
     for x in (56..104).step_by(6) {

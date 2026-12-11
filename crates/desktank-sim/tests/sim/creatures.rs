@@ -3,7 +3,6 @@
 //! inspect and add tools work on them.
 #![allow(clippy::cast_precision_loss, clippy::many_single_char_names)]
 
-use super::top_lit;
 use desktank_sim::tools::{Button, Inspection, Outcome, PaletteItem, Tool, Tools};
 use desktank_sim::{
     BAND_REACH, Brush, Creature, DEFAULT_CREATURE_CAP, DEPTH_BANDS, GlassPane, LIFE_DAY_TICKS,
@@ -12,7 +11,7 @@ use desktank_sim::{
 };
 
 fn world(width: usize, height: usize, seed: u64) -> World {
-    top_lit::world(
+    World::new(
         WorldConfig {
             width,
             height,
@@ -21,6 +20,7 @@ fn world(width: usize, height: usize, seed: u64) -> World {
         },
         MaterialTable::builtin().unwrap(),
     )
+    .unwrap()
 }
 
 fn id(w: &World, name: &str) -> MaterialId {
@@ -1334,7 +1334,6 @@ fn thai_micro_crab_filter_feeds_from_two_cells_away() {
 
 #[test]
 fn thai_micro_crab_clings_to_plants_and_walks_the_bottom() {
-    let _top = top_lit::guard();
     let mut w = world(120, 80, 5);
     let (aquasoil, cutting) = (id(&w, "aquasoil"), id(&w, "cutting"));
     w.fill_rect(rect(0, 72, 120, 80), aquasoil, Brush::Replace)

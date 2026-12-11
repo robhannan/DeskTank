@@ -16,14 +16,15 @@ decay = 0.01
 # the left and right panes and is the light left after the field cells
 # between a field cell and that pane. A field cell's light is the top light
 # plus both side lights, at most `surface`. `side` (from 0 to `surface`) is
-# the light a pane lets in, so that glass-side and deep cells see more than
-# their column alone gives them; 0 turns it off. `water` is the fraction a
+# the light a pane lets in. It is room light, much weaker than the lamp, so
+# glass-side and deep cells see somewhat more than their column alone gives
+# them, while a small tank is not lit all through; 0 turns it off. `water` is the fraction a
 # field cell of water absorbs, `opaque` the fraction a field cell full of
 # solids, substrate or food blocks (scaled by how full it is); a coat of
 # algae on the glass absorbs too.
 [light]
 surface = 1.0
-side = 0.4
+side = 0.15
 water = 0.04
 opaque = 0.9
 

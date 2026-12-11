@@ -376,7 +376,6 @@ fn low_health_drops_the_oldest_leaves_first_then_the_plant_dies() {
 
 #[test]
 fn the_population_cap_holds() {
-    let _top = top_lit::guard();
     let mut w = bedded(64, 8, 5);
     w.set_plant_cap(3);
     let hyg = species(&w, "hygrophila");
@@ -503,7 +502,6 @@ fn a_plant_slot_pours_the_propagule_picked_within_its_species() {
 
 #[test]
 fn hygrophila_seeds_pour_from_the_plants_slot_and_germinate() {
-    let _top = top_lit::guard();
     let mut w = bedded(64, 8, 10);
     let hyg = species(&w, "hygrophila");
     let mut tools = Tools::new(id(&w, "sand"));

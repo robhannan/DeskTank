@@ -310,7 +310,6 @@ fn co2_speeds_growth() {
 
 #[test]
 fn moss_grows_over_rock_and_unattached_moss_falls_off() {
-    let _top = top_lit::guard();
     // T6b: moss is the java_moss species; its cuttings root where they
     // land on rock or wood, and its cells are plant stems.
     let mut w = world(160, 120, 5);
