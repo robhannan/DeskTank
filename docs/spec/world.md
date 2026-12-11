@@ -94,18 +94,21 @@
   left and right panes, at most `surface`. The top light is what is left
   after the field cells above it (water absorbs a fraction per field cell,
   opaque cells block in proportion to how full the field cell is, and an
-  algae film takes half its density). Each row of field cells also takes
-  `side` light in at the left pane and at the right pane (room light, much
-  weaker than the lamp: 0.15 of `surface`), and loses it by
-  the same rule along the row: a field cell sees the light left by the
-  field cells between it and the pane, so a rock wall across the tank
-  shades what is behind it from that pane. It is one rule for every tank
-  shape: plants beside the glass, and low in a deep tank, get somewhat more
-  light than their column alone gives them (`side = 0` is the top light
-  alone). Recounted only where cells
-  changed: a changed field cell redoes the top light of its column and the
-  side light of its row. Constants live in `assets/fields.toml`. The state hash includes the
-  nutrient and CO₂ fields.
+  algae film on grid cells takes up to half the light of a field cell
+  coated all through; film on the glass panes doesn't count). Each row of
+  field cells also takes `side` light in at the left pane and at the right
+  pane, and loses it by the same rule along the row: a field cell sees the
+  light left by the field cells between it and the pane, so a rock wall
+  across the tank shades what is behind it from that pane. `surface` and
+  `side` are absolute light levels (`surface` 1.0 and `side` 0.15 by
+  default, room light much weaker than the lamp; a fields file without
+  `side` has none). It is one rule for every tank shape: plants beside the
+  glass, and low in a deep tank, get more light than their column alone
+  gives them, and a small tank (an empty 48 × 48 one) is at `surface`
+  throughout (`side = 0` is the top light alone). Recounted only where
+  cells changed: a changed field cell redoes the top light of its column
+  and the side light of its row. Constants live in `assets/fields.toml`.
+  The state hash includes the nutrient and CO₂ fields.
 - **Devices** (*T5*, placeables). The **bubbler** releases a bubble from
   each top cell with water above at a configured rate; to keep the water
   level (a bubble pops into air), each release turns the first air cell

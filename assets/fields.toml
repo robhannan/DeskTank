@@ -15,13 +15,17 @@ decay = 0.01
 # cells above a field cell; the side light enters each row of field cells at
 # the left and right panes and is the light left after the field cells
 # between a field cell and that pane. A field cell's light is the top light
-# plus both side lights, at most `surface`. `side` (from 0 to `surface`) is
-# the light a pane lets in. It is room light, much weaker than the lamp, so
-# glass-side and deep cells see somewhat more than their column alone gives
-# them, while a small tank is not lit all through; 0 turns it off. `water` is the fraction a
-# field cell of water absorbs, `opaque` the fraction a field cell full of
-# solids, substrate or food blocks (scaled by how full it is); a coat of
-# algae on the glass absorbs too.
+# plus both side lights, at most `surface`. `surface` and `side` are
+# absolute light levels (`surface` 1.0, `side` 0.15, from 0 to `surface`):
+# `side` is the light a pane lets in, room light, much weaker than the
+# lamp. Glass-side and deep cells see more than their column alone gives
+# them, and a small tank, such as an empty 48 × 48 one, is at `surface`
+# throughout; `side = 0` turns it off, and a file without `side` has none.
+# `water` is the fraction a field cell of water absorbs, `opaque` the
+# fraction a field cell full of solids, substrate or food blocks (scaled by
+# how full it is); a film of algae on grid cells absorbs too, up to half the
+# light of a field cell coated all through (film on the glass panes does
+# not).
 [light]
 surface = 1.0
 side = 0.15
