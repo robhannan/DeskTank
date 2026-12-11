@@ -2094,7 +2094,7 @@ impl World {
                 // Rounding near saturation can leave the value unchanged: let
                 // the field rest rather than waking it every step.
                 let next = previous + (saturation - previous) * fraction;
-                if next != previous {
+                if next.to_bits() != previous.to_bits() {
                     o2.set(index, next);
                     o2.wake();
                 }
