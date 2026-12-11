@@ -394,13 +394,26 @@ target computes the same bits.
     in `[ecosystem.co2]` in `assets/fields.toml`. A Full-mode tank with
     life keeps its CO₂ field stepping (respiration adds CO₂ every field
     step), so the field never settles asleep.
+  - Dissolved O₂ starts at saturation (`oxygen_equilibrium`). Plant cells
+    make it in the same random-tick visit and with the same light ×
+    daylight factor as their CO₂ uptake, and use a little day and night.
+    Creatures use it in proportion to their body length where they add CO₂.
+    Decaying waste, detritus, dead plant matter and uneaten food use it
+    where they lie, with no extra random draws. At the surface, O₂ moves
+    toward saturation from either side, faster in columns with filter
+    ripples (the same cached surface agitation and pass as CO₂ venting).
+    Each bubble a bubbler or other air device releases closes part of the
+    local gap to saturation, so aeration needs no new reaction rule and
+    changes no Simple-mode state. O₂ never goes below zero. The rates are
+    in `[ecosystem.o2]` in `assets/fields.toml`; older files without the
+    table inherit the built-in ones. Nitrification's use of O₂ waits for
+    the nitrogen cycle.
 
   Planned chemistry and equipment:
 
   - a nitrogen cycle: waste becomes ammonia, bacteria colonies on the
     substrate and filter turn it into nitrite and then nitrate, and
     plants absorb ammonia and nitrate;
-  - O₂ from plants by day, the bubbler and the surface;
   - a heater temperature setting.
 
   Each species has tolerances for these values.
