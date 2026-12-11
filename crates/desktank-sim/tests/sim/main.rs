@@ -10,6 +10,7 @@ mod breeding;
 mod bubbler;
 mod building_bands;
 mod catch_up;
+mod co2;
 mod crabs;
 mod creatures;
 mod depth;

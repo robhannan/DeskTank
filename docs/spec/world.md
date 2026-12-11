@@ -86,8 +86,10 @@
     `World::set_random_tick_budget` changes the budget (default 256).
 - <a id="fields"></a>**Fields** (*T5*, `desktank_sim::field`). Nutrient and
   CO₂ diffuse with the explicit five-point scheme and closed walls every
-  4th tick (0.2 s), with a per-second decay (CO₂ outgassing) and upwind
-  advection by the filter current; diffusion constants are in cells²/s
+  4th tick (0.2 s) with upwind advection by the filter current. Simple
+  mode models CO₂ outgassing with uniform per-second decay. Full mode
+  vents excess CO₂ from the top water layer on each field step.
+  Diffusion constants are in cells²/s
   (≤ 80 for stability), and a field whose largest change falls below 10⁻⁶
   stops stepping until something adds to it. Light is not diffused: each
   field cell gets the light left after the field cells above it (water
@@ -379,6 +381,19 @@ target computes the same bits.
     nitrogen compounds and blends O₂ and temperature toward their starting
     values. Version 29 saves store the mode and fields. Older saves load in
     Simple mode.
+  - Living creatures release CO₂ in proportion to their current body
+    length. Plant cells release CO₂ during their usual random-tick visits.
+    Plant respiration runs day and night; photosynthesis takes CO₂ up
+    according to local light multiplied by daylight and outweighs it by
+    day, so respiration dominates at night. Uptake stops at zero.
+    CO₂ bubbles still dissolve into the field. At the surface, CO₂ above
+    equilibrium escapes faster in columns with stronger filter-driven
+    ripples (the filters' cached surface agitation). This replaces the
+    uniform `decay`, which Full mode ignores. Away-time catch-up applies
+    only diffusion and the current, not the gas exchange. The rates are
+    in `[ecosystem.co2]` in `assets/fields.toml`. A Full-mode tank with
+    life keeps its CO₂ field stepping (respiration adds CO₂ every field
+    step), so the field never settles asleep.
 
   Planned chemistry and equipment:
 
@@ -386,7 +401,6 @@ target computes the same bits.
     substrate and filter turn it into nitrite and then nitrate, and
     plants absorb ammonia and nitrate;
   - O₂ from plants by day, the bubbler and the surface;
-  - CO₂ from respiration and injection;
   - a heater temperature setting.
 
   Each species has tolerances for these values.

@@ -986,6 +986,25 @@ impl World {
         &self.creatures.list
     }
 
+    /// Adds the living creatures' CO₂ for one Full-mode field step.
+    pub(super) fn respire_creatures(&mut self) {
+        let per_mm = self.life.eco.full.co2.creature_respiration * crate::field::FIELD_DT;
+        if per_mm == 0.0 {
+            return;
+        }
+        for creature in &self.creatures.list {
+            let (Ok(x), Ok(y)) = (
+                usize::try_from(creature.x.div_euclid(ONE)),
+                usize::try_from(creature.y.div_euclid(ONE)),
+            ) else {
+                continue;
+            };
+            #[allow(clippy::cast_precision_loss)] // species lengths are a few hundred mm
+            let length = self.length_mm(creature).max(1) as f32;
+            self.life.co2.add_at_cell(x, y, length * per_mm);
+        }
+    }
+
     /// The creature with this id, if it is in the tank.
     #[must_use]
     pub fn creature(&self, id: CreatureId) -> Option<&Creature> {

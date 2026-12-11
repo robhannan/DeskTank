@@ -8,11 +8,12 @@ decay = 0.0
 
 [co2]
 diffusion = 24.0
-# Outgassing at the surface, spread over the whole tank.
+# Simple-mode outgassing, spread over the whole tank. Full mode vents at the
+# surface instead (see [ecosystem.co2]) and ignores this.
 decay = 0.01
 
-# Full-mode fields. These spread with the current and have no sources or
-# sinks yet. Nitrogen compounds start at zero. O₂ and temperature start at
+# The five extra Full-mode fields spread with the current. Nitrogen
+# compounds start at zero. O₂ and temperature start at
 # the values in replacement water, which are also used for water changes.
 [ecosystem]
 oxygen_equilibrium = 1.0
@@ -24,6 +25,21 @@ nitrite = 16.0
 nitrate = 16.0
 o2 = 24.0
 temperature = 16.0
+
+[ecosystem.co2]
+# Concentration units per world second per mm of the creature's body length.
+creature_respiration = 0.00035
+# Concentration units per world second per living plant cell.
+plant_respiration = 0.00035
+# Uptake per world second per light-facing plant cell at full light and daylight.
+photosynthesis = 0.003
+# The surface loses only CO₂ above this concentration.
+surface_equilibrium = 0.05
+# Fraction of the excess lost per second in calm water.
+surface_outgassing = 0.025
+# Additional fraction per second per unit of filter-driven surface agitation
+# (0 to 1 per column; a filter jet rarely exceeds 0.2 at the surface).
+agitation_outgassing = 0.5
 
 # Light is not diffused: each field cell gets the light left after the
 # field cells above it. `water` is the fraction a field cell of water

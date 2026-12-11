@@ -25,8 +25,9 @@ use rand_core::Rng as _;
 use rand_pcg::Pcg32;
 
 use super::{World, WorldConfig, WorldError};
+use crate::daylight::{darkness, tint_with_schedule};
 use crate::ecology::{DIRS, Ecology, Gate, Gates, Release, powu};
-use crate::field::{EcosystemMode, FIELD_EVERY, FIELD_SCALE, Field, FieldKind};
+use crate::field::{EcosystemMode, FIELD_DT, FIELD_EVERY, FIELD_SCALE, Field, FieldKind};
 use crate::grid::{Cell, Rect};
 use crate::hash::Fnv64;
 use crate::material::{MaterialId, MaterialTable, MovementClass};
@@ -178,7 +179,7 @@ pub(super) struct Life {
     /// Scratch list of prefab device bubble outlets for one tick (avoids per-tick allocs).
     bubble_outlets: Vec<(usize, usize, f64)>,
     nutrient: Field,
-    co2: Field,
+    pub(super) co2: Field,
     light: Field,
     full_fields: Option<Box<[Field; FieldKind::FULL.len()]>>,
     /// Per material: how much light a cell blocks, in 1/255.
@@ -1014,7 +1015,13 @@ impl World {
 
     /// Visits up to the budget of living cells (see the module docs).
     fn random_ticks(&mut self) {
-        self.visit_living(self.life.budget, 1);
+        let daylight = (self.life.full_fields.is_some() && self.plant_count() != 0).then(|| {
+            1.0 - darkness(tint_with_schedule(
+                self.time_of_day(),
+                self.daylight_schedule(),
+            ))
+        });
+        self.visit_living(self.life.budget, 1, daylight);
     }
 
     pub(super) fn catch_up_cells(&mut self, start: u64) {
@@ -1028,7 +1035,8 @@ impl World {
             .life
             .budget
             .max(usize::try_from(min_visits).unwrap_or(usize::MAX));
-        self.visit_living(budget, ticks);
+        // The host supplies the current daylight, not its history while away.
+        self.visit_living(budget, ticks, None);
         let stride = self.width.div_ceil(CATCH_UP_SPAWN_COLUMNS);
         for s in 0..self.life.eco.spawns.len() {
             let rule = self.life.eco.spawns[s];
@@ -1050,7 +1058,7 @@ impl World {
         }
     }
 
-    fn visit_living(&mut self, budget: usize, ticks: u32) {
+    fn visit_living(&mut self, budget: usize, ticks: u32, daylight: Option<f32>) {
         let total = self.life.living.total;
         let n = budget.min(total);
         self.life.stats = RandomTickStats {
@@ -1091,7 +1099,7 @@ impl World {
             if dt.fract() > 0.0 && self.life.chance(dt.fract()) {
                 k = k.saturating_add(1);
             }
-            self.visit(i as usize, k);
+            self.visit(i as usize, k, daylight);
         }
         self.life.batch = batch;
     }
@@ -1099,13 +1107,13 @@ impl World {
     /// One random tick of the living cell at index `i`, acting for `k`
     /// ticks of world time.
     #[allow(clippy::many_single_char_names)] // cell maths
-    fn visit(&mut self, i: usize, k: u16) {
+    fn visit(&mut self, i: usize, k: u16, daylight: Option<f32>) {
         let cell = self.cells[i];
         let m = usize::from(cell.material.0);
         if self.life.flags[m] & LIVING == 0 {
             return; // changed since it was indexed
         }
-        if self.visit_plant(i, cell, k) {
+        if self.visit_plant(i, cell, k, daylight) {
             return;
         }
         let (x, y) = (i % self.width, i / self.width);
@@ -1976,6 +1984,13 @@ impl World {
 
     fn step_fields(&mut self) {
         self.refresh_light();
+        let co2_decay = if self.life.full_fields.is_some() {
+            self.respire_creatures();
+            self.outgas_co2();
+            0.0
+        } else {
+            self.life.eco.co2.decay
+        };
         let life = &mut self.life;
         let current: &[[f32; 2]] = if life.current_blocks.is_empty() {
             &[]
@@ -1984,7 +1999,7 @@ impl World {
         };
         let (n, c) = (life.eco.nutrient, life.eco.co2);
         let a = life.nutrient.step(n.diffusion, n.decay, current);
-        let b = life.co2.step(c.diffusion, c.decay, current);
+        let b = life.co2.step(c.diffusion, co2_decay, current);
         if a || b {
             life.version += 1;
         }
@@ -1995,12 +2010,50 @@ impl World {
         }
     }
 
+    /// Vents excess CO₂ through the top water layer. Reuses the filter's
+    /// cached surface-ripple strength so calm and agitated columns can differ.
+    fn outgas_co2(&mut self) {
+        // No surface when the tank is brim-full (row 0) or has no water.
+        if self.surface_row == 0 || self.surface_row >= self.height {
+            return;
+        }
+        let life = &mut self.life;
+        let cfg = life.eco.full.co2;
+        let fy = self.surface_row / FIELD_SCALE;
+        let row_start = fy * life.co2.width();
+        for (fx, &agitation) in life.surface_agitation.iter().enumerate() {
+            let index = row_start + fx;
+            let (_, watery, _) = life.opacity[index];
+            if watery == 0.0 {
+                continue;
+            }
+            let previous = life.co2.values()[index];
+            let excess = previous - cfg.surface_equilibrium;
+            if excess > 0.0 {
+                let fraction = ((cfg.surface_outgassing + cfg.agitation_outgassing * agitation)
+                    * FIELD_DT)
+                    .min(1.0);
+                let next = previous - excess * fraction;
+                if next < previous {
+                    life.co2.set(index, next);
+                    life.co2.wake();
+                }
+            }
+        }
+    }
+
     pub(super) fn catch_up_fields(&mut self, start: u64) {
         let steps = u32::try_from(self.tick / FIELD_EVERY - start / FIELD_EVERY).unwrap_or(0);
         let life = &mut self.life;
         let (n, c) = (life.eco.nutrient, life.eco.co2);
         let a = life.nutrient.catch_up(n.diffusion, n.decay, steps);
-        let b = life.co2.catch_up(c.diffusion, c.decay, steps);
+        // Full-mode gas exchange runs on live ticks, like device activity.
+        let decay = if life.full_fields.is_some() {
+            0.0
+        } else {
+            c.decay
+        };
+        let b = life.co2.catch_up(c.diffusion, decay, steps);
         if a || b {
             life.version += 1;
         }
