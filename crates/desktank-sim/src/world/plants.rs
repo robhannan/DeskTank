@@ -2330,10 +2330,7 @@ impl World {
                 }
             }
             let (x, y) = (site.at % self.width, site.at / self.width);
-            self.life
-                .field_mut(FieldKind::Nutrient)
-                .add_at_cell(x, y, -s.growth.cost);
-            self.life.version += 1;
+            self.add_to_field(FieldKind::Nutrient, x, y, -s.growth.cost);
             grown += 1;
         }
         grown
@@ -2410,10 +2407,7 @@ impl World {
             state: u16::from(species.0),
         };
         self.mark_changed(x, y);
-        self.life
-            .field_mut(FieldKind::Nutrient)
-            .add_at_cell(x, y, -cost);
-        self.life.version += 1;
+        self.add_to_field(FieldKind::Nutrient, x, y, -cost);
     }
 
     /// Where a stem-form plant can grow: up from every stem tip (and
@@ -3709,7 +3703,7 @@ mod tests {
             (FieldKind::Nutrient, 0.4),
             (FieldKind::Co2, 1.0),
         ] {
-            let field = world.life.field_mut(kind);
+            let field = world.life.field_mut(kind).unwrap();
             for i in 0..field.values().len() {
                 field.set(i, value);
             }

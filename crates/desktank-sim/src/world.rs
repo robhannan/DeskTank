@@ -619,7 +619,8 @@ impl World {
     }
 
     /// A stable 64-bit hash of the size, tick, every cell, the nutrient
-    /// and CO₂ fields, the algae film, the creatures, the plant table and the devices.
+    /// and CO₂ fields, any Full ecosystem fields, the algae film, the
+    /// creatures, the plant table and the devices.
     #[must_use]
     pub fn state_hash(&self) -> u64 {
         let mut h = Fnv64::new();

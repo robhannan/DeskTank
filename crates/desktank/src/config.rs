@@ -10,7 +10,7 @@ use std::time::Duration;
 use desktank_platform::{Coordinates, LocalDateTime, PowerPolicy};
 use desktank_render::UiSize;
 use desktank_sim::daylight::DaylightSchedule;
-use desktank_sim::{MAX_TIME_RATIO, MIN_TIME_RATIO};
+use desktank_sim::{EcosystemMode, MAX_TIME_RATIO, MIN_TIME_RATIO, World};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Deserialize;
 
@@ -77,6 +77,22 @@ pub struct Life {
     pub catch_up: bool,
     /// Life and day/night clock multiplier (1 is real time).
     pub time_ratio: Option<f32>,
+    /// Ecosystem mode override. When absent, keep the tank's mode.
+    pub ecosystem_mode: Option<EcosystemMode>,
+}
+
+impl Life {
+    /// Applies a changed override and reports whether it edited the tank.
+    pub fn apply_ecosystem_mode(self, world: &mut World, previous: Self) -> bool {
+        if let Some(mode) = self.ecosystem_mode
+            && self.ecosystem_mode != previous.ecosystem_mode
+            && world.ecosystem_mode() != mode
+        {
+            world.set_ecosystem_mode(mode);
+            return true;
+        }
+        false
+    }
 }
 
 /// The `[display]` table.
@@ -233,6 +249,7 @@ pub struct CliOverrides {
     pub population_cap: Option<u16>,
     pub catch_up: Option<bool>,
     pub time_ratio: Option<f32>,
+    pub ecosystem_mode: Option<EcosystemMode>,
     pub daylight_schedule: Option<DaylightMode>,
     pub latitude: Option<f64>,
     pub longitude: Option<f64>,
@@ -246,6 +263,7 @@ pub fn merge(mut config: Config, cli: CliOverrides) -> Config {
     config.life.population_cap = cli.population_cap.or(config.life.population_cap);
     config.life.catch_up = cli.catch_up.unwrap_or(config.life.catch_up);
     config.life.time_ratio = cli.time_ratio.or(config.life.time_ratio);
+    config.life.ecosystem_mode = cli.ecosystem_mode.or(config.life.ecosystem_mode);
     config.daylight.schedule = cli.daylight_schedule.unwrap_or(config.daylight.schedule);
     config.daylight.latitude = cli.latitude.or(config.daylight.latitude);
     config.daylight.longitude = cli.longitude.or(config.daylight.longitude);
@@ -497,6 +515,7 @@ mod tests {
                 population_cap: Some(42),
                 catch_up: true,
                 time_ratio: Some(12.5),
+                ecosystem_mode: None,
             }
         );
         assert_eq!(
@@ -679,6 +698,7 @@ mod tests {
                 population_cap: Some(30),
                 catch_up: true,
                 time_ratio: None,
+                ecosystem_mode: None,
             }
         );
         assert!(

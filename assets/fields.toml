@@ -11,6 +11,20 @@ diffusion = 24.0
 # Outgassing at the surface, spread over the whole tank.
 decay = 0.01
 
+# Full-mode fields. These spread with the current and have no sources or
+# sinks yet. Nitrogen compounds start at zero. O₂ and temperature start at
+# the values in replacement water, which are also used for water changes.
+[ecosystem]
+oxygen_equilibrium = 1.0
+ambient_temperature = 24.0
+
+[ecosystem.diffusion]
+ammonia = 16.0
+nitrite = 16.0
+nitrate = 16.0
+o2 = 24.0
+temperature = 16.0
+
 # Light is not diffused: each field cell gets the light left after the
 # field cells above it. `water` is the fraction a field cell of water
 # absorbs, `opaque` the fraction a field cell full of solids, substrate or
@@ -43,8 +57,9 @@ emits = "air_bubble"
 rate = 0.7
 
 # The water change (T6, a tray action): replaces `fraction` of the water,
-# so the nutrient and CO₂ fields lose that fraction, and siphons these
-# materials out of the tank.
+# so the nutrient and CO₂ fields lose that fraction (in Full mode the
+# `[ecosystem]` fields also blend toward their replacement values), and
+# siphons these materials out of the tank.
 [water_change]
 fraction = 0.5
 siphon = ["waste", "detritus", "dead_plant", "sinking_pellet", "bloodworm", "algae_wafer", "brine_shrimp"]

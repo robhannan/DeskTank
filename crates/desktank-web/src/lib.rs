@@ -49,10 +49,10 @@ use desktank_sim::tools::{
     self, AddRefused, Button, Inspection, Outcome, PaletteItem, PalettePath, Tool, Tools,
 };
 use desktank_sim::{
-    CreatureCard, CreatureId, DEFAULT_CREATURE_CAP, DeviceId, FilterSize, MAX_CREATURE_CAP,
-    MaterialTable, Mount, NeedReading, NewTankConfig, PlantStart, RinseKind, Script, Species,
-    TankPreset, World, WorldConfig, catch_up_seconds, cheats, dimensions_cm as sim_dimensions_cm,
-    save,
+    CreatureCard, CreatureId, DEFAULT_CREATURE_CAP, DeviceId, EcosystemMode, FilterSize,
+    MAX_CREATURE_CAP, MaterialTable, Mount, NeedReading, NewTankConfig, PlantStart, RinseKind,
+    Script, Species, TankPreset, World, WorldConfig, catch_up_seconds, cheats,
+    dimensions_cm as sim_dimensions_cm, save,
 };
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -229,11 +229,9 @@ impl WebTank {
         }
         let config = script.world_config(u64::from(seed));
         check_side(side(config.width), side(config.height))?;
-        let mut world = match script.new_tank_config(u64::from(seed)) {
-            Some(tank) => tank.build(),
-            None => World::new(config, builtin()?),
-        }
-        .map_err(|e| e.to_string())?;
+        let mut world = script
+            .build_world(u64::from(seed))
+            .map_err(|e| e.to_string())?;
         script
             .run(&mut world, script.ticks)
             .map_err(|e| e.to_string())?;
@@ -908,6 +906,30 @@ impl WebTank {
     #[must_use]
     pub fn easy_mode(&self) -> bool {
         self.tank.world().easy_mode()
+    }
+
+    /// The tank's saved ecosystem mode, `"simple"` or `"full"`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = ecosystemMode))]
+    #[must_use]
+    pub fn ecosystem_mode(&self) -> String {
+        self.tank.world().ecosystem_mode().name().to_owned()
+    }
+
+    /// Sets the ecosystem mode and marks the tank dirty if it changes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message unless `mode` is `"simple"` or `"full"`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setEcosystemMode))]
+    pub fn set_ecosystem_mode(&mut self, mode: &str) -> Result<(), String> {
+        let mode = EcosystemMode::from_name(mode)
+            .ok_or_else(|| format!("unknown ecosystem mode {mode:?}; expected simple or full"))?;
+        let world = self.tank.world_mut();
+        if world.ecosystem_mode() != mode {
+            world.set_ecosystem_mode(mode);
+            self.dirty = true;
+        }
+        Ok(())
     }
 
     /// Sets the life-time multiplier (1 is real time), clamped to the sim's

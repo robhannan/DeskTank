@@ -25,7 +25,8 @@ const TANK: &str = "main";
 /// The saved tank and when it was last written.
 pub struct Persistence {
     store: SaveStore,
-    /// The world tick last saved (or loaded): nothing to save until it moves.
+    /// The world tick last saved (or loaded), cleared when a paused edit
+    /// requires a save.
     saved_tick: Option<u64>,
     next_autosave: Instant,
 }
@@ -91,6 +92,12 @@ impl Persistence {
     /// Whether this process owns the tank.
     pub fn owns(&self) -> bool {
         self.store.owns()
+    }
+
+    /// Includes an edit made without advancing the simulation in the next
+    /// save. Keep it pending if writing fails.
+    pub fn mark_changed(&mut self) {
+        self.saved_tick = None;
     }
 
     /// Saves if the autosave is due and the world moved on.
@@ -255,6 +262,31 @@ mod tests {
         let (loaded, latest) = p.load().unwrap();
         assert_ne!(latest, original);
         assert_eq!(loaded.tick_count(), w.tick_count());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn saves_ecosystem_mode_edits_while_paused() {
+        use desktank_sim::{EcosystemMode, FieldKind};
+
+        let dir = temp("ecosystem-mode");
+        let mut p = Persistence::open(Some(dir.clone())).unwrap();
+        let mut tank = world(1);
+        tank.set_ecosystem_mode(EcosystemMode::Full);
+        tank.add_to_field(FieldKind::Ammonia, 0, 0, 1.0);
+        p.save(&tank, "test");
+
+        let (mut tank, original) = p.load().unwrap();
+        tank.set_ecosystem_mode(EcosystemMode::Simple);
+        p.mark_changed();
+        tank.set_ecosystem_mode(EcosystemMode::Full);
+        p.mark_changed();
+        p.save(&tank, "test");
+
+        let (loaded, latest) = p.load().unwrap();
+        assert_ne!(latest, original);
+        assert_eq!(loaded.ecosystem_mode(), EcosystemMode::Full);
+        assert_eq!(loaded.state_hash(), tank.state_hash());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

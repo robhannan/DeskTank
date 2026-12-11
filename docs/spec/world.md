@@ -25,7 +25,7 @@
   - CO₂;
   - light;
   - water current from the filters' nozzles ([devices](devices.md));
-  - in full ecosystem mode, also ammonia, nitrate, O₂ and temperature.
+  - in Full ecosystem mode, also ammonia, nitrite, nitrate, O₂ and temperature.
 - **Chunks.** The grid is split into 64×64-cell chunks, and each chunk
   is awake or asleep.
   - A chunk is **awake** if any cell in it moved or changed during the
@@ -93,8 +93,11 @@
   field cell gets the light left after the field cells above it (water
   absorbs a fraction per field cell, opaque cells block in proportion to
   how full the field cell is), recounted only where cells changed.
-  Constants live in `assets/fields.toml`. The state hash includes the
-  nutrient and CO₂ fields.
+  Full mode allocates five more grids at the same resolution and steps
+  them on the same schedule with diffusion and current advection. Field
+  updates let material chunks sleep. Constants live in `assets/fields.toml`.
+  The state hash includes nutrient and CO₂ in both modes and the five
+  additional fields in Full mode.
 - **Devices** (*T5*, placeables). The **bubbler** releases a bubble from
   each top cell with water above at a configured rate; to keep the water
   level (a bubble pops into air), each release turns the first air cell
@@ -371,6 +374,14 @@ target computes the same bits.
   - A single **water quality** score falls with waste and rises with
     plants and water changes. "Water change" is a tray action.
 - **Full mode** (optional):
+  - ammonia, nitrite and nitrate start at zero. O₂ starts at surface
+    equilibrium and temperature at ambient. A water change dilutes the
+    nitrogen compounds and blends O₂ and temperature toward their starting
+    values. Version 29 saves store the mode and fields. Older saves load in
+    Simple mode.
+
+  Planned chemistry and equipment:
+
   - a nitrogen cycle: waste becomes ammonia, bacteria colonies on the
     substrate and filter turn it into nitrite and then nitrate, and
     plants absorb ammonia and nitrate;

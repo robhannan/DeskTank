@@ -1939,6 +1939,25 @@ fn new_tank_clamps_cap_and_time_ratio_and_saves_them() {
 }
 
 #[test]
+fn ecosystem_mode_bindings_apply_to_scripts_and_saves() {
+    let mut t = paused();
+    assert_eq!(t.ecosystem_mode(), "simple");
+    assert!(t.set_ecosystem_mode("unknown").is_err());
+    t.set_ecosystem_mode("simple").unwrap();
+    assert!(!t.save_needed());
+    t.set_ecosystem_mode("full").unwrap();
+    assert!(t.save_needed());
+    let mut loaded = WebTank::from_save(&t.export_save(), 512, 288).unwrap();
+    assert_eq!(loaded.ecosystem_mode(), "full");
+    assert!(loaded.set_field_overlay("ammonia").is_err());
+    loaded.set_field_overlay("nutrient").unwrap();
+    loaded.set_ecosystem_mode("simple").unwrap();
+    assert_eq!(loaded.ecosystem_mode(), "simple");
+    let scripted = WebTank::from_script("[world]\necosystem_mode = 'full'", 1, 512, 288).unwrap();
+    assert_eq!(scripted.ecosystem_mode(), "full");
+}
+
+#[test]
 fn time_ratio_is_set_clamped_and_marks_dirty() {
     let mut t = paused();
     assert!((t.time_ratio() - 1.0).abs() < f32::EPSILON);

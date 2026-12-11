@@ -243,6 +243,24 @@ struct DiffusingDef {
     decay: f32,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FullFieldsDef {
+    oxygen_equilibrium: f32,
+    ambient_temperature: f32,
+    diffusion: FullDiffusionDef,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FullDiffusionDef {
+    ammonia: f32,
+    nitrite: f32,
+    nitrate: f32,
+    o2: f32,
+    temperature: f32,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LightDef {
@@ -355,6 +373,7 @@ struct AlgaeDef {
 struct FieldsFile {
     nutrient: DiffusingDef,
     co2: DiffusingDef,
+    ecosystem: Option<FullFieldsDef>,
     light: LightDef,
     current: CurrentDef,
     bubbler: BubblerDef,
@@ -585,6 +604,14 @@ pub struct Diffusing {
     pub decay: f32,
 }
 
+/// Full-mode settings, in `FieldKind::FULL` order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FullFieldsConfig {
+    pub diffusion: [f32; FieldKind::FULL.len()],
+    /// Initial concentrations and replacement-water values.
+    pub replacement: [f32; FieldKind::FULL.len()],
+}
+
 /// How light falls through the tank.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LightConfig {
@@ -697,6 +724,7 @@ pub struct Ecology {
     pub nutrient: Diffusing,
     /// CO₂ field constants.
     pub co2: Diffusing,
+    pub(crate) full: FullFieldsConfig,
     /// Light settings.
     pub light: LightConfig,
     /// The filter outlet's current.
@@ -760,12 +788,14 @@ impl Ecology {
             file: "fields",
             source,
         })?;
+        let current = current(&f.current, materials, strict)?;
         let mut eco = Self {
             behaviour: vec![Behaviour::default(); 256],
             nutrient: diffusing("nutrient", f.nutrient)?,
             co2: diffusing("co2", f.co2)?,
+            full: full_fields(f.ecosystem, f.nutrient.diffusion, current.speed)?,
             light: light(f.light)?,
-            current: current(&f.current, materials, strict)?,
+            current,
             bubbler: bubbler(&f.bubbler, materials, strict)?,
             spawns: Vec::new(),
             water_change: water_change(&f.water_change, materials, strict)?,
@@ -1329,6 +1359,65 @@ fn diffusing(name: &'static str, d: DiffusingDef) -> Result<Diffusing, EcologyEr
     Ok(Diffusing {
         diffusion: d.diffusion,
         decay: d.decay,
+    })
+}
+
+fn full_fields(
+    def: Option<FullFieldsDef>,
+    nutrient_diffusion: f32,
+    current_speed: f32,
+) -> Result<FullFieldsConfig, EcologyError> {
+    let legacy = def.is_none();
+    let def = if let Some(def) = def {
+        def
+    } else {
+        #[derive(Deserialize)]
+        struct BuiltinEcosystem {
+            ecosystem: FullFieldsDef,
+        }
+        toml::from_str::<BuiltinEcosystem>(FIELDS)
+            .map_err(|source| EcologyError::Parse {
+                file: "fields",
+                source,
+            })?
+            .ecosystem
+    };
+    let diffusion = if legacy {
+        // Older custom files already have a stable diffusion/current pair.
+        [nutrient_diffusion; FieldKind::FULL.len()]
+    } else {
+        let d = def.diffusion;
+        let diffusion = [d.ammonia, d.nitrite, d.nitrate, d.o2, d.temperature];
+        for (kind, d) in FieldKind::FULL.into_iter().zip(diffusion) {
+            let what = || format!("field {}", kind.name());
+            if !(0.0..=MAX_DIFFUSION).contains(&d) {
+                return Err(invalid(&what, "diffusion must be within 0..=80 cells²/s"));
+            }
+            if !stable(d, current_speed) {
+                return Err(invalid(
+                    &what,
+                    "diffusion and current speed together are too fast to step stably",
+                ));
+            }
+        }
+        diffusion
+    };
+    let replacement = [
+        0.0,
+        0.0,
+        0.0,
+        def.oxygen_equilibrium,
+        def.ambient_temperature,
+    ];
+    if !replacement.iter().all(|v| v.is_finite() && *v >= 0.0) {
+        return Err(invalid(
+            &|| "ecosystem".to_owned(),
+            "oxygen equilibrium and ambient temperature must be finite and >= 0",
+        ));
+    }
+    Ok(FullFieldsConfig {
+        diffusion,
+        replacement,
     })
 }
 
