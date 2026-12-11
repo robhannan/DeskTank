@@ -1679,6 +1679,37 @@ mod tests {
     }
 
     #[test]
+    fn a_fields_file_without_co2_rates_inherits_the_builtin_ones() {
+        let t = MaterialTable::builtin().unwrap();
+        let fields = FIELDS.replace("\r\n", "\n");
+        let (head, rest) = fields.split_once("\n[ecosystem.co2]\n").unwrap();
+        let (_, tail) = rest.split_once("# Light is not diffused").unwrap();
+        let without = format!("{head}# Light is not diffused{tail}");
+        assert!(!without.contains("\n[ecosystem.co2]\n"));
+        let inherited = Ecology::from_toml("", &without, &t, true).unwrap();
+        let builtin = Ecology::builtin(&t).unwrap();
+        assert_eq!(inherited.full.co2, builtin.full.co2);
+    }
+
+    #[test]
+    fn out_of_range_co2_rates_are_rejected() {
+        let t = MaterialTable::builtin().unwrap();
+        let fields = FIELDS.replace("\r\n", "\n");
+        for (from, to) in [
+            ("photosynthesis = 0.003", "photosynthesis = -0.1"),
+            (
+                "creature_respiration = 0.00035",
+                "creature_respiration = 2.0",
+            ),
+            ("surface_equilibrium = 0.05", "surface_equilibrium = -1.0"),
+        ] {
+            assert!(fields.contains(from), "{from}");
+            let bad = fields.replacen(from, to, 1);
+            assert!(Ecology::from_toml("", &bad, &t, true).is_err(), "{to}");
+        }
+    }
+
+    #[test]
     fn nth_root_matches_powf_and_is_exact_at_the_ends() {
         for a in [0.999_f64, 0.75, 0.5, 0.1, 1e-3, 1e-9] {
             let want = a.powf(1.0 / 20.0);
