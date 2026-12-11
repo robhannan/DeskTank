@@ -492,6 +492,7 @@ mod macos {
         tank.set_overlay_water_alpha(Some(settings.overlay.tint));
         let life = settings.life;
         let world = tank.world_mut();
+        life.apply_ecosystem_mode(world, previous_life);
         if let Some(ratio) = life.time_ratio
             && life.time_ratio != previous_life.time_ratio
         {

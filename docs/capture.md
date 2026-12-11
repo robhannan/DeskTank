@@ -36,6 +36,7 @@ frame_every = 2    # ticks between frames when capturing several (default 1)
 width = 160        # grid size in cells (default 160×90)
 height = 90
 water_level = 0.96 # fraction of the height, from the floor (default 0.96)
+ecosystem_mode = "full" # "simple" by default
 starter = true     # lay out the seeded starter scene first (default false)
 preset = "nature"  # or build a New Tank preset: "nature", "iwagumi", "dutch", "artificial" or
                    # "empty" (default: none; an unknown id is an error, as is `starter` too).

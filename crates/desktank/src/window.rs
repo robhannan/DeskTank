@@ -1318,6 +1318,7 @@ fn apply_life(world: &mut World, life: Life, previous: Life) {
     {
         world.set_time_ratio(ratio);
     }
+    life.apply_ecosystem_mode(world, previous);
     if let Some(easy) = life.easy_mode
         && life.easy_mode != previous.easy_mode
     {
