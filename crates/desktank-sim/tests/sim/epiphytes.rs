@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::top_lit;
 use desktank_sim::plants::plant_position;
 use desktank_sim::{
     Brush, MaterialId, MaterialTable, Part, PlantInfo, PlantSpeciesId, Propagule, Rect, World,
@@ -27,7 +28,7 @@ fn table() -> MaterialTable {
 }
 
 fn tank(width: usize, height: usize, seed: u64, water_level: f32) -> World {
-    World::new(
+    top_lit::world(
         WorldConfig {
             width,
             height,
@@ -36,7 +37,6 @@ fn tank(width: usize, height: usize, seed: u64, water_level: f32) -> World {
         },
         table(),
     )
-    .unwrap()
 }
 
 fn id(w: &World, name: &str) -> MaterialId {
@@ -192,6 +192,7 @@ fn epiphytes_grow_on_rock_and_driftwood_and_never_on_substrate() {
 
 #[test]
 fn epiphyte_falls_off_when_support_is_removed_or_body_moves_away() {
+    let _top = top_lit::guard();
     let mut w = tank(160, 100, 21, 0.9);
     let soil = id(&w, "aquasoil");
     let rock = id(&w, "rock");
@@ -447,6 +448,7 @@ fn branching_stem_grows_side_shoots_and_trails_along_the_surface() {
 
 #[test]
 fn mature_seeding_plant_drops_seeds_that_can_germinate() {
+    let _top = top_lit::guard();
     let mut w = tank(120, 90, 51, 0.9);
     let soil = id(&w, "aquasoil");
     let seed_mat = id(&w, "seed");

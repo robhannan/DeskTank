@@ -14,6 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::top_lit;
 use desktank_sim::{
     Brush, FieldKind, MaterialId, MaterialTable, PlantInfo, PlantSpeciesId, Rect, World,
     WorldConfig, save,
@@ -33,7 +34,7 @@ fn table() -> MaterialTable {
 
 /// A tank with a flat aquasoil bed, filled to `water_level`.
 fn tank(seed: u64, water_level: f32) -> World {
-    let mut w = World::new(
+    let mut w = top_lit::world(
         WorldConfig {
             width: WIDTH,
             height: HEIGHT,
@@ -41,8 +42,7 @@ fn tank(seed: u64, water_level: f32) -> World {
             water_level,
         },
         table(),
-    )
-    .unwrap();
+    );
     let soil = id(&w, "aquasoil");
     w.fill_rect(rect(0, FLOOR, WIDTH, HEIGHT), soil, Brush::Replace)
         .unwrap();
@@ -398,6 +398,7 @@ fn lotus(seed: u64, minutes: u32) -> World {
 
 #[test]
 fn a_tiger_lotus_spreads_leaf_pads_and_floats_some_on_the_surface() {
+    let _top = top_lit::guard();
     let mut w = lotus(1, 0);
     let s = species(&w, "tiger_lotus");
     let f = w

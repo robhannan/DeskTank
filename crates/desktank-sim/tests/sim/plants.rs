@@ -6,6 +6,7 @@
     clippy::cast_sign_loss
 )]
 
+use super::top_lit;
 use desktank_sim::{
     Brush, FieldKind, LIFE_DAY_SECONDS, LIFE_DAY_TICKS, MaterialId, MaterialTable, Propagule,
     RANDOM_TICK_BUDGET, Rect, World, WorldConfig, save,
@@ -20,7 +21,7 @@ const N: usize = 150;
 const MINUTE: u32 = 1200;
 
 fn world(width: usize, height: usize, seed: u64) -> World {
-    World::new(
+    top_lit::world(
         WorldConfig {
             width,
             height,
@@ -29,7 +30,6 @@ fn world(width: usize, height: usize, seed: u64) -> World {
         },
         MaterialTable::builtin().unwrap(),
     )
-    .unwrap()
 }
 
 fn id(w: &World, name: &str) -> MaterialId {
@@ -67,6 +67,7 @@ fn planted(seed: u64, substrate: &str, bed: usize, x: i64) -> World {
 
 #[test]
 fn a_fed_and_lit_plant_grows_at_least_n_cells_in_10_minutes() {
+    let _top = top_lit::guard();
     for seed in 0..3 {
         let mut w = planted(seed, "aquasoil", 12, 80);
         run(&mut w, 10 * MINUTE);
@@ -82,6 +83,7 @@ fn a_fed_and_lit_plant_grows_at_least_n_cells_in_10_minutes() {
 
 #[test]
 fn unsuitable_cuttings_rot_within_one_day() {
+    let _top = top_lit::guard();
     for (name, method, substrate, shaded) in [
         ("hygrophila", Propagule::Cuttings, "sand", false),
         ("hygrophila", Propagule::Cuttings, "aquasoil", true),
@@ -130,6 +132,7 @@ fn unsuitable_cuttings_rot_within_one_day() {
 
 #[test]
 fn suitable_unrooted_cuttings_do_not_age() {
+    let _top = top_lit::guard();
     let mut w = world(48, 48, 3);
     let aquasoil = id(&w, "aquasoil");
     w.fill_rect(rect(0, 40, 48, 48), aquasoil, Brush::Replace)
@@ -237,6 +240,7 @@ fn lid(w: &mut World) {
 
 #[test]
 fn plants_wilt_without_light() {
+    let _top = top_lit::guard();
     let mut w = planted(2, "aquasoil", 12, 80);
     run(&mut w, 10 * MINUTE);
     let grown = count(&w, &["stem", "leaf"]);
@@ -255,6 +259,7 @@ fn plants_wilt_without_light() {
 
 #[test]
 fn plants_wilt_without_nutrients() {
+    let _top = top_lit::guard();
     let mut w = planted(3, "aquasoil", 12, 80);
     run(&mut w, 10 * MINUTE);
     let grown = count(&w, PLANT);
@@ -305,6 +310,7 @@ fn co2_speeds_growth() {
 
 #[test]
 fn moss_grows_over_rock_and_unattached_moss_falls_off() {
+    let _top = top_lit::guard();
     // T6b: moss is the java_moss species; its cuttings root where they
     // land on rock or wood, and its cells are plant stems.
     let mut w = world(160, 120, 5);

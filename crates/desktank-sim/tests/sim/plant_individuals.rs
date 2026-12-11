@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::top_lit;
 use desktank_sim::tools::{Button, Inspection, Outcome, PaletteItem, Tool, Tools};
 use desktank_sim::{
     Brush, Factor, FieldKind, Limit, MaterialId, MaterialTable, PlantId, PlantSpeciesId, Propagule,
@@ -21,7 +22,7 @@ use desktank_sim::{
 const MINUTE: u32 = 1200;
 
 fn world(width: usize, height: usize, seed: u64) -> World {
-    World::new(
+    top_lit::world(
         WorldConfig {
             width,
             height,
@@ -30,7 +31,6 @@ fn world(width: usize, height: usize, seed: u64) -> World {
         },
         MaterialTable::builtin().unwrap(),
     )
-    .unwrap()
 }
 
 fn id(w: &World, name: &str) -> MaterialId {
@@ -117,6 +117,7 @@ fn plant_of(w: &World, s: PlantSpeciesId) -> Vec<desktank_sim::PlantInfo> {
 
 #[test]
 fn two_touching_plants_of_one_species_keep_separate_ids_sizes_and_health() {
+    let _top = top_lit::guard();
     let mut w = bedded(64, 8, 1);
     let hyg = species(&w, "hygrophila");
     // Stems 7 columns apart: their 3-cell leaves meet between them. The
@@ -188,6 +189,7 @@ fn compete(rows: usize, seed: u64) -> (u32, u32, Limit) {
 
 #[test]
 fn rotala_outgrows_hygrophila_in_strong_light_and_loses_in_weak_light() {
+    let _top = top_lit::guard();
     // Measured (seeds 0–1): open tank, light 0.73–0.91 over the plants,
     // rotala 147 cells, hygrophila 94–102; under a 5-row rock lid, light
     // 0.39–0.42, rotala 33, hygrophila 159–161.
@@ -208,6 +210,7 @@ fn rotala_outgrows_hygrophila_in_strong_light_and_loses_in_weak_light() {
 
 #[test]
 fn scooping_through_a_stem_makes_a_fragment_or_dead_plant_matter_by_species() {
+    let _top = top_lit::guard();
     let mut w = bedded(64, 8, 2);
     let (hyg, rotala) = (species(&w, "hygrophila"), species(&w, "rotala"));
     w.paint_plant(40, 30, 0, hyg, Propagule::Cuttings).unwrap();
@@ -324,6 +327,7 @@ fn a_starving_plants_tint_changes_without_waking_a_chunk_or_rewriting_cells() {
 
 #[test]
 fn low_health_drops_the_oldest_leaves_first_then_the_plant_dies() {
+    let _top = top_lit::guard();
     let mut w = grown_and_asleep(4);
     let plant = w.plants().next().unwrap();
     let leaf = id(&w, "leaf");
@@ -372,6 +376,7 @@ fn low_health_drops_the_oldest_leaves_first_then_the_plant_dies() {
 
 #[test]
 fn the_population_cap_holds() {
+    let _top = top_lit::guard();
     let mut w = bedded(64, 8, 5);
     w.set_plant_cap(3);
     let hyg = species(&w, "hygrophila");
@@ -498,6 +503,7 @@ fn a_plant_slot_pours_the_propagule_picked_within_its_species() {
 
 #[test]
 fn hygrophila_seeds_pour_from_the_plants_slot_and_germinate() {
+    let _top = top_lit::guard();
     let mut w = bedded(64, 8, 10);
     let hyg = species(&w, "hygrophila");
     let mut tools = Tools::new(id(&w, "sand"));
@@ -518,6 +524,7 @@ fn hygrophila_seeds_pour_from_the_plants_slot_and_germinate() {
 
 #[test]
 fn water_quality_counts_plant_cells_from_the_table() {
+    let _top = top_lit::guard();
     let mut w = bedded(64, 8, 8);
     let hyg = species(&w, "hygrophila");
     w.paint_plant(50, 30, 0, hyg, Propagule::Cuttings).unwrap();
@@ -584,6 +591,7 @@ fn grow_alone(names: &[&str], rows: usize, seed: u64) -> Vec<(u32, Limit)> {
 
 #[test]
 fn ludwigia_cabomba_and_bacopa_grow_by_their_care() {
+    let _top = top_lit::guard();
     // Measured (seeds 0–1, cells after 10 minutes): open tank, ludwigia
     // 135–136, cabomba 218–225, bacopa 104; under a 5-row rock lid
     // (light about 0.4), ludwigia 110, cabomba 66–67, bacopa 99–100.
@@ -679,6 +687,7 @@ fn aged_cuttings_root_as_their_original_species() {
 
 #[test]
 fn aged_and_fresh_marimo_fragments_join_one_ball() {
+    let _top = top_lit::guard();
     let mut w = world(48, 48, 9);
     let sand = id(&w, "sand");
     w.fill_rect(rect(0, 40, 48, 48), sand, Brush::Replace)
@@ -714,6 +723,7 @@ fn aged_and_fresh_marimo_fragments_join_one_ball() {
 /// a stemless piece the tidy kills, breaking the one-piece promise).
 #[test]
 fn dropped_leaves_take_their_upper_cells_with_them() {
+    let _top = top_lit::guard();
     let mut w = grown_and_asleep(4);
     let leaf = id(&w, "leaf");
     let orphans = |w: &World| -> usize {

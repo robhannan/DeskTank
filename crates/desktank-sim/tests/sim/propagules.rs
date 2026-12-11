@@ -12,6 +12,7 @@
 
 use std::collections::BTreeMap;
 
+use super::top_lit;
 use desktank_sim::tools::{Button, Outcome, PaletteItem, Tool, Tools};
 use desktank_sim::{
     Brush, MaterialId, MaterialTable, Part, PlantId, PlantInfo, PlantSpeciesId, Propagule, Rect,
@@ -22,7 +23,7 @@ use desktank_sim::{
 const MINUTE: u32 = 1200;
 
 fn world(width: usize, height: usize, seed: u64) -> World {
-    World::new(
+    top_lit::world(
         WorldConfig {
             width,
             height,
@@ -31,7 +32,6 @@ fn world(width: usize, height: usize, seed: u64) -> World {
         },
         MaterialTable::builtin().unwrap(),
     )
-    .unwrap()
 }
 
 /// A 160-wide tank `height` rows tall with an aquasoil bed `bed` rows deep.
@@ -190,6 +190,7 @@ fn stem_cuttings_and_fragments_have_distinct_starter_shapes() {
 
 #[test]
 fn a_placed_cutting_sinks_roots_and_grows_like_any_plant() {
+    let _top = top_lit::guard();
     let mut w = bedded(64, 8, 5);
     let hyg = species(&w, "hygrophila");
     let plant = place(&mut w, 80, 20, "hygrophila", Propagule::Cuttings);
@@ -325,6 +326,7 @@ fn epiphyte_and_moss_pieces_sink_onto_rock_and_cling() {
 
 #[test]
 fn a_piece_cut_off_by_the_scoop_is_loose_sinks_and_roots_or_rots() {
+    let _top = top_lit::guard();
     let mut w = bedded(64, 8, 12);
     let hyg = species(&w, "hygrophila");
     w.paint_plant(80, 30, 0, hyg, Propagule::Cuttings).unwrap();
@@ -485,8 +487,9 @@ fn saves_with_drifting_pieces_round_trip_and_replay_exactly() {
     place(&mut w, 100, 8, "amazon_sword", Propagule::Runners);
     place(&mut w, 120, 14, "java_moss", Propagule::Fragments);
     // A legacy powder cutting too.
-    let hyg = species(&w, "hygrophila");
-    w.paint_plant(20, 20, 0, hyg, Propagule::Cuttings).unwrap();
+    let rotala = species(&w, "rotala");
+    w.paint_plant(20, 20, 0, rotala, Propagule::Cuttings)
+        .unwrap();
     run(&mut w, 15);
     let loose = w.plants().filter(|p| w.plant_unrooted(p.id)).count();
     assert!(loose >= 3, "{loose} loose pieces");
@@ -511,6 +514,7 @@ fn saves_with_drifting_pieces_round_trip_and_replay_exactly() {
 
 #[test]
 fn legacy_powder_cuttings_still_root_and_rot() {
+    let _top = top_lit::guard();
     let mut w = bedded(64, 8, 17);
     let hyg = species(&w, "hygrophila");
     w.paint_plant(80, 40, 1, hyg, Propagule::Cuttings).unwrap();

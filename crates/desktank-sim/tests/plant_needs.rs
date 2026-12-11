@@ -7,22 +7,41 @@
 )]
 
 use desktank_sim::{
-    Brush, Factor, FieldKind, Limit, MaterialTable, Need, NeedLevel, NeedReading, PlantId,
+    Brush, Ecology, Factor, FieldKind, Limit, MaterialTable, Need, NeedLevel, NeedReading, PlantId,
     PlantSpeciesId, Propagule, Rect, World, WorldConfig,
 };
 
 const MINUTE: u32 = 1200;
+const FIELDS: &str = include_str!("../../../assets/fields.toml");
+const REACTIONS: &str = include_str!("../../../assets/reactions.toml");
 
 /// A 160-wide tank with an aquasoil bed 6 rows deep.
 fn tank(height: usize, seed: u64) -> World {
-    let mut w = World::new(
+    let materials = MaterialTable::builtin().unwrap();
+    let ecology = Ecology::builtin_for(&materials).unwrap();
+    tank_with(height, seed, materials, ecology)
+}
+
+/// The same tank with no light through its side panes, so a lid over it
+/// shades what is below it, as the lid tests mean (#647: the panes light
+/// the water under a lid).
+fn top_lit_tank(height: usize, seed: u64) -> World {
+    let materials = MaterialTable::builtin().unwrap();
+    let fields = FIELDS.replace("side = 0.4", "side = 0.0");
+    let ecology = Ecology::from_toml(REACTIONS, &fields, &materials, false).unwrap();
+    tank_with(height, seed, materials, ecology)
+}
+
+fn tank_with(height: usize, seed: u64, materials: MaterialTable, ecology: Ecology) -> World {
+    let mut w = World::with_ecology(
         WorldConfig {
             width: 160,
             height,
             seed,
             water_level: 0.95,
         },
-        MaterialTable::builtin().unwrap(),
+        materials,
+        ecology,
     )
     .unwrap();
     let soil = w.materials().id("aquasoil").unwrap();
@@ -128,7 +147,7 @@ fn the_reading_the_limit_names_is_the_lowest() {
 #[test]
 fn dimming_the_light_lowers_the_light_reading_only() {
     let grow = |rows: usize| {
-        let mut w = tank(48, 1);
+        let mut w = top_lit_tank(48, 1);
         if rows > 0 {
             lid(&mut w, 0, 160, rows);
         }
@@ -202,7 +221,7 @@ fn changing_co2_and_nutrients_moves_their_readings_at_once() {
 
 #[test]
 fn two_plants_read_their_own_conditions() {
-    let mut w = tank(48, 4);
+    let mut w = top_lit_tank(48, 4);
     let cabomba = species(&w, "cabomba");
     w.paint_plant(40, 30, 0, cabomba, Propagule::Cuttings)
         .unwrap();

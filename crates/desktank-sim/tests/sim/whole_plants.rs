@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 
+use super::top_lit;
 use desktank_sim::plants::{Form, plant_position};
 use desktank_sim::tools::{Button, Outcome, PaletteItem, Tool, Tools};
 use desktank_sim::{
@@ -30,7 +31,7 @@ const MINUTE: u32 = 1200;
 
 /// A tank with an aquasoil bed and a rock block on it.
 fn tank(seed: u64) -> World {
-    let mut w = World::new(
+    let mut w = top_lit::world(
         WorldConfig {
             width: WIDTH,
             height: HEIGHT,
@@ -38,8 +39,7 @@ fn tank(seed: u64) -> World {
             water_level: 0.95,
         },
         MaterialTable::builtin().unwrap(),
-    )
-    .unwrap();
+    );
     let soil = id(&w, "aquasoil");
     let rock = id(&w, "rock");
     w.fill_rect(rect(0, BED, WIDTH, HEIGHT), soil, Brush::Replace)
@@ -781,6 +781,7 @@ fn stem_plants_taper_to_their_own_tip_and_broad_leaves_have_upper_cells() {
 /// their depth below the tip allows and lengthen as the tip moves up.
 #[test]
 fn a_growing_stem_tapers_and_its_lower_leaves_lengthen() {
+    let _top = top_lit::guard();
     let mut w = tank(3);
     let (x, y) = spot(&w, "hygrophila");
     let plant = place(&mut w, "hygrophila", PlantStage::Juvenile, x, y, false);

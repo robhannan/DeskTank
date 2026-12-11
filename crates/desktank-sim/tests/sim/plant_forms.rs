@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use super::top_lit;
 use desktank_sim::{
     Brush, MaterialId, MaterialTable, PlantInfo, PlantSpeciesId, Propagule, Rect, World,
     WorldConfig, save,
@@ -27,7 +28,7 @@ fn table() -> MaterialTable {
 
 /// A tank with a flat aquasoil bed.
 fn bedded(seed: u64) -> World {
-    let mut w = World::new(
+    let mut w = top_lit::world(
         WorldConfig {
             width: WIDTH,
             height: HEIGHT,
@@ -35,8 +36,7 @@ fn bedded(seed: u64) -> World {
             water_level: 0.95,
         },
         table(),
-    )
-    .unwrap();
+    );
     let soil = id(&w, "aquasoil");
     w.fill_rect(rect(0, SURFACE, WIDTH, HEIGHT), soil, Brush::Replace)
         .unwrap();
@@ -111,6 +111,7 @@ fn of_species(w: &World, s: PlantSpeciesId) -> Vec<PlantInfo> {
 
 #[test]
 fn a_rosette_grows_a_crown_on_the_substrate_with_blades_above_and_roots_below() {
+    let _top = top_lit::guard();
     for name in ["amazon_sword", "vallisneria", "cryptocoryne"] {
         let mut w = bedded(3);
         plant(&mut w, name, 80);

@@ -4,6 +4,7 @@
 //! rich water stay uncoloured; colouration is saved (format version 8)
 //! and changes the plants version only at its tint steps.
 
+use super::top_lit;
 use desktank_sim::{
     Brush, COLOUR_PER_SECOND, FieldKind, MaterialTable, PEARL_CO2, PEARL_HEALTH, PEARL_LIGHT,
     PEARL_MAX_PER_SECOND, PlantInfo, Propagule, Rect, TICKS_PER_SECOND, World, WorldConfig, save,
@@ -13,7 +14,7 @@ use desktank_sim::{
 /// and a hygrophila on it, plus `tabs` root tabs buried beside them (rich
 /// water).
 fn shallow(tabs: usize) -> World {
-    let mut w = World::new(
+    let mut w = top_lit::world(
         WorldConfig {
             width: 96,
             height: 40,
@@ -21,8 +22,7 @@ fn shallow(tabs: usize) -> World {
             water_level: 0.95,
         },
         MaterialTable::builtin().unwrap(),
-    )
-    .unwrap();
+    );
     let soil = w.materials().id("aquasoil").unwrap();
     w.fill_rect(
         Rect {
@@ -63,6 +63,7 @@ fn run(w: &mut World, seconds: u32) {
 
 #[test]
 fn rotala_colours_in_strong_light_with_lean_water() {
+    let _top = top_lit::guard();
     let mut w = shallow(0);
     run(&mut w, 60);
     let early = plant(&w, "rotala").colour;
@@ -178,6 +179,7 @@ fn count_pearls(w: &mut World, seconds: u32, refill_co2: bool) -> (u64, u64) {
 
 #[test]
 fn pearling_appears_only_above_light_and_co2_thresholds() {
+    let _top = top_lit::guard();
     // Grow healthy plants in a shallow, well-lit tank.
     let mut lit_no_co2 = shallow(0);
     run(&mut lit_no_co2, 120);
@@ -237,7 +239,8 @@ fn pearling_appears_only_above_light_and_co2_thresholds() {
 
 #[test]
 fn pearling_stops_on_unhealthy_plants() {
-    let mut w = World::new(
+    let _top = top_lit::guard();
+    let mut w = top_lit::world(
         WorldConfig {
             width: 96,
             height: 40,
@@ -245,8 +248,7 @@ fn pearling_stops_on_unhealthy_plants() {
             water_level: 0.95,
         },
         MaterialTable::builtin().unwrap(),
-    )
-    .unwrap();
+    );
     let soil = w.materials().id("aquasoil").unwrap();
     w.fill_rect(
         Rect {

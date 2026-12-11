@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 
+use super::top_lit;
 use desktank_sim::{
     Brush, CLOG_FLOW_FLOOR, Device, DeviceId, DeviceKind, MaterialId, MaterialTable, Mount,
     Placeable, Propagule, Rect, RinseKind, Traits, World, WorldConfig, save,
@@ -22,7 +23,7 @@ const PANEL: DeviceKind = DeviceKind::UnderGravelPanel;
 const MINUTE: u32 = 1200;
 
 fn world(width: usize, height: usize, seed: u64, water_level: f32) -> World {
-    World::new(
+    top_lit::world(
         WorldConfig {
             width,
             height,
@@ -31,7 +32,6 @@ fn world(width: usize, height: usize, seed: u64, water_level: f32) -> World {
         },
         MaterialTable::builtin().unwrap(),
     )
-    .unwrap()
 }
 
 fn id(w: &World, name: &str) -> MaterialId {
@@ -470,6 +470,7 @@ fn health_of(w: &World, name: &str, x_range: core::ops::Range<usize>) -> Vec<f32
 
 #[test]
 fn rooted_plants_over_the_plate_decline_while_those_beside_it_and_floaters_stay_healthy() {
+    let _top = top_lit::guard();
     let (mut w, d) = planted_tank(15, true);
     let d = d.unwrap();
     let over = d.x + 8..d.x + 28;

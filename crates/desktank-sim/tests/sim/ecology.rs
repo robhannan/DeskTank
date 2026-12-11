@@ -9,6 +9,7 @@
     clippy::many_single_char_names
 )]
 
+use super::top_lit;
 use desktank_sim::{
     Brush, Ecology, FieldKind, MaterialId, MaterialTable, Placeable, Rect, World, WorldConfig,
 };
@@ -17,7 +18,7 @@ const REACTIONS: &str = include_str!("../../../../assets/reactions.toml");
 const FIELDS: &str = include_str!("../../../../assets/fields.toml");
 
 fn world(width: usize, height: usize, seed: u64, water_level: f32) -> World {
-    World::new(
+    top_lit::world(
         WorldConfig {
             width,
             height,
@@ -26,7 +27,6 @@ fn world(width: usize, height: usize, seed: u64, water_level: f32) -> World {
         },
         MaterialTable::builtin().unwrap(),
     )
-    .unwrap()
 }
 
 fn id(w: &World, name: &str) -> MaterialId {
@@ -660,6 +660,8 @@ fn living_cells_dont_keep_a_settled_tank_awake() {
 
 #[test]
 fn light_falls_with_depth_and_under_cover() {
+    // The light from the top alone: side light (#647) fills a tank this narrow.
+    let _top = top_lit::guard();
     let mut w = world(128, 128, 14, 0.9);
     let rock = id(&w, "rock");
     w.fill_rect(rect(0, 40, 48, 48), rock, Brush::Replace)

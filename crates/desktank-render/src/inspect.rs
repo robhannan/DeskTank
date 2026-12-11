@@ -919,17 +919,25 @@ impl CardLayout {
 mod tests {
     use super::*;
     use crate::font;
-    use desktank_sim::{MaterialTable, WorldConfig};
+    use desktank_sim::{Ecology, MaterialTable, WorldConfig};
 
+    /// A small tank lit from the top alone: the light through the panes
+    /// (#647) would light all of it, and these tests shade plants with lids.
     fn world() -> World {
-        World::new(
+        let materials = MaterialTable::builtin().unwrap();
+        let fields =
+            include_str!("../../../assets/fields.toml").replace("side = 0.4", "side = 0.0");
+        let reactions = include_str!("../../../assets/reactions.toml");
+        let ecology = Ecology::from_toml(reactions, &fields, &materials, false).unwrap();
+        World::with_ecology(
             WorldConfig {
                 width: 160,
                 height: 90,
                 seed: 3,
                 water_level: 0.9,
             },
-            MaterialTable::builtin().unwrap(),
+            materials,
+            ecology,
         )
         .unwrap()
     }

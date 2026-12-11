@@ -3,6 +3,7 @@
 //! stall against plants.
 #![allow(clippy::cast_precision_loss, clippy::many_single_char_names)]
 
+use super::top_lit;
 use desktank_sim::save;
 use desktank_sim::species::Zone;
 use desktank_sim::{
@@ -11,7 +12,7 @@ use desktank_sim::{
 };
 
 fn world(width: usize, height: usize, seed: u64) -> World {
-    World::new(
+    top_lit::world(
         WorldConfig {
             width,
             height,
@@ -20,7 +21,6 @@ fn world(width: usize, height: usize, seed: u64) -> World {
         },
         MaterialTable::builtin().unwrap(),
     )
-    .unwrap()
 }
 
 fn id(w: &World, name: &str) -> MaterialId {
@@ -154,6 +154,7 @@ fn lodged_food_eaten(seed: u64, plant: &str, limit: u32) -> Result<f64, String> 
 
 #[test]
 fn food_lodged_in_a_dense_plant_is_eaten() {
+    let _top = top_lit::guard();
     for (seed, plant) in [
         (1, "hygrophila"),
         (2, "rotala"),
@@ -288,6 +289,7 @@ fn swimmers_never_stall_against_plants() {
 
 #[test]
 fn plant_cells_have_bands_by_part() {
+    let _top = top_lit::guard();
     let stems = thicket(5, "hygrophila");
     let (stem, leaf) = (id(&stems, "stem"), id(&stems, "leaf"));
     let mut spread = std::collections::BTreeSet::new();
@@ -401,6 +403,7 @@ fn a_tank_saved_mid_shift_carries_on_exactly() {
 #[test]
 #[allow(clippy::float_cmp)] // exact: positions and depths in 1/256 cell or band
 fn a_change_of_depth_alone_asks_for_a_frame() {
+    let _top = top_lit::guard();
     let mut still_shifts = 0;
     for x in (40..=80).step_by(8) {
         let mut w = thicket(3, "hygrophila");
