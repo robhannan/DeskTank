@@ -17,7 +17,9 @@ decay = 0.01
 # the values in replacement water, which are also used for water changes.
 [ecosystem]
 oxygen_equilibrium = 1.0
-ambient_temperature = 24.0
+# Room temperature in °C: the baseline the tank exchanges heat with, and the
+# temperature of replacement water.
+ambient_temperature = 22.0
 
 [ecosystem.diffusion]
 ammonia = 16.0
@@ -60,6 +62,19 @@ surface_exchange = 0.025
 agitation_exchange = 0.5
 # Fraction of the local gap to saturation each released bubble closes.
 bubble_exchange = 0.05
+
+# Full-mode temperature. The water exchanges heat with the room through the
+# surface row and the side and bottom walls: each second it closes the given
+# fraction of the gap to `ambient_temperature` above (interior cells follow by
+# diffusion). A heater, a tank-level setting saved with the tank, warms every
+# water cell by `heater_rate` degrees per world second until it reaches the
+# target, and never cools. It is on at `heater_target` °C in a new tank.
+[ecosystem.temperature]
+heater_target = 25.0
+heater_rate = 0.02
+surface_exchange = 0.002
+wall_exchange = 0.001
+bottom_exchange = 0.0005
 
 # Light is not diffused: each field cell gets the light left after the
 # field cells above it. `water` is the fraction a field cell of water

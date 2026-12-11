@@ -12,6 +12,8 @@
 //! height = 90
 //! water_level = 0.96 # fraction of the height (default 0.96)
 //! ecosystem_mode = "full" # "simple" by default
+//! heater = false     # Full mode only; default on
+//! heater_target = 26 # °C, 10 to 35 (default 25)
 //! starter = true     # lay out the starter scene first (default false)
 //! preset = "nature"  # or build a New Tank preset ("nature", "iwagumi", "dutch",
 //!                    # "artificial" or "empty"; default: none); not with `starter`
@@ -82,8 +84,9 @@ use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
 use crate::{
-    BodyId, Brush, Creature, CreatureId, EcosystemMode, FilterSize, MaterialTable, NewTankConfig,
-    Placeable, PlantSpeciesTable, Propagule, TankPreset, World, WorldConfig, WorldError,
+    BodyId, Brush, Creature, CreatureId, EcosystemMode, FilterSize, HEATER_TARGET_RANGE,
+    MaterialTable, NewTankConfig, Placeable, PlantSpeciesTable, Propagule, TankPreset, World,
+    WorldConfig, WorldError,
 };
 
 /// Most creatures one `[[creature]]` entry may add.
@@ -99,6 +102,9 @@ pub enum ScriptError {
     /// `[world]` sets both `starter` and a `preset`.
     #[error("[world] can't set both starter and preset")]
     StarterWithPreset,
+    /// `[world]` sets a heater target outside 10 to 35 °C.
+    #[error("[world] heater_target must be within 10..=35 °C")]
+    BadHeaterTarget,
     /// The TOML didn't parse or has unknown keys.
     #[error("bad script: {0}")]
     Parse(#[from] toml::de::Error),
@@ -228,6 +234,10 @@ pub struct WorldSpec {
     pub water_level: f32,
     /// Which ecosystem fields to simulate.
     pub ecosystem_mode: EcosystemMode,
+    /// Heater on or off (Full mode); `None` keeps the default (on).
+    pub heater: Option<bool>,
+    /// Heater target in °C; `None` keeps the default.
+    pub heater_target: Option<f32>,
     /// Lay out the host's starter scene before the script runs.
     pub starter: bool,
     /// Build the world from this New Tank preset instead of an empty tank.
@@ -260,6 +270,8 @@ impl Default for WorldSpec {
             height: 90,
             water_level: WorldConfig::default().water_level,
             ecosystem_mode: EcosystemMode::default(),
+            heater: None,
+            heater_target: None,
             starter: false,
             preset: None,
             layered: false,
@@ -533,6 +545,13 @@ impl Script {
         if script.world.starter && script.world.preset.is_some() {
             return Err(ScriptError::StarterWithPreset);
         }
+        if script
+            .world
+            .heater_target
+            .is_some_and(|t| !HEATER_TARGET_RANGE.contains(&t))
+        {
+            return Err(ScriptError::BadHeaterTarget);
+        }
         if let Some(p) = script
             .places
             .iter()
@@ -641,6 +660,12 @@ impl Script {
             World::new(self.world_config(seed), materials)?
         };
         world.set_ecosystem_mode(self.world.ecosystem_mode);
+        if let Some(on) = self.world.heater {
+            world.set_heater_on(on);
+        }
+        if let Some(target) = self.world.heater_target {
+            world.set_heater_target(target);
+        }
         Ok(world)
     }
 
