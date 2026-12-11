@@ -296,10 +296,17 @@
   can be read against it. Off by default. `U` toggles it in `window` and
   on the web (`--ruler` starts `window` and `capture` with it on; the
   web also has a "Ruler overlay (cm)" checkbox in Settings, saved with
-  the other settings and restored by Defaults). The host passes it to
-  the renderer (`Tank::set_ruler`). While off it costs nothing, and
+  the other settings and restored by Defaults). Android has a
+  **Ruler overlay (cm)** toggle under **Settings → Debug**. The host passes
+  it to the renderer (`Tank::set_ruler`). While off it costs nothing, and
   changing it only asks for one frame: no pipeline is rebuilt and an
   idle tank still draws no extra frames.
+- **Field overlay.** Tints the tank by the selected field. `F` cycles it
+  in `window`, and the web and Android offer a **Field overlay** choice in
+  Settings (under **Debug** on Android): Off, Nutrients, CO₂, Light, or
+  Water flow. Both Android Debug settings default to off, apply to the
+  app's tank immediately, and are saved across restarts. The screensaver
+  always draws with both overlays off.
 - **Advanced building** (#188, D21). Things are built in one of the eight
   depth bands, and the bands in front of it are ghosted or hidden, so the
   player can scape behind existing structures. Off by default, and only

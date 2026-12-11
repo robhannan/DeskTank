@@ -377,6 +377,7 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
     override fun onResume() {
         super.onResume()
         Native.applyPendingScale(this, token)
+        Native.applyDebugOverlays(this, token)
         Native.started(token, app = true, tour = false, tourCard = false)
         Native.multiWindowMode(token, isInMultiWindowMode)
         settings.resume()

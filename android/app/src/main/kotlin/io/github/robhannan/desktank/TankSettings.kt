@@ -52,6 +52,13 @@ internal class TankSettings(
     private val scaleValues = listOf(0, 2, 4, 6, 8)
     private val backendValues = listOf("auto", "vulkan", "gl")
     private val backendLabels = listOf(R.string.auto, R.string.vulkan, R.string.opengl_es)
+    private val fieldOverlays = listOf(
+        "" to R.string.field_off,
+        "nutrient" to R.string.field_nutrients,
+        "co2" to R.string.field_co2,
+        "light" to R.string.field_light,
+        "flow" to R.string.field_flow,
+    )
     private val uiSizeLabels = listOf(
         R.string.ui_size_small, R.string.ui_size_normal, R.string.ui_size_large, R.string.ui_size_extra_large,
     )
@@ -128,9 +135,9 @@ internal class TankSettings(
             }
             "toggle" -> if (confirmation == null && (value == "0" || value == "1")) {
                 when (key) {
-                    Native.EASY_MODE, Native.OLED -> {
+                    Native.EASY_MODE, Native.OLED, Native.RULER -> {
                         prefs.edit().putBoolean(key, value == "1").apply()
-                        Native.applyLivePreference(activity, key)
+                        Native.applyLivePreference(activity, token, key)
                     }
                     DeskTankDream.KEY_TOUR, DeskTankDream.KEY_TOUR_CARD ->
                         dreamPrefs.edit().putBoolean(key, value == "1").apply()
@@ -157,6 +164,11 @@ internal class TankSettings(
                     Native.BACKEND -> if (confirmation == null) {
                         val next = stepIndex(backendIndex(), step, backendValues.size)
                         prefs.edit().putString(Native.BACKEND, backendValues[next]).apply()
+                    }
+                    Native.FIELD_OVERLAY -> if (confirmation == null) {
+                        val next = stepIndex(fieldIndex(), step, fieldOverlays.size)
+                        prefs.edit().putString(Native.FIELD_OVERLAY, fieldOverlays[next].first).apply()
+                        Native.applyLivePreference(activity, token, key)
                     }
                 }
             }
@@ -233,6 +245,11 @@ internal class TankSettings(
 
     private fun backendIndex() = backendValues.indexOf(prefs.getString(Native.BACKEND, "auto")).coerceAtLeast(0)
 
+    private fun fieldIndex(): Int {
+        val saved = prefs.getString(Native.FIELD_OVERLAY, "")
+        return fieldOverlays.indexOfFirst { it.first == saved }.coerceAtLeast(0)
+    }
+
     private fun stepIndex(index: Int, step: Int, size: Int) = (index + step + size) % size
 
     private fun stepScale(step: Int) {
@@ -298,6 +315,9 @@ internal class TankSettings(
         toggle(DeskTankDream.KEY_TOUR, R.string.screensaver_tour, dreamPrefs, true)
         toggle(DeskTankDream.KEY_TOUR_CARD, R.string.screensaver_tour_card, dreamPrefs, false)
         screensaverRows()
+        row("heading", "debug", R.string.debug)
+        row("choice", Native.FIELD_OVERLAY, R.string.field_overlay, activity.getString(fieldOverlays[fieldIndex()].second))
+        toggle(Native.RULER, R.string.ruler_overlay, prefs, false)
     }
 
     private fun StringBuilder.orientationRow(tall: Boolean) {

@@ -35,6 +35,14 @@
     <string name="opengl_es" translatable="false">OpenGL ES</string>
     <string name="easy_mode">Easy mode</string>
     <string name="oled_mode">OLED mode</string>
+    <string name="debug">Debug</string>
+    <string name="field_overlay">Field overlay</string>
+    <string name="field_off">Off</string>
+    <string name="field_nutrients">Nutrients</string>
+    <string name="field_co2">CO₂</string>
+    <string name="field_light">Light</string>
+    <string name="field_flow">Water flow</string>
+    <string name="ruler_overlay">Ruler overlay (cm)</string>
     <string name="screensaver">Screensaver</string>
     <string name="screensaver_tour">Camera tour</string>
     <string name="screensaver_tour_card">Tour inspect card</string>

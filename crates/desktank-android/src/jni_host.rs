@@ -38,7 +38,7 @@ use crate::persist::{
     start_world,
 };
 use crate::reply::{IntReply, Parked};
-use crate::settings::{self, ModalAction, ModalTouch};
+use crate::settings::{self, DebugOverlays, ModalAction, ModalTouch};
 use crate::touch::{Admission, EdgeFilter, StrokeStart, Touch, TouchAction, TouchEvent};
 use crate::{
     CellScale, Drawable, Event, Grid, HostId, HostKind, Hosts, ROTATION_GRACE, SEED, TankShape,
@@ -119,6 +119,7 @@ enum Callback {
     /// The UI size, as the shim saved it (see [`settings::ui_size`]).
     UiSize(i32),
     EasyMode(bool),
+    DebugOverlays(DebugOverlays),
     NewTank(Replacement, IntReply),
     /// Resolve the Activity's orientation once the save or replacement is ready.
     TankShape(Option<String>, IntReply),
@@ -350,6 +351,7 @@ struct Host {
     ui_size: UiSize,
     /// Keep a loaded world's setting until Kotlin sends the saved preference.
     easy_mode: Option<bool>,
+    debug_overlays: DebugOverlays,
     scale: CellScale,
     /// A replacement requested before a surface has a usable size.
     pending_tank: Parked<(Replacement, IntReply)>,
@@ -439,6 +441,7 @@ impl Host {
             oled: false,
             ui_size: UiSize::default(),
             easy_mode: None,
+            debug_overlays: DebugOverlays::default(),
             scale: settings.scale,
             pending_tank: Parked::default(),
             dream_tour: None,
@@ -496,6 +499,10 @@ impl Host {
             }
             Callback::EasyMode(enabled) => {
                 self.set_easy_mode(enabled);
+                return;
+            }
+            Callback::DebugOverlays(overlays) => {
+                self.set_debug_overlays(overlays);
                 return;
             }
             Callback::NewTank(request, reply) => {
@@ -1301,6 +1308,14 @@ impl Host {
         }
     }
 
+    fn set_debug_overlays(&mut self, overlays: DebugOverlays) {
+        self.debug_overlays = overlays;
+        // A tank without a prepared host picks up the preferences in prepare_active.
+        if let (Some(host), Some(tank)) = (self.drawn, &mut self.tank) {
+            overlays.apply(tank, host.kind);
+        }
+    }
+
     fn request_new_tank(&mut self, id: HostId, request: Replacement, reply: IntReply) {
         // A newer request supersedes a parked one, whose reply reports 0 as it drops.
         drop(self.pending_tank.clear());
@@ -1630,6 +1645,7 @@ impl Host {
             tank.set_inspected(None);
         }
         tank.set_saver_mode(dream);
+        self.debug_overlays.apply(tank, active.kind);
         tank.set_target_size(active.size);
         tank.set_hud_viewport(
             insets,
@@ -2197,6 +2213,27 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_setEasyMode<'loc
     enabled: jboolean,
 ) {
     forward(&mut env, id, Callback::EasyMode(enabled));
+}
+
+/// `Native.setDebugOverlays(id, field, ruler)`: the saved Activity overlays.
+// SAFETY: The package-qualified symbol and JNI argument types match Native.kt.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_setDebugOverlays<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    field: JString<'local>,
+    ruler: jboolean,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        let field = field.try_to_string(env)?;
+        post(Command {
+            id,
+            callback: Callback::DebugOverlays(DebugOverlays::from_preferences(&field, ruler)),
+        });
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>();
 }
 
 /// `Native.setSettingsListener(id, listener)`; null clears the listener.
