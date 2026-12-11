@@ -515,6 +515,8 @@ and bubblers rest on the bed.
     - the device table (version 12, D27; loading version 11 or older
       turns legacy filter outlet cells into internal filters, see
       [devices](devices.md) *Migration*);
+    - the size option for each device (version 28, #618). Earlier saves
+      load all devices as Medium;
     - the surface and glass algae planes, each byte a variety and a
       density (version 17, D28, #369). Older saves replace algae material
       cells with water and start with bare surfaces;

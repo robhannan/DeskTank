@@ -20,6 +20,19 @@ cells. Filters come first (four kinds); the bubbler follows (DV7).
   mount, the nozzle (and later intake) cells, and the art. At most
   `MAX_DEVICES` (16) devices per tank. The state hash includes the
   table.
+- **Sizes.** Internal, sponge and HOB filters come in Small, Medium and
+  Large. Choose a size when placing the filter or resize it at its mount
+  later if the new footprint fits. A resize preserves facing, depth bands,
+  media load, maturity and the intake guard. Medium uses the original art
+  and flow. The other sizes repeat or remove whole rows or columns of cells
+  in both sprite resolutions. The ratio of the selected size's rated L/h to
+  Medium scales jet strength, intake draw and the mechanical and biological
+  capacity of the media. Intake reach in the current field scales with the
+  square root of that ratio. Small and Medium capture particles within one
+  cell of an intake, and Large captures within two. The bubbler, under-gravel
+  filter and panel have a fixed Medium size. Connected panels extend the
+  under-gravel filter's working area. Saves before version 28 load every
+  device as Medium.
 - **Art.** Each kind is a sprite in the house style (D19, [creatures](creatures.md) §2.4): its
   silhouette traced from a reference photo of the real device, then
   shaded (an outline in a dark shade of the local colour, never black,
@@ -81,7 +94,8 @@ cells. Filters come first (four kinds); the bubbler follows (DV7).
   intakes (intrinsically fry-safe; zero intake or bio-maturity work per tick).
 - **Flow** (DV2). The current is a static 2D vector field (`[vx, vy]` in
   cells per second) at 1/8 resolution ([world](world.md) §2.1 *Devices*),
-  rebuilt only when a device is added or removed or when an 8×8 block
+  rebuilt when a filter changes size or crosses a clog threshold, a device
+  is added or removed, or an 8×8 block
   flips between open water and blocked (mostly solid hardscape/substrate/device
   or pure air): each device's nozzle drives a directed jet (`nozzle_dir`)
   and each intake (`intakes`) draws water radially inwards, projected
