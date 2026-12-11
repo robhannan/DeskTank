@@ -30,6 +30,7 @@ mod mixed_tank;
 mod movement;
 mod names;
 mod night;
+mod o2;
 mod ornaments;
 mod plant_appearance;
 mod plant_forms;
