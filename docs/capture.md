@@ -37,6 +37,8 @@ width = 160        # grid size in cells (default 160×90)
 height = 90
 water_level = 0.96 # fraction of the height, from the floor (default 0.96)
 ecosystem_mode = "full" # "simple" by default
+heater = false     # Full mode only (default on)
+heater_target = 26 # °C, 10 to 35 (default 25)
 starter = true     # lay out the seeded starter scene first (default false)
 preset = "nature"  # or build a New Tank preset: "nature", "iwagumi", "dutch", "artificial" or
                    # "empty" (default: none; an unknown id is an error, as is `starter` too).
