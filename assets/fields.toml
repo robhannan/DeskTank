@@ -41,6 +41,26 @@ surface_outgassing = 0.025
 # (0 to 1 per column; a filter jet rarely exceeds 0.2 at the surface).
 agitation_outgassing = 0.5
 
+# Full-mode O₂. The surface and bubblers pull O₂ towards `oxygen_equilibrium`
+# above (saturated water), from either side.
+[ecosystem.o2]
+# Concentration units per world second per mm of the creature's body length.
+creature_respiration = 0.00035
+# Concentration units per world second per living plant cell.
+plant_respiration = 0.00035
+# Production per world second per light-facing plant cell at full light and daylight.
+photosynthesis = 0.003
+# Concentration units per world second per decaying cell of waste, detritus,
+# dead plant matter or uneaten food.
+decay = 0.002
+# Fraction of the gap to saturation closed per second at the surface in calm water.
+surface_exchange = 0.025
+# Additional fraction per second per unit of filter-driven surface agitation
+# (0 to 1 per column; a filter jet rarely exceeds 0.2 at the surface).
+agitation_exchange = 0.5
+# Fraction of the local gap to saturation each released bubble closes.
+bubble_exchange = 0.05
+
 # Light is not diffused: each field cell gets the light left after the
 # field cells above it. `water` is the fraction a field cell of water
 # absorbs, `opaque` the fraction a field cell full of solids, substrate or
