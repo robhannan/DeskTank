@@ -1493,6 +1493,10 @@ impl World {
     /// Full mode: the gap to saturation closes by `bubble_exchange`. It rides
     /// on the release the bubbler already rolled, so it draws no RNG.
     fn aerate_at(&mut self, x: usize, y: usize) {
+        // Simple mode has no O₂ field: leave before copying the settings.
+        if self.life.full_fields.is_none() {
+            return;
+        }
         let cfg = self.life.eco.full;
         let Some(i) = FieldKind::O2.full_index() else {
             return;

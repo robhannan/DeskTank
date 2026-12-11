@@ -1769,14 +1769,26 @@ mod tests {
     fn out_of_range_o2_rates_are_rejected() {
         let t = MaterialTable::builtin().unwrap();
         let fields = FIELDS.replace("\r\n", "\n");
-        for (from, to) in [
-            ("decay = 0.002", "decay = -0.1"),
-            ("surface_exchange = 0.025", "surface_exchange = 1.5"),
-            ("bubble_exchange = 0.05", "bubble_exchange = nan"),
+        for (from, to, key) in [
+            ("decay = 0.002", "decay = -0.1", "decay"),
+            (
+                "surface_exchange = 0.025",
+                "surface_exchange = 1.5",
+                "surface_exchange",
+            ),
+            (
+                "bubble_exchange = 0.05",
+                "bubble_exchange = nan",
+                "bubble_exchange",
+            ),
         ] {
             assert!(fields.contains(from), "{from}");
             let bad = fields.replacen(from, to, 1);
-            assert!(Ecology::from_toml("", &bad, &t, true).is_err(), "{to}");
+            let error = Ecology::from_toml("", &bad, &t, true).unwrap_err();
+            assert!(
+                error.to_string().contains(&format!("ecosystem.o2.{key}")),
+                "{to}: {error}"
+            );
         }
     }
 
