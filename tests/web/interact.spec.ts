@@ -136,6 +136,7 @@ test.describe("mouse", () => {
     );
     await expect(page.locator("#device-actions")).toBeVisible();
     await expect(page.locator("#device-guard-label")).toBeHidden();
+    await expect(page.getByRole("group", { name: "Inspected filter size" })).toBeHidden();
 
     // Inspect shows the cell; inspect and net change nothing.
     const hash = await stateHash(page);
@@ -570,14 +571,23 @@ test.describe("touch", () => {
     // D27: the internal filter goes whole onto the nearer (left) glass, and
     // inspect shows its card with load, maturity, Rinse and the guard toggle (DV3).
     await choose(page, "Internal filter");
+    const placementSize = page.getByRole("group", { name: "Next filter size" });
+    await expect(placementSize.getByRole("button", { name: "Medium" })).toHaveAttribute("aria-pressed", "true");
+    await placementSize.getByRole("button", { name: "Large" }).click();
     await tap(Math.round(w * 0.2), y);
     expect(await cellCount(page, "device")).toBeGreaterThan(300);
     await choose(page, "Inspect");
+    await expect(placementSize).toBeHidden();
     await tap(4, y);
     await expect(page.locator("#inspect-sr")).toHaveText(
-      /^Internal filter #1 · on the left glass · flow [\d.]+ cells\/s · load 0% · maturity 0% · guard off · cell /,
+      /^Internal filter #1 · on the left glass · large · 800 L\/h · flow [\d.]+ cells\/s · load 0% · maturity 0% · guard off · cell /,
     );
     await expect(page.locator("#device-actions")).toBeVisible();
+    const inspectedSize = page.getByRole("group", { name: "Inspected filter size" });
+    await expect(inspectedSize.getByRole("button", { name: "Large" })).toHaveAttribute("aria-pressed", "true");
+    await inspectedSize.getByRole("button", { name: "Small" }).click();
+    await expect(inspectedSize.getByRole("button", { name: "Small" })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("#inspect-sr")).toContainText("small · 200 L/h");
     await page.locator("#device-guard").check();
     await expect(page.locator("#inspect-sr")).toContainText("guard on");
     await page.locator("#device-rinse").click();
@@ -586,12 +596,18 @@ test.describe("touch", () => {
     // DV4: the sponge filter drops onto the bed, is intrinsically fry-safe
     // (no guard checkbox), and supports Rinse.
     await choose(page, "Sponge filter");
+    await expect(page.locator("#device-actions")).toBeHidden();
+    const mediumSize = placementSize.getByRole("button", { name: "Medium" });
+    await mediumSize.click();
+    await expect(mediumSize).toHaveAttribute("aria-pressed", "true");
     const spongeX = Math.round(w * 0.7);
+    const beforeSponge = await cellCount(page, "device");
     await tap(spongeX, Math.round(h * 0.4));
+    expect(await cellCount(page, "device")).toBeGreaterThan(beforeSponge);
     await choose(page, "Inspect");
     await tap(spongeX, h - 6);
     await expect(page.locator("#inspect-sr")).toHaveText(
-      /^Sponge filter #2 · on the bed · flow [\d.]+ cells\/s · load 0% · maturity 0% · fry-safe · cell /,
+      /^Sponge filter #2 · on the bed · medium · 200 L\/h · flow [\d.]+ cells\/s · load 0% · maturity 0% · fry-safe · cell /,
     );
     await expect(page.locator("#device-actions")).toBeVisible();
     await expect(page.locator("#device-guard-label")).toBeHidden();

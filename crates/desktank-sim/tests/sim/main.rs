@@ -16,6 +16,7 @@ mod depth;
 mod driftwood;
 mod ecology;
 mod epiphytes;
+mod filter_sizes;
 mod filtration;
 mod floaters;
 mod hardscape;

@@ -545,7 +545,7 @@ fn cell_live(world: &World, x: usize, y: usize) -> Option<Live> {
 
 fn device_live(world: &World, id: DeviceId) -> Option<Live> {
     let s = world.device_status(id)?;
-    let art = world.device_kinds().get(s.kind);
+    let art = world.device_kinds().for_device(world.device(id)?);
     let place = match art.mount {
         Mount::SideGlass if s.facing_left => "right glass",
         Mount::SideGlass => "left glass",
@@ -554,6 +554,12 @@ fn device_live(world: &World, id: DeviceId) -> Option<Live> {
         Mount::Floor | Mount::FloorPanel => "floor",
     };
     let mut fields = vec![("On:", place.to_owned())];
+    if s.sizeable {
+        fields.push((
+            "Size:",
+            format!("{} · {:.0} L/h", s.size.name(), s.rated_flow),
+        ));
+    }
     if s.is_filter {
         let guard = if s.fry_safe {
             "fry-safe"
@@ -768,7 +774,7 @@ pub(crate) fn anchor(world: &World, what: Inspected) -> Option<[f32; 4]> {
         }
         Inspected::Device(id) => {
             let d = world.device(id)?;
-            let art = world.device_kinds().get(d.kind);
+            let art = world.device_kinds().for_device(d);
             #[allow(clippy::cast_precision_loss)] // grid coordinates
             let f = |v: usize| v as f32;
             Some([f(d.x), f(d.y), f(d.x + art.size.0), f(d.y + d.span(art))])
@@ -1443,7 +1449,10 @@ mod tests {
         assert_eq!(f.title, format!("Internal filter #{}", filter.0));
         assert_eq!(f.name, None);
         let labels: Vec<_> = f.fields.iter().map(|f| f.0).collect();
-        assert_eq!(labels, ["On:", "Flow:", "Load:", "Maturity:", "Guard:"]);
+        assert_eq!(
+            labels,
+            ["On:", "Size:", "Flow:", "Load:", "Maturity:", "Guard:"]
+        );
         assert_eq!(f.fields[0].1, "left glass");
         let b = live(&w, Inspected::Device(bubbler)).unwrap();
         assert_eq!(
@@ -1461,6 +1470,21 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn large_filter_card_shows_rated_flow_and_anchors_to_its_footprint() {
+        let mut w = world();
+        let kind = desktank_sim::DeviceKind::InternalFilter;
+        let size = desktank_sim::FilterSize::Large;
+        let id = w
+            .add_device_sized(kind, size, 4, 40, false)
+            .unwrap()
+            .unwrap();
+        let inspected = Inspected::Device(id);
+        let card = live(&w, inspected).unwrap();
+        assert_eq!(card.fields[1], ("Size:", "large · 800 L/h".to_owned()));
+        assert_eq!(anchor(&w, inspected), Some([0.0, 20.0, 14.0, 60.0]));
     }
 
     #[test]

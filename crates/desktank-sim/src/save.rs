@@ -27,7 +27,7 @@
 //! `save::v19::Save` for 19, `save::v20::Save` for 20, `save::v21::Save`
 //! for 21, `save::v22::Save` for 22, `save::v23::Save` for 23,
 //! `save::v24::Save` for 24, `save::v25::Save` for 25, `save::v26::Save` for 26,
-//! `save::v27::Save` for 27).
+//! `save::v27::Save` for 27, `save::v28::Save` for 28).
 //! The grid inside it is stored
 //! as planes: material and state run-length encoded, colour noise as its
 //! difference from the noise a fresh tank has there (mostly zero runs for
@@ -72,7 +72,8 @@
 //! Version 25 stores swim pitch in whole degrees. Pitch from versions 18–24
 //! converts at 45 degrees per eighth turn.
 //! Version 26 stores loose powder bands. Loose powder in earlier saves
-//! load unbanded.
+//! load unbanded. Version 27 changes the scale of creature satiety.
+//! Version 28 stores each device's size. Devices in earlier saves are Medium.
 //! Random streams are derived from `(seed, tick, stream)` (SPEC
 //! §2.1), so no generator state is stored. Lookups built from the material,
 //! species and reaction tables are rebuilt on load; the tables come from
@@ -142,6 +143,7 @@ pub(crate) mod v24;
 pub(crate) mod v25;
 pub(crate) mod v26;
 pub(crate) mod v27;
+pub(crate) mod v28;
 pub(crate) mod v3;
 pub(crate) mod v4;
 pub(crate) mod v5;
@@ -153,7 +155,7 @@ pub(crate) mod v9;
 /// The first eight bytes of every save.
 pub const MAGIC: [u8; 8] = *b"DeskTank";
 /// The format version [`encode`] writes.
-pub const FORMAT_VERSION: u16 = 27;
+pub const FORMAT_VERSION: u16 = 28;
 /// Envelope header size in bytes.
 pub const HEADER_LEN: usize = 20;
 /// Largest uncompressed payload a save may declare (256 MiB): bounds the
@@ -200,7 +202,7 @@ pub enum SaveError {
 /// Encodes `world` as a save file of the current [`FORMAT_VERSION`].
 #[must_use]
 pub fn encode(world: &World) -> Vec<u8> {
-    let snapshot: v27::Save = world.to_v26();
+    let snapshot = world.to_v28();
     // Serialising plain data to a Vec can't fail.
     let raw = postcard::to_allocvec(&snapshot).unwrap_or_default();
     wrap(FORMAT_VERSION, &raw)
@@ -231,7 +233,8 @@ fn wrap(version: u16, raw: &[u8]) -> Vec<u8> {
 pub fn decode(bytes: &[u8], materials: MaterialTable) -> Result<World, SaveError> {
     let (version, payload) = open(bytes)?;
     let mut world = match version {
-        26 | 27 => World::from_v26(decode_snapshot::<v27::Save>(payload)?, materials)?,
+        28 => World::from_v28(decode_snapshot(payload)?, materials)?,
+        26 | 27 => World::from_v26(decode_snapshot::<v27::Save>(payload)?, materials, None)?,
         25 => World::from_v25(decode_snapshot(payload)?, materials)?,
         24 => World::from_v24(decode_snapshot(payload)?, materials)?,
         23 => World::from_v23(decode_snapshot(payload)?, materials)?,
@@ -239,12 +242,12 @@ pub fn decode(bytes: &[u8], materials: MaterialTable) -> Result<World, SaveError
         21 => World::from_v21(decode_snapshot(payload)?, materials)?,
         20 => World::from_v20(decode_snapshot(payload)?, materials)?,
         19 => World::from_v19(decode_snapshot(payload)?, materials)?,
-        18 => World::from_v18(decode_snapshot(payload)?, materials)?,
-        17 => World::from_v17(decode_snapshot(payload)?, materials)?,
-        16 => World::from_v16(decode_snapshot(payload)?, materials)?,
-        15 => World::from_v15(decode_snapshot(payload)?, materials)?,
-        14 => World::from_v14(decode_snapshot(payload)?, materials)?,
-        13 => World::from_v13(decode_snapshot(payload)?, materials)?,
+        18 => World::from_v18(decode_snapshot(payload)?, materials, None)?,
+        17 => World::from_v17(decode_snapshot(payload)?, materials, None)?,
+        16 => World::from_v16(decode_snapshot(payload)?, materials, None)?,
+        15 => World::from_v15(decode_snapshot(payload)?, materials, None)?,
+        14 => World::from_v14(decode_snapshot(payload)?, materials, None)?,
+        13 => World::from_v13(decode_snapshot(payload)?, materials, None)?,
         12 => World::from_v12(decode_snapshot(payload)?, materials)?,
         _ => decode_v11(version, payload, materials)?,
     };
@@ -443,6 +446,109 @@ mod tests {
     use super::*;
 
     #[test]
+    fn v28_round_trips_sizes_and_v27_uses_medium() {
+        use crate::{DeviceKind, FilterSize};
+        let materials = MaterialTable::builtin().unwrap();
+        let mut world = World::new(crate::WorldConfig::default(), materials.clone()).unwrap();
+        let internal = world
+            .add_device(DeviceKind::InternalFilter, 4, 45, false)
+            .unwrap()
+            .unwrap();
+        let sponge = world
+            .add_device(DeviceKind::SpongeFilter, 72, 50, false)
+            .unwrap()
+            .unwrap();
+        world.tick();
+        let old = wrap(27, &postcard::to_allocvec(&world.to_v26()).unwrap());
+        let migrated = decode(&old, materials.clone()).unwrap();
+        assert_eq!(migrated.state_hash(), world.state_hash());
+        assert!(migrated.devices().all(|d| d.size == FilterSize::Medium));
+
+        assert!(world.set_device_size(internal, FilterSize::Small));
+        assert!(world.set_device_size(sponge, FilterSize::Large));
+        assert!(world.set_device_maturity(sponge, 0.25));
+        world.tick();
+        let encoded = encode(&world);
+        assert_eq!(check(&encoded), Ok(28));
+        let mut loaded = decode(&encoded, materials).unwrap();
+        assert_eq!(loaded.state_hash(), world.state_hash());
+        assert_eq!(loaded.device(internal).unwrap().size, FilterSize::Small);
+        assert_eq!(loaded.device(sponge).unwrap().size, FilterSize::Large);
+        assert_eq!(encode(&loaded), encoded);
+        for _ in 0..5 {
+            loaded.tick();
+            world.tick();
+            assert_eq!(loaded.state_hash(), world.state_hash());
+        }
+    }
+
+    #[test]
+    fn v28_rejects_invalid_device_sizes() {
+        let materials = MaterialTable::builtin().unwrap();
+        let mut world = World::new(crate::WorldConfig::default(), materials.clone()).unwrap();
+        world
+            .add_device(crate::DeviceKind::InternalFilter, 4, 36, false)
+            .unwrap()
+            .unwrap();
+        world
+            .add_device(crate::DeviceKind::Bubbler, 44, 60, false)
+            .unwrap()
+            .unwrap();
+        let snapshot = world.to_v28();
+        for records in [
+            Vec::new(),
+            vec![snapshot.device_sizes[0].clone(); 2],
+            vec![
+                v28::DeviceSize {
+                    id: 99,
+                    name: "medium".into(),
+                },
+                snapshot.device_sizes[1].clone(),
+            ],
+            vec![
+                v28::DeviceSize {
+                    id: 1,
+                    name: "giant".into(),
+                },
+                snapshot.device_sizes[1].clone(),
+            ],
+            vec![
+                snapshot.device_sizes[0].clone(),
+                v28::DeviceSize {
+                    id: 2,
+                    name: "small".into(),
+                },
+            ],
+        ] {
+            let mut invalid = snapshot.clone();
+            invalid.device_sizes = records;
+            let bytes = wrap(28, &postcard::to_allocvec(&invalid).unwrap());
+            assert!(matches!(
+                decode(&bytes, materials.clone()),
+                Err(SaveError::Invalid(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn v28_rejects_a_smaller_size_record_for_a_larger_device() {
+        use crate::{DeviceKind, FilterSize};
+        let materials = MaterialTable::builtin().unwrap();
+        let mut world = World::new(crate::WorldConfig::default(), materials.clone()).unwrap();
+        world
+            .add_device_sized(DeviceKind::InternalFilter, FilterSize::Large, 4, 45, false)
+            .unwrap()
+            .unwrap();
+        let mut snapshot = world.to_v28();
+        snapshot.device_sizes[0].name = "small".into();
+        let bytes = wrap(28, &postcard::to_allocvec(&snapshot).unwrap());
+        assert!(matches!(
+            decode(&bytes, materials),
+            Err(SaveError::Invalid(_))
+        ));
+    }
+
+    #[test]
     fn v26_satiety_migrates_to_the_same_fraction_of_a_full_stomach() {
         let materials = MaterialTable::builtin().unwrap();
         let mut world = World::new(crate::WorldConfig::default(), materials.clone()).unwrap();
@@ -462,7 +568,7 @@ mod tests {
             assert_eq!(loaded.state_hash(), world.state_hash());
 
             let bytes = encode(&loaded);
-            assert_eq!(check(&bytes), Ok(27));
+            assert_eq!(check(&bytes), Ok(FORMAT_VERSION));
             let loaded_again = decode(&bytes, materials.clone()).unwrap();
             assert_eq!(loaded_again.state_hash(), world.state_hash());
         }

@@ -39,6 +39,7 @@
 //! x = 20             # footprint centre, in cells from the top left
 //! y = 60
 //! device = "bubbler" # "bubbler", "internal_filter", "sponge_filter", "hob_filter", "under_gravel_filter" or "under_gravel_panel" ("filter_outlet" aliases internal_filter; see `Placeable`)
+//! # size = "medium" # Optional: "small", "medium" or "large" for sizeable filters (other devices ignore it).
 //!
 //! [[water_change]]
 //! tick = 600         # tick to change the water on (see `World::water_change`)
@@ -80,7 +81,7 @@ use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
 use crate::{
-    BodyId, Brush, Creature, CreatureId, MaterialTable, NewTankConfig, Placeable,
+    BodyId, Brush, Creature, CreatureId, FilterSize, MaterialTable, NewTankConfig, Placeable,
     PlantSpeciesTable, Propagule, TankPreset, World, WorldConfig, WorldError,
 };
 
@@ -431,6 +432,9 @@ pub struct Place {
     pub y: i64,
     /// Device: a [`Placeable`] name.
     pub device: String,
+    /// Size option for sizeable filters. Defaults to Medium.
+    #[serde(default)]
+    pub size: FilterSize,
 }
 
 /// One `[[water_change]]` entry.
@@ -706,7 +710,7 @@ impl Player<'_> {
         for p in self.script.places.iter().filter(|p| p.tick == tick) {
             let device = Placeable::from_name(&p.device)
                 .ok_or_else(|| ScriptError::UnknownDevice(p.device.clone()))?;
-            world.place(device, p.x, p.y)?;
+            world.place_sized(device, p.size, p.x, p.y, false)?;
         }
         for (p, body) in self.script.pours.iter().zip(&mut self.bodies) {
             let Some(i) = tick.checked_sub(p.tick).filter(|&i| i < p.repeat) else {
@@ -1163,6 +1167,25 @@ mod tests {
         assert!(matches!(
             Script::parse("[[place]]\ntick = 2\nx = 1\ny = 1\ndevice = \"heater\""),
             Err(ScriptError::UnknownDevice(_))
+        ));
+    }
+
+    #[test]
+    fn places_a_filter_at_the_named_size() {
+        let source = r#"
+            [[place]]
+            x = 8
+            y = 48
+            device = "internal_filter"
+            size = "large"
+        "#;
+        let script = Script::parse(source).unwrap();
+        let mut w = world(&script, 1);
+        script.run(&mut w, 1).unwrap();
+        assert_eq!(w.devices().next().unwrap().size, FilterSize::Large);
+        assert!(matches!(
+            Script::parse(&source.replace("large", "giant")),
+            Err(ScriptError::Parse(_))
         ));
     }
 

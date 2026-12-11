@@ -24,6 +24,13 @@ fry_safe = true
 # Rows of the foam sponge body that shrimp seek out and graze (inclusive).
 graze_rows = [8, 23]
 
+# Repeat the ribbed foam, preserving the tube mouth and weighted base.
+[sizes]
+stretch_rows = [10, 20]
+small = [0, -5]
+large = [0, 10]
+rated_flow = [100.0, 200.0, 400.0]
+
 [sprite]
 # Symmetric front-on bed mount; two texels per cell side: 15x26 cells (30x52).
 # Traced from the owner's reference photo: a black vertically ribbed/fluted

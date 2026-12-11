@@ -1823,7 +1823,7 @@ impl World {
         }
         let mut intakes: Vec<(crate::DeviceId, usize, usize, Option<u8>)> = Vec::new();
         for d in self.devices.values() {
-            let art = self.devices.kinds().get(d.kind);
+            let art = self.devices.kinds().for_device(d);
             if art.fry_safe || d.intake_guard {
                 continue;
             }
@@ -2886,7 +2886,7 @@ impl World {
             for x in reach.x0..reach.x1 {
                 if let Some(dev_id) = self.device_at(x, y)
                     && let Some(d) = self.device(dev_id)
-                    && let Some((gy0, gy1)) = d.graze_band(self.devices.kinds().get(d.kind))
+                    && let Some((gy0, gy1)) = d.graze_band(self.devices.kinds().for_device(d))
                     && (gy0..=gy1).contains(&y)
                 {
                     hit = Some(dev_id);

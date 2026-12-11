@@ -33,6 +33,9 @@ intakes = [[8, 25], [12, 25], [16, 25], [20, 25], [25, 25]]
 # Always safe for fry and small shrimp without an intake guard.
 fry_safe = true
 
+# Nominal air-driven flow in L/h. Panels expand the filtration area.
+rated_flow = 200.0
+
 [sprite]
 # Facing right (uplift tube and spout on the left; mirrors when flipped); two
 # texels per cell side: 28x28 cells (56x56). Traced from the owner's reference

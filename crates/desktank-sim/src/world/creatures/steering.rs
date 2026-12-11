@@ -790,7 +790,7 @@ impl World {
         let mut best: Option<(i64, (i32, i32, i32))> = None;
 
         for d in self.devices.values() {
-            let art = self.devices.kinds().get(d.kind);
+            let art = self.devices.kinds().for_device(d);
             let Some((gy0, gy1)) = d.graze_band(art) else {
                 continue;
             };

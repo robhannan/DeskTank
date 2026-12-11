@@ -652,7 +652,27 @@ impl Running {
             self.show_creature();
         } else if item == PaletteItem::Tool(Tool::Magnify) {
             self.show_magnify();
+        } else if self.tools.can_size(self.tank.world()) {
+            self.show_device_size();
         }
+    }
+
+    /// Shows the next filter's placement size and mount controls.
+    fn show_device_size(&mut self) {
+        let size = self.tools.device_size().label();
+        let flip_hint = if self.tools.can_flip(self.tank.world()) {
+            if self.tools.flipped() {
+                " · mirrored (X flips)"
+            } else {
+                " · X flips"
+            }
+        } else {
+            ""
+        };
+        self.sync_overlay();
+        self.window.set_title(&format!(
+            "DeskTank — {size} filter · [ / ] change size{flip_hint}"
+        ));
     }
 
     /// Shows the active magnification factor in the title bar.
@@ -901,6 +921,30 @@ impl Running {
             self.window
                 .set_title("DeskTank — that device is no longer in the tank");
         }
+    }
+
+    /// Steps the inspected filter's size while keeping it at its mount.
+    fn resize_inspected_device(&mut self, steps: i32) {
+        let Some(id) = self.inspected_device else {
+            return;
+        };
+        let world = self.tank.world_mut();
+        let Some(status) = world.device_status(id).filter(|s| s.sizeable) else {
+            return;
+        };
+        let size = status.size.step(steps);
+        if size == status.size {
+            return;
+        }
+        let message = if world.set_device_size(id, size) {
+            self.tank.cells_edited();
+            format!("{} filter", size.label())
+        } else {
+            format!("{} filter doesn't fit here", size.label())
+        };
+        let hint = device_hint(self.tank.world(), id).unwrap_or_default();
+        self.window
+            .set_title(&format!("DeskTank — {message} · {hint}"));
     }
 
     /// Starts editing the name of the creature inspect last showed (`N`,
@@ -1598,6 +1642,10 @@ impl ApplicationHandler<Wake> for App {
                             && s.tools.can_flip(s.tank.world()) =>
                     {
                         let flipped = s.tools.flip();
+                        if s.tools.can_size(s.tank.world()) {
+                            s.show_device_size();
+                            return;
+                        }
                         let title = if s.tools.selected_plant().is_some() {
                             let side = if flipped { "mirrored" } else { "as drawn" };
                             format!("DeskTank — whole plants go {side}")
@@ -1699,9 +1747,17 @@ impl ApplicationHandler<Wake> for App {
                         } else if c.eq_ignore_ascii_case("p") {
                             s.next_plant_start();
                         } else {
-                            match size_key(s.tools.tool(), c.as_str(), s.modifiers) {
+                            let can_size = s.tools.can_size(s.tank.world());
+                            match size_key(s.tools.tool(), can_size, c.as_str(), s.modifiers) {
                                 Some(SizeKey::Brush(steps)) => {
                                     s.tools.resize(steps);
+                                }
+                                Some(SizeKey::Placement(steps)) => {
+                                    s.tools.step_device_size(steps);
+                                    s.show_device_size();
+                                }
+                                Some(SizeKey::Inspected(steps)) => {
+                                    s.resize_inspected_device(steps);
                                 }
                                 Some(SizeKey::Zoom(steps)) if s.tools.step_zoom(steps) => {
                                     s.show_magnify();
@@ -1824,21 +1880,28 @@ impl ApplicationHandler<Wake> for App {
 enum SizeKey {
     Brush(i32),
     Zoom(i32),
+    Placement(i32),
+    Inspected(i32),
 }
 
-/// Maps `[`/`]` (and `+`/`=`/`-` for Magnify) to a brush or zoom step.
+/// Maps `[`/`]` to a brush, zoom or placement-size step and `,`/`.`
+/// to an inspected filter size step.
 /// Ignores `Super` and bare `Ctrl` shortcuts while allowing `Alt` (macOS
 /// Option) and `Ctrl+Alt` (Windows/Linux `AltGr`), which non-US layouts need to
 /// type `[` and `]`.
-fn size_key(tool: Tool, key: &str, modifiers: ModifiersState) -> Option<SizeKey> {
+fn size_key(tool: Tool, can_size: bool, key: &str, modifiers: ModifiersState) -> Option<SizeKey> {
     if modifiers.super_key() || (modifiers.control_key() && !modifiers.alt_key()) {
         return None;
     }
     match (tool, key) {
         (Tool::Magnify, "[" | "-") => Some(SizeKey::Zoom(-1)),
         (Tool::Magnify, "]" | "+" | "=") => Some(SizeKey::Zoom(1)),
+        (Tool::Place(_), "[") if can_size => Some(SizeKey::Placement(-1)),
+        (Tool::Place(_), "]") if can_size => Some(SizeKey::Placement(1)),
         (_, "[") => Some(SizeKey::Brush(-1)),
         (_, "]") => Some(SizeKey::Brush(1)),
+        (_, ",") if !modifiers.control_key() => Some(SizeKey::Inspected(-1)),
+        (_, ".") if !modifiers.control_key() => Some(SizeKey::Inspected(1)),
         _ => None,
     }
 }
@@ -1875,17 +1938,20 @@ fn wrap(at: usize, steps: i32, n: usize) -> usize {
     usize::try_from((at + i64::from(steps)).rem_euclid(n)).unwrap_or(0)
 }
 
-/// The keys for the device inspect last showed: a filter's rinse, media
-/// and guard keys (the guard only if it isn't fry-safe); `None` otherwise.
-fn device_hint(world: &World, id: DeviceId) -> Option<&'static str> {
+/// The filter controls for the device inspect last showed.
+fn device_hint(world: &World, id: DeviceId) -> Option<String> {
     let status = world.device_status(id)?;
     if !status.is_filter {
-        None
-    } else if status.fry_safe {
-        Some("R rinse · Shift+R hard rinse · M replace media")
-    } else {
-        Some("R rinse · Shift+R hard rinse · M replace media · I guard")
+        return None;
     }
+    let mut hint = "R rinse · Shift+R hard rinse · M replace media".to_owned();
+    if !status.fry_safe {
+        hint.push_str(" · I guard");
+    }
+    if status.sizeable {
+        hint.push_str(" · , / . resize");
+    }
+    Some(hint)
 }
 
 #[cfg(test)]
@@ -1902,14 +1968,14 @@ mod tests {
             tools.select(PaletteItem::Tool(tool));
             tools.resize(i32::MIN);
             for (key, radius) in [("[", MIN_RADIUS), ("]", MIN_RADIUS + 1), ("[", MIN_RADIUS)] {
-                let Some(SizeKey::Brush(steps)) = size_key(tools.tool(), key, plain) else {
+                let Some(SizeKey::Brush(steps)) = size_key(tools.tool(), false, key, plain) else {
                     panic!("{key} should resize the brush for {tool:?}");
                 };
                 tools.resize(steps);
                 assert_eq!(tools.radius(), radius);
             }
             tools.resize(i32::MAX);
-            let Some(SizeKey::Brush(steps)) = size_key(tools.tool(), "]", plain) else {
+            let Some(SizeKey::Brush(steps)) = size_key(tools.tool(), false, "]", plain) else {
                 panic!("] should resize the brush for {tool:?}");
             };
             assert!(!tools.resize(steps));
@@ -1923,7 +1989,7 @@ mod tests {
         let mut tools = Tools::new(MaterialId(1));
         tools.select(PaletteItem::Tool(Tool::Magnify));
         for (key, level) in [("]", 1), ("+", 2), ("=", 3), ("-", 2), ("[", 1)] {
-            let Some(SizeKey::Zoom(steps)) = size_key(tools.tool(), key, plain) else {
+            let Some(SizeKey::Zoom(steps)) = size_key(tools.tool(), false, key, plain) else {
                 panic!("{key} should step magnification");
             };
             assert!(tools.step_zoom(steps));
@@ -1936,9 +2002,43 @@ mod tests {
         let plain = ModifiersState::empty();
         for tool in [Tool::Pour, Tool::Scoop, Tool::Glue, Tool::Inspect] {
             for key in ["+", "=", "-"] {
-                assert_eq!(size_key(tool, key, plain), None);
+                assert_eq!(size_key(tool, false, key, plain), None);
             }
         }
+    }
+
+    #[test]
+    fn filter_size_keys_use_brackets_for_placement_and_punctuation_for_inspection() {
+        use desktank_sim::Placeable;
+
+        let plain = ModifiersState::empty();
+        let filter = Tool::Place(Placeable::InternalFilter);
+        let bubbler = Tool::Place(Placeable::Bubbler);
+        assert_eq!(
+            size_key(filter, true, "[", plain),
+            Some(SizeKey::Placement(-1))
+        );
+        assert_eq!(
+            size_key(filter, true, "]", plain),
+            Some(SizeKey::Placement(1))
+        );
+        assert_eq!(
+            size_key(bubbler, false, "]", plain),
+            Some(SizeKey::Brush(1))
+        );
+        assert_eq!(
+            size_key(Tool::Inspect, false, ",", plain),
+            Some(SizeKey::Inspected(-1))
+        );
+        assert_eq!(
+            size_key(Tool::Inspect, false, ".", plain),
+            Some(SizeKey::Inspected(1))
+        );
+        assert_eq!(size_key(filter, true, "]", ModifiersState::SUPER), None);
+        assert_eq!(
+            size_key(Tool::Inspect, false, ".", ModifiersState::CONTROL),
+            None
+        );
     }
 
     #[test]
@@ -1948,13 +2048,22 @@ mod tests {
         let ctrl = ModifiersState::CONTROL;
         let super_key = ModifiersState::SUPER;
 
-        assert_eq!(size_key(Tool::Pour, "[", alt), Some(SizeKey::Brush(-1)));
-        assert_eq!(size_key(Tool::Pour, "]", altgr), Some(SizeKey::Brush(1)));
-        assert_eq!(size_key(Tool::Magnify, "[", altgr), Some(SizeKey::Zoom(-1)));
-        assert_eq!(size_key(Tool::Pour, "[", ctrl), None);
-        assert_eq!(size_key(Tool::Pour, "]", super_key), None);
-        assert_eq!(size_key(Tool::Magnify, "=", ctrl), None);
-        assert_eq!(size_key(Tool::Magnify, "]", super_key), None);
+        assert_eq!(
+            size_key(Tool::Pour, false, "[", alt),
+            Some(SizeKey::Brush(-1))
+        );
+        assert_eq!(
+            size_key(Tool::Pour, false, "]", altgr),
+            Some(SizeKey::Brush(1))
+        );
+        assert_eq!(
+            size_key(Tool::Magnify, false, "[", altgr),
+            Some(SizeKey::Zoom(-1))
+        );
+        assert_eq!(size_key(Tool::Pour, false, "[", ctrl), None);
+        assert_eq!(size_key(Tool::Pour, false, "]", super_key), None);
+        assert_eq!(size_key(Tool::Magnify, false, "=", ctrl), None);
+        assert_eq!(size_key(Tool::Magnify, false, "]", super_key), None);
     }
 
     #[test]
@@ -2086,7 +2195,9 @@ mod tests {
             .add_device(DeviceKind::InternalFilter, 4, 40, false)
             .unwrap()
             .unwrap();
-        assert!(device_hint(&w, fid).unwrap().starts_with("R rinse"));
+        let hint = device_hint(&w, fid).unwrap();
+        assert!(hint.starts_with("R rinse"));
+        assert!(hint.ends_with(", / . resize"));
         assert_eq!(device_hint(&w, DeviceId(99)), None);
     }
 }

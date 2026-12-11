@@ -1293,7 +1293,7 @@ impl World {
             let mut outlets = mem::take(&mut self.life.bubble_outlets);
             outlets.clear();
             for d in self.devices.values() {
-                let art = self.devices.kinds().get(d.kind);
+                let art = self.devices.kinds().for_device(d);
                 if art.bubble_rate <= 0.0 || art.bubble_outlets.is_empty() {
                     continue;
                 }
@@ -1350,8 +1350,7 @@ impl World {
         }
     }
 
-    /// Marks the current for a rebuild after this tick's edits (a device
-    /// was added or removed).
+    /// Marks the current for a rebuild after this tick's device edits.
     pub(super) fn mark_devices_dirty(&mut self) {
         self.life.devices_dirty = true;
     }
@@ -1479,11 +1478,11 @@ impl World {
         // Directed outlets and paired per-device intakes, then any legacy
         // outlet cells.
         let mut jet_sources: Vec<(usize, usize, [f32; 2], f32)> = Vec::new();
-        let mut intake_sources: Vec<(usize, usize, [f32; 2], f32)> = Vec::new();
+        let mut intake_sources: Vec<(usize, usize, [f32; 2], f32, f32)> = Vec::new();
         // Down-flow through each substrate bed over a floor plate: `(block, share)`.
         let mut seepage: Vec<(usize, f32)> = Vec::new();
         let mut paired_flows = Vec::new();
-        for (((nx, ny), dir), intakes, scale) in device_flows {
+        for (((nx, ny), dir), intakes, scale, reach_scale) in device_flows {
             let open_nozzle = find_open(blocked, fw, fh, nx / FIELD_SCALE, ny / FIELD_SCALE, dir);
             if let Some((ox, oy)) = open_nozzle {
                 jet_sources.push((ox, oy, dir, scale));
@@ -1521,7 +1520,7 @@ impl World {
                 let down = (cfg.intake_speed * per_intake).min(cfg.speed);
                 let mut cells = Vec::with_capacity(open_intakes.len());
                 for ((ox, oy), inward, plate) in open_intakes {
-                    intake_sources.push((ox, oy, inward, per_intake));
+                    intake_sources.push((ox, oy, inward, per_intake, reach_scale));
                     cells.push((ox, oy));
                     if let Some(fy) = plate {
                         seepage.extend(((oy + 1)..=fy).map(|by| (by * fw + ox, down)));
@@ -1598,10 +1597,12 @@ impl World {
 
         let mut target_div = vec![0.0_f32; n_cells];
         if cfg.intake_speed > 0.0 && cfg.intake_reach > 0 {
-            let ireach = (cfg.intake_reach as usize).div_ceil(FIELD_SCALE).max(1);
-            #[allow(clippy::cast_precision_loss)] // small counts
-            let r_max = ireach as f32;
-            for &(fx, fy, [in_x, in_y], scale) in &intake_sources {
+            let intake_reach = (cfg.intake_reach as usize).div_ceil(FIELD_SCALE).max(1);
+            for &(fx, fy, [in_x, in_y], scale, reach_scale) in &intake_sources {
+                #[allow(clippy::cast_precision_loss)] // small field dimensions
+                let r_max = intake_reach as f32 * reach_scale;
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let ireach = (r_max.ceil() as usize).min(fw.max(fh));
                 let y0 = fy.saturating_sub(ireach);
                 let y1 = (fy + ireach).min(fh - 1);
                 let x0 = fx.saturating_sub(ireach);

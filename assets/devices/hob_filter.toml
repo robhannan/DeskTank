@@ -23,6 +23,14 @@ back_band_from = 10
 # facing right) that drives the waterfall curtain and surface ripples.
 spillway = [1, 12, 9]
 
+# Stretch the straight intake tube and the ribbed body/spillway to its left.
+[sizes]
+stretch_rows = [10, 16]
+stretch_cols = [2, 7]
+small = [-4, -6]
+large = [9, 12]
+rated_flow = [300.0, 600.0, 1000.0]
+
 [sprite]
 # Rim-mounted front view (facing right: waterfall spillway on the left,
 # intake tube and flow-control dial on the right; mirrors cleanly when

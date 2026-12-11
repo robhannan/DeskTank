@@ -723,7 +723,7 @@ fn a_device_and_its_ghost_are_drawn() {
     // whichever texel a rasteriser picks there is the body colour.
     let world = with.world();
     let d = *world.devices().next().unwrap();
-    let art = world.device_kinds().get(d.kind);
+    let art = world.device_kinds().for_device(&d);
     let (fine, fw) = (&art.sprite.fine_frames[0], art.sprite.width * 2);
     let base = fine[(art.size.1 / 2 * 4) * fw + 3 * 4];
     let plain_cell = |cx: usize, cy: usize| {

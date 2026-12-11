@@ -365,6 +365,15 @@ button:focus-visible, .swatch:focus-visible, input:focus-visible, select:focus-v
 .device-actions[hidden] { display: none; }
 .device-guard { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
 .device-guard[hidden] { display: none; }
+.filter-sizes { display: inline-flex; }
+.filter-sizes[hidden] { display: none; }
+.filter-sizes button + button { border-left-width: 0; }
+.filter-sizes button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--panel);
+  box-shadow: none;
+}
+.filter-sizes button:focus-visible { z-index: 1; }
 .cheat input { width: min(24ch, 60vw); font: inherit; }
 .cheat output { opacity: 0.85; }
 
