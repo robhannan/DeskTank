@@ -117,6 +117,8 @@ fn plant_of(w: &World, s: PlantSpeciesId) -> Vec<desktank_sim::PlantInfo> {
 
 #[test]
 fn two_touching_plants_of_one_species_keep_separate_ids_sizes_and_health() {
+    // A lid shades only without side light (#647), and the shaded plant's
+    // light is what is asserted.
     let _top = top_lit::guard();
     let mut w = bedded(64, 8, 1);
     let hyg = species(&w, "hygrophila");
@@ -189,6 +191,8 @@ fn compete(rows: usize, seed: u64) -> (u32, u32, Limit) {
 
 #[test]
 fn rotala_outgrows_hygrophila_in_strong_light_and_loses_in_weak_light() {
+    // Asserts growth at the light the top gives, open and under a lid: with
+    // side light (#647) the lid no longer makes it weak.
     let _top = top_lit::guard();
     // Measured (seeds 0–1): open tank, light 0.73–0.91 over the plants,
     // rotala 147 cells, hygrophila 94–102; under a 5-row rock lid, light
@@ -210,8 +214,10 @@ fn rotala_outgrows_hygrophila_in_strong_light_and_loses_in_weak_light() {
 
 #[test]
 fn scooping_through_a_stem_makes_a_fragment_or_dead_plant_matter_by_species() {
-    let _top = top_lit::guard();
-    let mut w = bedded(64, 8, 2);
+    // Deep enough that the light at the bed, side light and all (#647), is
+    // not more than the hygrophila likes, so its stem stands 15 cells tall
+    // (not so deep that the rotala, which likes bright light, is held back).
+    let mut w = bedded(120, 8, 2);
     let (hyg, rotala) = (species(&w, "hygrophila"), species(&w, "rotala"));
     w.paint_plant(40, 30, 0, hyg, Propagule::Cuttings).unwrap();
     w.paint_plant(120, 30, 0, rotala, Propagule::Cuttings)
@@ -327,6 +333,7 @@ fn a_starving_plants_tint_changes_without_waking_a_chunk_or_rewriting_cells() {
 
 #[test]
 fn low_health_drops_the_oldest_leaves_first_then_the_plant_dies() {
+    // The lid must put the plant in the dark, which side light (#647) lights.
     let _top = top_lit::guard();
     let mut w = grown_and_asleep(4);
     let plant = w.plants().next().unwrap();
@@ -522,8 +529,8 @@ fn hygrophila_seeds_pour_from_the_plants_slot_and_germinate() {
 
 #[test]
 fn water_quality_counts_plant_cells_from_the_table() {
-    let _top = top_lit::guard();
-    let mut w = bedded(64, 8, 8);
+    // Deep enough that the hygrophila isn't held back by the side light (#647).
+    let mut w = bedded(120, 8, 8);
     let hyg = species(&w, "hygrophila");
     w.paint_plant(50, 30, 0, hyg, Propagule::Cuttings).unwrap();
     w.paint_plant(110, 30, 0, hyg, Propagule::Cuttings).unwrap();
@@ -589,6 +596,8 @@ fn grow_alone(names: &[&str], rows: usize, seed: u64) -> Vec<(u32, Limit)> {
 
 #[test]
 fn ludwigia_cabomba_and_bacopa_grow_by_their_care() {
+    // Asserts sizes and limits at the light the top gives, open and under a
+    // lid (#647: the side light lights the water under a lid).
     let _top = top_lit::guard();
     // Measured (seeds 0–1, cells after 10 minutes): open tank, ludwigia
     // 135–136, cabomba 218–225, bacopa 104; under a 5-row rock lid
@@ -685,6 +694,8 @@ fn aged_cuttings_root_as_their_original_species() {
 
 #[test]
 fn aged_and_fresh_marimo_fragments_join_one_ball() {
+    // The lid keeps the fragments dark so they stay unrooted, which side light
+    // (#647) lights.
     let _top = top_lit::guard();
     let mut w = world(48, 48, 9);
     let sand = id(&w, "sand");
@@ -721,6 +732,7 @@ fn aged_and_fresh_marimo_fragments_join_one_ball() {
 /// a stemless piece the tidy kills, breaking the one-piece promise).
 #[test]
 fn dropped_leaves_take_their_upper_cells_with_them() {
+    // The lid must put the plant in the dark, which side light (#647) lights.
     let _top = top_lit::guard();
     let mut w = grown_and_asleep(4);
     let leaf = id(&w, "leaf");

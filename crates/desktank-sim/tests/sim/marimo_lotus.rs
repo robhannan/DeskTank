@@ -214,7 +214,6 @@ fn a_current_nudges_a_marimo_along_the_bottom() {
 
 #[test]
 fn a_marimo_rolls_down_a_slope_and_settles_at_the_bottom() {
-    let _top = top_lit::guard();
     for run_per_step in 1..=3 {
         let mut w = tank(2, 0.95);
         let s = species(&w, "marimo");
@@ -225,7 +224,9 @@ fn a_marimo_rolls_down_a_slope_and_settles_at_the_bottom() {
         w.fill_rect(rect(0, top, end, FLOOR), rock, Brush::Replace)
             .unwrap();
         pour(&mut w, "marimo", start as i64, top as i64 - 1);
-        run(&mut w, 6 * MINUTE);
+        // Long enough for a ball to grow to its full size, which takes longer
+        // in the default light (#647), brighter than the marimo likes.
+        run(&mut w, 14 * MINUTE);
         let before = of_species(&w, s)[0];
         assert!(before.bounds.x1 - before.bounds.x0 >= 3, "{before:?}");
         assert_eq!(before.roll, 0);
@@ -399,6 +400,8 @@ fn lotus(seed: u64, minutes: u32) -> World {
 
 #[test]
 fn a_tiger_lotus_spreads_leaf_pads_and_floats_some_on_the_surface() {
+    // Asserts the light under a floating pad is lower than in the open,
+    // which side light (#647) evens out in a tank this wide.
     let _top = top_lit::guard();
     let mut w = lotus(1, 0);
     let s = species(&w, "tiger_lotus");

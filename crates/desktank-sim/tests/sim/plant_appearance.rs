@@ -11,8 +11,10 @@ use desktank_sim::{
 };
 
 /// A shallow tank (light everywhere strong) with an aquasoil bed, a rotala
-/// and a hygrophila on it, plus `tabs` root tabs buried beside them (rich
-/// water).
+/// and a bacopa on it, plus `tabs` root tabs buried beside them (rich
+/// water). The bacopa tolerates the full light (a hygrophila, which can't
+/// stand the full light that side light (#647) gives a tank this small,
+/// would die).
 fn shallow(tabs: usize) -> World {
     let mut w = top_lit::world(
         WorldConfig {
@@ -40,7 +42,7 @@ fn shallow(tabs: usize) -> World {
         let x = 8 + 12 * i64::try_from(k).unwrap();
         w.paint(x, 33, 1, tab, Brush::Replace).unwrap();
     }
-    for (x, name) in [(30, "rotala"), (66, "hygrophila")] {
+    for (x, name) in [(30, "rotala"), (66, "bacopa")] {
         let s = w.plant_species().id(name).unwrap();
         w.paint_plant(x, 30, 0, s, Propagule::Cuttings).unwrap();
     }
@@ -63,7 +65,6 @@ fn run(w: &mut World, seconds: u32) {
 
 #[test]
 fn rotala_colours_in_strong_light_with_lean_water() {
-    let _top = top_lit::guard();
     let mut w = shallow(0);
     run(&mut w, 60);
     let early = plant(&w, "rotala").colour;
@@ -74,8 +75,8 @@ fn rotala_colours_in_strong_light_with_lean_water() {
     assert!(rotala.colour > early, "{early} -> {}", rotala.colour);
     assert!(rotala.colour > 0.5, "rotala colour {}", rotala.colour);
     assert!(rotala.health > 0.9);
-    // Hygrophila has no colouration.
-    assert!(plant(&w, "hygrophila").colour.abs() < f32::EPSILON);
+    // Bacopa has no colouration.
+    assert!(plant(&w, "bacopa").colour.abs() < f32::EPSILON);
 }
 
 #[test]
@@ -179,12 +180,14 @@ fn count_pearls(w: &mut World, seconds: u32, refill_co2: bool) -> (u64, u64) {
 
 #[test]
 fn pearling_appears_only_above_light_and_co2_thresholds() {
+    // Asserts the light under a lid is below PEARL_LIGHT, which side light
+    // (#647) lifts.
     let _top = top_lit::guard();
     // Grow healthy plants in a shallow, well-lit tank.
     let mut lit_no_co2 = shallow(0);
     run(&mut lit_no_co2, 120);
     assert!(plant(&lit_no_co2, "rotala").health >= PEARL_HEALTH);
-    assert!(plant(&lit_no_co2, "hygrophila").health >= PEARL_HEALTH);
+    assert!(plant(&lit_no_co2, "bacopa").health >= PEARL_HEALTH);
 
     // 1. Strong light, NO CO₂: zero pearls.
     let mut no_co2 = lit_no_co2.clone();
@@ -239,6 +242,8 @@ fn pearling_appears_only_above_light_and_co2_thresholds() {
 
 #[test]
 fn pearling_stops_on_unhealthy_plants() {
+    // The lid starves the rotala of light until its health falls, which side
+    // light (#647) lights.
     let _top = top_lit::guard();
     let mut w = top_lit::world(
         WorldConfig {
