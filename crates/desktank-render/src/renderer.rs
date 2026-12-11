@@ -49,11 +49,11 @@ fn cover_source_layout(
 /// (the texture's channels); 4 = flow.
 fn field_mode(field: Option<crate::FieldOverlay>) -> f32 {
     match field {
-        None => 0.0,
         Some(crate::FieldOverlay::Scalar(FieldKind::Nutrient)) => 1.0,
         Some(crate::FieldOverlay::Scalar(FieldKind::Co2)) => 2.0,
         Some(crate::FieldOverlay::Scalar(FieldKind::Light)) => 3.0,
         Some(crate::FieldOverlay::Flow) => 4.0,
+        None | Some(crate::FieldOverlay::Scalar(_)) => 0.0,
     }
 }
 
@@ -828,7 +828,7 @@ impl Renderer {
     pub fn upload_fields(&mut self, gpu: &Gpu, world: &World) {
         if self.fields_version != Some(world.fields_version()) {
             self.fields_version = Some(world.fields_version());
-            let [n, c, l] = FieldKind::ALL.map(|k| world.field(k).values());
+            let [n, c, l] = FieldKind::SIMPLE.map(|k| world.field(k).values());
             let byte = |v: f32| {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped
                 let b = (v.clamp(0.0, 1.0) * 255.0).round() as u8;

@@ -1604,7 +1604,7 @@ impl ApplicationHandler<Wake> for App {
                             Some(Scalar(FieldKind::Nutrient)) => Some(Scalar(FieldKind::Co2)),
                             Some(Scalar(FieldKind::Co2)) => Some(Scalar(FieldKind::Light)),
                             Some(Scalar(FieldKind::Light)) => Some(Flow),
-                            Some(Flow) => None,
+                            Some(Flow | Scalar(_)) => None,
                         };
                         s.tank.set_field_overlay(next);
                         let title = next.map_or_else(

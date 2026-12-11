@@ -15,6 +15,7 @@ mod creatures;
 mod depth;
 mod driftwood;
 mod ecology;
+mod ecosystem_mode;
 mod epiphytes;
 mod filter_sizes;
 mod filtration;

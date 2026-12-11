@@ -9,7 +9,7 @@ use crate::material::{MaterialId, MaterialTable};
 use crate::plants::PlantSpeciesId;
 use crate::save::{
     SaveError, runs, unrun, v1, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21,
-    v22, v23, v24, v25, v26, v28,
+    v22, v23, v24, v25, v26, v28, v29,
 };
 use crate::species::SpeciesId;
 
@@ -437,6 +437,21 @@ impl World {
                     "invalid stored powder band at {i}"
                 )));
             }
+        }
+        Ok(world)
+    }
+
+    pub(crate) fn to_v29(&self) -> v29::Save {
+        v29::Save {
+            base: self.to_v28(),
+            ecosystem: self.save_full_fields(),
+        }
+    }
+
+    pub(crate) fn from_v29(s: v29::Save, materials: MaterialTable) -> Result<Self, SaveError> {
+        let mut world = Self::from_v28(s.base, materials)?;
+        if let Some(fields) = s.ecosystem {
+            world.load_full_fields(fields)?;
         }
         Ok(world)
     }

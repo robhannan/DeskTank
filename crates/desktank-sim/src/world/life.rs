@@ -26,12 +26,12 @@ use rand_pcg::Pcg32;
 
 use super::{World, WorldConfig, WorldError};
 use crate::ecology::{DIRS, Ecology, Gate, Gates, Release, powu};
-use crate::field::{FIELD_EVERY, FIELD_SCALE, Field, FieldKind};
+use crate::field::{EcosystemMode, FIELD_EVERY, FIELD_SCALE, Field, FieldKind};
 use crate::grid::{Cell, Rect};
 use crate::hash::Fnv64;
 use crate::material::{MaterialId, MaterialTable, MovementClass};
 use crate::rng::chunk_stream;
-use crate::save::{SaveError, v1};
+use crate::save::{SaveError, v1, v29};
 
 /// Living cells visited per tick by default (SPEC §2.1: 256 per display).
 pub const RANDOM_TICK_BUDGET: usize = 256;
@@ -180,6 +180,7 @@ pub(super) struct Life {
     nutrient: Field,
     co2: Field,
     light: Field,
+    full_fields: Option<Box<[Field; FieldKind::FULL.len()]>>,
     /// Per material: how much light a cell blocks, in 1/255.
     opacity_of: Vec<u8>,
     /// Per field cell: mean opacity and fraction of watery cells.
@@ -230,7 +231,7 @@ pub(super) struct Life {
     /// Whether any surface field column exceeds `surface_ripple_speed` (O(1)).
     has_surface_agitation: bool,
     devices_dirty: bool,
-    /// Bumped whenever a field changes, for renderers.
+    /// Bumped whenever a rendered field changes.
     pub(super) version: u64,
     pub(super) water: Option<MaterialId>,
     air: Option<MaterialId>,
@@ -333,6 +334,7 @@ impl Life {
             nutrient: field.clone(),
             co2: field.clone(),
             light: field,
+            full_fields: None,
             opacity_of,
             opacity: vec![(0.0, 0.0, 0.0); blocks],
             film_water: vec![0; blocks],
@@ -363,19 +365,31 @@ impl Life {
         }
     }
 
-    pub(super) fn field_mut(&mut self, kind: FieldKind) -> &mut Field {
+    pub(super) fn field_mut(&mut self, kind: FieldKind) -> Option<&mut Field> {
         match kind {
-            FieldKind::Nutrient => &mut self.nutrient,
-            FieldKind::Co2 => &mut self.co2,
-            FieldKind::Light => &mut self.light,
+            FieldKind::Nutrient => Some(&mut self.nutrient),
+            FieldKind::Co2 => Some(&mut self.co2),
+            FieldKind::Light => Some(&mut self.light),
+            kind => Some(&mut self.full_fields.as_mut()?[kind.full_index()?]),
         }
     }
 
-    fn field(&self, kind: FieldKind) -> &Field {
+    fn field(&self, kind: FieldKind) -> Option<&Field> {
         match kind {
-            FieldKind::Nutrient => &self.nutrient,
-            FieldKind::Co2 => &self.co2,
-            FieldKind::Light => &self.light,
+            FieldKind::Nutrient => Some(&self.nutrient),
+            FieldKind::Co2 => Some(&self.co2),
+            FieldKind::Light => Some(&self.light),
+            kind => Some(&self.full_fields.as_ref()?[kind.full_index()?]),
+        }
+    }
+
+    fn wake_flow_fields(&mut self) {
+        self.nutrient.wake();
+        self.co2.wake();
+        if let Some(fields) = &mut self.full_fields {
+            for field in fields {
+                field.wake();
+            }
         }
     }
 
@@ -428,21 +442,64 @@ impl World {
         &self.life.eco
     }
 
-    /// A field.
+    /// The tank's ecosystem mode (Simple by default).
+    #[must_use]
+    pub fn ecosystem_mode(&self) -> EcosystemMode {
+        if self.life.full_fields.is_some() {
+            EcosystemMode::Full
+        } else {
+            EcosystemMode::Simple
+        }
+    }
+
+    /// Changes the ecosystem mode. Entering Full starts its extra fields at
+    /// fresh water values. Returning to Simple discards those fields.
+    pub fn set_ecosystem_mode(&mut self, mode: EcosystemMode) {
+        match mode {
+            EcosystemMode::Simple => self.life.full_fields = None,
+            EcosystemMode::Full => {
+                let replacement = self.life.eco.full.replacement;
+                self.life.full_fields.get_or_insert_with(|| {
+                    Box::new(replacement.map(|value| Field::filled(self.width, self.height, value)))
+                });
+            }
+        }
+    }
+
+    /// A field, or `None` when the field requires Full mode and is disabled.
+    #[must_use]
+    pub fn try_field(&self, kind: FieldKind) -> Option<&Field> {
+        self.life.field(kind)
+    }
+
+    /// A field that is enabled in this tank.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the field requires Full mode and is disabled. Use
+    /// [`Self::try_field`] for a field that may be disabled.
     #[must_use]
     pub fn field(&self, kind: FieldKind) -> &Field {
-        self.life.field(kind)
+        match self.try_field(kind) {
+            Some(field) => field,
+            None => panic!("field {} requires Full ecosystem mode", kind.name()),
+        }
     }
 
     /// Adds `amount` (negative to remove) to `kind` over cell `(x, y)`, as
     /// an emission would; the value never drops below zero. Light is
-    /// recomputed from the cells, so additions to it don't last.
+    /// recomputed from the cells, so additions to it don't last. A field
+    /// that is disabled receives no addition.
     pub fn add_to_field(&mut self, kind: FieldKind, x: usize, y: usize, amount: f32) {
-        self.life.field_mut(kind).add_at_cell(x, y, amount);
-        self.life.version += 1;
+        if let Some(field) = self.life.field_mut(kind) {
+            field.add_at_cell(x, y, amount);
+            if kind.full_index().is_none() {
+                self.life.version += 1;
+            }
+        }
     }
 
-    /// Bumped whenever any field changes (renderers re-upload on a change).
+    /// Bumped when nutrient, CO₂, light or current changes, for renderers.
     #[must_use]
     pub fn fields_version(&self) -> u64 {
         self.life.version
@@ -525,12 +582,19 @@ impl World {
     /// A water change (SPEC §2.3, a tray action): the nutrient and CO₂
     /// fields lose the configured fraction, as fresh water replaces old,
     /// and the siphon removes waste, detritus, dead plant matter and
-    /// uneaten food, leaving water. Returns how many cells it siphoned.
+    /// uneaten food, leaving water. In Full mode the nitrogen compounds
+    /// are diluted, while oxygen and temperature blend with fresh water.
+    /// Returns how many cells it siphoned.
     pub fn water_change(&mut self) -> usize {
         let cfg = self.life.eco.water_change;
         let keep = 1.0 - cfg.fraction;
         self.life.nutrient.scale(keep);
         self.life.co2.scale(keep);
+        if let Some(fields) = &mut self.life.full_fields {
+            for (field, replacement) in fields.iter_mut().zip(self.life.eco.full.replacement) {
+                field.replace_fraction(cfg.fraction, replacement);
+            }
+        }
         self.life.version += 1;
         let Some(water) = self.life.water else {
             return 0;
@@ -730,6 +794,40 @@ impl World {
                 h.write(&v.to_bits().to_le_bytes());
             }
         }
+        if let Some(fields) = &self.life.full_fields {
+            h.write(b"full ecosystem");
+            for field in fields {
+                h.write(&[u8::from(field.is_active())]);
+                for v in field.values() {
+                    h.write(&v.to_bits().to_le_bytes());
+                }
+            }
+        }
+    }
+
+    pub(super) fn save_full_fields(&self) -> Option<v29::FullFields> {
+        self.life
+            .full_fields
+            .as_ref()
+            .map(|fields| std::array::from_fn(|i| fields[i].to_v1()))
+    }
+
+    #[allow(clippy::similar_names)] // nitrite and nitrate are distinct compounds
+    pub(super) fn load_full_fields(&mut self, saved: v29::FullFields) -> Result<(), SaveError> {
+        let restore = |saved| {
+            let mut field = Field::new(self.width, self.height);
+            field.load_v1(saved)?;
+            Ok::<_, SaveError>(field)
+        };
+        let [ammonia, nitrite, nitrate, o2, temperature] = saved;
+        self.life.full_fields = Some(Box::new([
+            restore(ammonia)?,
+            restore(nitrite)?,
+            restore(nitrate)?,
+            restore(o2)?,
+            restore(temperature)?,
+        ]));
+        Ok(())
     }
 
     /// Runs after the movement pass and the chunk bookkeeping of a tick.
@@ -1009,10 +1107,11 @@ impl World {
         let (buffer, emit, decay, reactions) = (b.buffer, b.emit, b.decay, b.reactions.len());
         let (wilt, grows) = (b.wilt, b.grows.len());
         let kf = f32::from(k);
-        if let Some(buf) = buffer {
+        if let Some(buf) = buffer
+            && let Some(field) = self.life.field_mut(buf.field)
+        {
             // The state counts units drawn from a full buffer, so a fresh
             // cell is full; amounts are whole units so cell and field agree.
-            let field = self.life.field_mut(buf.field);
             let f = field.at_cell(x, y);
             let drawn = cell.state;
             let step = buf.rate * kf;
@@ -1032,8 +1131,9 @@ impl World {
                 }
             }
         }
-        if let Some(e) = emit {
-            let field = self.life.field_mut(e.field);
+        if let Some(e) = emit
+            && let Some(field) = self.life.field_mut(e.field)
+        {
             let f = field.at_cell(x, y);
             if f < e.up_to {
                 field.add_at_cell(x, y, (e.rate * kf).min(e.up_to - f));
@@ -1187,8 +1287,10 @@ impl World {
             self.write_cell(x, y, b, &mut None);
             self.cells[i].state = 1;
         }
-        if let Some(c) = g.consume {
-            self.life.field_mut(c.field).add_at_cell(x, y, -c.amount);
+        if let Some(c) = g.consume
+            && let Some(field) = self.life.field_mut(c.field)
+        {
+            field.add_at_cell(x, y, -c.amount);
         }
         true
     }
@@ -1242,7 +1344,9 @@ impl World {
     }
 
     fn gate_open(&self, g: Gate, x: usize, y: usize) -> bool {
-        g.holds(self.life.field(g.field).at_cell(x, y))
+        self.life
+            .field(g.field)
+            .is_some_and(|field| g.holds(field.at_cell(x, y)))
     }
 
     fn gates_open(&self, gates: Gates, x: usize, y: usize) -> bool {
@@ -1250,8 +1354,10 @@ impl World {
     }
 
     fn release(&mut self, r: Option<Release>, x: usize, y: usize) {
-        if let Some(r) = r {
-            self.life.field_mut(r.field).add_at_cell(x, y, r.amount);
+        if let Some(r) = r
+            && let Some(field) = self.life.field_mut(r.field)
+        {
+            field.add_at_cell(x, y, r.amount);
         }
     }
 
@@ -1551,8 +1657,7 @@ impl World {
 
         if jet_sources.is_empty() && intake_sources.is_empty() {
             if wake {
-                life.nutrient.wake();
-                life.co2.wake();
+                life.wake_flow_fields();
                 self.wake_rafts();
             }
             self.life.version += 1;
@@ -1699,8 +1804,7 @@ impl World {
         // A resting field may now be carried by the new current, and a
         // resting floater set drifting (T6c part 2).
         if wake {
-            life.nutrient.wake();
-            life.co2.wake();
+            life.wake_flow_fields();
             self.wake_rafts();
         }
         self.life.version += 1;
@@ -1874,6 +1978,11 @@ impl World {
         if a || b {
             life.version += 1;
         }
+        if let Some(fields) = &mut life.full_fields {
+            for (field, diffusion) in fields.iter_mut().zip(life.eco.full.diffusion) {
+                field.step(diffusion, 0.0, current);
+            }
+        }
     }
 
     pub(super) fn catch_up_fields(&mut self, start: u64) {
@@ -1884,6 +1993,11 @@ impl World {
         let b = life.co2.catch_up(c.diffusion, c.decay, steps);
         if a || b {
             life.version += 1;
+        }
+        if let Some(fields) = &mut life.full_fields {
+            for (field, diffusion) in fields.iter_mut().zip(life.eco.full.diffusion) {
+                field.catch_up(diffusion, 0.0, steps);
+            }
         }
     }
 

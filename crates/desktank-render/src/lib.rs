@@ -89,7 +89,10 @@ impl FieldOverlay {
         if name == "flow" {
             Some(Self::Flow)
         } else {
-            desktank_sim::FieldKind::from_name(name).map(Self::Scalar)
+            desktank_sim::FieldKind::SIMPLE
+                .into_iter()
+                .find(|kind| kind.name() == name)
+                .map(Self::Scalar)
         }
     }
 
