@@ -1087,6 +1087,7 @@ async function loadScene(toml: string, sceneSeed: number, width: number, height:
   canvas.width = width;
   canvas.height = height;
   await cancelNewTank();
+  // Skip local-time sync so scripted scenes match the render references lit at noon.
   replaceTank(WebTank.fromScript(toml, sceneSeed, width, height));
   tank.setFieldOverlay("");
   if (!tank.backend()) await attachGraphics();
