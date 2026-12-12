@@ -1552,8 +1552,12 @@ mod tests {
             let (w, _) = heated_world(size, 28.0);
             let atlas = Atlas::build(w.species(), w.device_kinds());
             let (coarse, fine, _) = led_texels(&atlas, &w);
-            assert!(coarse[0] > 0xe0, "{size:?} coarse {coarse:?}");
-            assert!(fine[0] > 0xe0, "{size:?} fine {fine:?}");
+            // Bright and amber, not the white coil beside it: red well above
+            // blue as well.
+            for (what, t) in [("coarse", coarse), ("fine", fine)] {
+                let amber = u16::from(t[0]) > u16::from(t[2]) + 0x20;
+                assert!(t[0] > 0xe0 && amber, "{size:?} {what} {t:?}");
+            }
         }
     }
 
