@@ -50,9 +50,9 @@ use desktank_sim::tools::{
 };
 use desktank_sim::{
     CreatureCard, CreatureId, DEFAULT_CREATURE_CAP, DeviceId, DeviceKind, EcosystemMode,
-    FilterSize, MAX_CREATURE_CAP, MaterialTable, Mount, NeedReading, NewTankConfig, PlantStart,
-    RinseKind, Script, Species, TankPreset, World, WorldConfig, catch_up_seconds, cheats,
-    dimensions_cm as sim_dimensions_cm, save,
+    FilterSize, HEATER_TARGET_RANGE, MAX_CREATURE_CAP, MaterialTable, Mount, NeedReading,
+    NewTankConfig, PlantStart, RinseKind, Script, Species, TankPreset, World, WorldConfig,
+    catch_up_seconds, cheats, dimensions_cm as sim_dimensions_cm, save,
 };
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -117,6 +117,14 @@ pub fn grid_for(width: u32, height: u32, scale: u32) -> Vec<u32> {
 #[must_use]
 pub fn brush_range() -> Vec<u32> {
     vec![tools::MIN_RADIUS, tools::MAX_RADIUS]
+}
+
+/// The range a heater's thermostat target can take, `[lowest, highest]` in
+/// °C, for the page's target buttons to stop at.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = heaterTargetRange))]
+#[must_use]
+pub fn heater_target_range() -> Vec<f32> {
+    vec![*HEATER_TARGET_RANGE.start(), *HEATER_TARGET_RANGE.end()]
 }
 
 /// Available magnification factors for the magnify tool (`[2, 4, 6, 8]`).
@@ -897,7 +905,14 @@ impl WebTank {
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = placementDeviceSize))]
     #[must_use]
     pub fn placement_device_size(&self) -> String {
-        self.tools.device_size().name().to_owned()
+        // What the selected kind will place: a size it doesn't offer is the
+        // nearest smaller one it does (a filter after a 300 W heater is Large).
+        let world = self.tank.world();
+        let size = self.tools.device_size();
+        let size = self.tools.sizeable_device(world).map_or(size, |kind| {
+            world.device_kinds().art(kind, size).filter_size
+        });
+        size.name().to_owned()
     }
 
     /// Sets the size of the next sizeable filter placed and updates its ghost.
@@ -1248,15 +1263,18 @@ impl WebTank {
         let missing = || "That device is no longer in the tank".to_owned();
         let id = u16::try_from(id).map(DeviceId).map_err(|_| missing())?;
         let world = self.tank.world_mut();
-        if world.device(id).is_none() {
+        let Some(before) = world.device(id).map(|d| d.target) else {
             return Err(missing());
-        }
-        if world.step_heater_target(id, steps).is_none() {
+        };
+        let Some(after) = world.step_heater_target(id, steps) else {
             return Err("That device has no thermostat".to_owned());
+        };
+        // A step at the end of the range changes nothing: no save, no redraw.
+        if after.to_bits() != before.to_bits() {
+            self.dirty = true;
+            // Redraw so the inspect card shows it, even while paused.
+            self.tank.invalidate();
         }
-        self.dirty = true;
-        // Redraw so the inspect card shows it, even while paused.
-        self.tank.invalidate();
         let world = self.tank.world();
         let d = world.device(id).ok_or_else(missing)?;
         let art = world.device_kinds().for_device(d);

@@ -26,7 +26,7 @@
 // The webOS build (`pnpm build:web -- --legacy`, SPEC D26) runs this same
 // page on Chrome 68: <html data-build="webos">, MVP wasm, lowered syntax.
 // Keep to Chrome 68's APIs or feature-detect (docs/notes/web-and-webos.md).
-import init, { Graphics, WebTank, brushRange, dimensionsCm, gridFor, tankPresets, zoomLevels } from "./pkg/desktank_web.js";
+import init, { Graphics, WebTank, brushRange, dimensionsCm, gridFor, heaterTargetRange, tankPresets, zoomLevels } from "./pkg/desktank_web.js";
 import type { Hooks, Settings } from "./hooks.js";
 import type { Save } from "./store.ts";
 import { Ownership } from "./ownership.ts";
@@ -167,6 +167,8 @@ const deviceGuardInput = $<HTMLInputElement>("device-guard");
 const deviceSize = $("device-size");
 const heaterTarget = $("heater-target");
 const heaterTargetOut = $<HTMLOutputElement>("heater-target-out");
+const heaterCoolerBtn = $<HTMLButtonElement>("heater-cooler");
+const heaterWarmerBtn = $<HTMLButtonElement>("heater-warmer");
 const playBtn = $<HTMLButtonElement>("play");
 const stepBtn = $<HTMLButtonElement>("step");
 const seedInput = $<HTMLInputElement>("seed");
@@ -1756,6 +1758,10 @@ function showHeaterLine(rest: string[], placeText: string, preserveCell: boolean
   if (owner && !handingOver) {
     showFilterControls(false);
     heaterTargetOut.textContent = `${target} °C`;
+    // Stop at the ends of the range, which the binding knows.
+    const [lowest, highest] = heaterTargetRange();
+    heaterCoolerBtn.disabled = Number(target) <= lowest;
+    heaterWarmerBtn.disabled = Number(target) >= highest;
     showDeviceSizes(deviceSize, size, tank.deviceSizeLabels(name), "Inspected");
     deviceActions.hidden = false;
   } else {
@@ -2510,8 +2516,8 @@ function wireInput() {
   for (const button of deviceSize.querySelectorAll("button")) {
     button.addEventListener("click", () => resizeInspectedDevice(button.value));
   }
-  $("heater-cooler").addEventListener("click", () => stepInspectedHeater(-1));
-  $("heater-warmer").addEventListener("click", () => stepInspectedHeater(1));
+  heaterCoolerBtn.addEventListener("click", () => stepInspectedHeater(-1));
+  heaterWarmerBtn.addEventListener("click", () => stepInspectedHeater(1));
   // The input mirrors into the card, so the page's shortcuts must not see
   // its keys (the document handler skips inputs); Enter names, Escape cancels.
   nameInput.addEventListener("focus", () => {

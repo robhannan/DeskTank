@@ -2007,6 +2007,13 @@ fn heater_size_and_target_controls_report_watts_and_step_the_target() {
     // The tank is 72 cells tall: a 200 W heater fits, a 300 W one can't.
     t.set_placement_device_size("large").unwrap();
     assert_eq!(t.placement_device_size(), "large");
+    // A filter can't take the heater's 300 W: it shows the Large it places.
+    t.set_placement_device_size("extra_large").unwrap();
+    assert_eq!(t.placement_device_size(), "extra_large");
+    t.select(slot(&t, "device internal_filter"));
+    assert_eq!(t.placement_device_size(), "large");
+    t.select(slot(&t, "device heater"));
+    t.set_placement_device_size("large").unwrap();
 
     // Place it and inspect it: a Simple tank's heater has no water to read.
     drag(&mut t, 4, 45);
@@ -2047,6 +2054,19 @@ fn heater_size_and_target_controls_report_watts_and_step_the_target() {
         t.step_heater_target(99, 1).unwrap_err(),
         "That device is no longer in the tank"
     );
+    // Only a step that moves the target is an edit to save; the buttons
+    // stop at the range the binding reports.
+    assert_eq!(heater_target_range(), [18.0, 32.0]);
+    let _ = t.save();
+    t.step_heater_target(u32::from(id), -1).unwrap();
+    assert!(!t.save_needed(), "already at the lowest target");
+    t.step_heater_target(u32::from(id), 1).unwrap();
+    assert!(t.save_needed(), "stepped up");
+    t.step_heater_target(u32::from(id), 1000).unwrap();
+    let _ = t.save();
+    t.step_heater_target(u32::from(id), 1).unwrap();
+    assert!(!t.save_needed(), "already at the highest target");
+    t.step_heater_target(u32::from(id), -1000).unwrap();
 
     // Resizing reports watts, in both the line and an error.
     let line = t.set_device_size(u32::from(id), "small").unwrap();
