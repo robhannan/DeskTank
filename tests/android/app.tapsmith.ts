@@ -7,10 +7,12 @@ import {
   SETTINGS_ACTIVITY,
   adb,
   decodePng,
+  deviceMinute,
   inOrder,
   logcat,
   lastPaletteLayout,
   logcatTime,
+  minutesSince,
   paletteSize,
   paletteSlot,
   type PaletteLayout,
@@ -70,12 +72,14 @@ afterAll(async () => {
 });
 
 test("the Activity draws, pours with touch and saves on Back", async ({ device }) => {
+  const localStart = await deviceMinute();
   const start = await shell(
     "am", "start", "-W", "-a", "android.intent.action.MAIN",
     "-c", "android.intent.category.LAUNCHER", "-n", ACTIVITY,
   );
   expect(start).toContain("Status: ok");
-  const { width, height } = await waitForFirstFrame("App", logStart, 120_000);
+  const { width, height, minute } = await waitForFirstFrame("App", logStart, 120_000);
+  expect(minutesSince(minute, localStart)).toBeLessThanOrEqual(minutesSince(await deviceMinute(), localStart));
 
   try {
     await expect

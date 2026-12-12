@@ -10,9 +10,11 @@ import {
   PACKAGE,
   currentDream,
   decodePng,
+  deviceMinute,
   getSecure,
   logcat,
   logcatTime,
+  minutesSince,
   putSecure,
   recordedFatals,
   tankShares,
@@ -76,6 +78,7 @@ afterAll(async () => {
 test("the Dream draws with the tour off and ends on a key", async ({ device }) => {
   await setTour(false);
   const started = await logcatTime();
+  const localStart = await deviceMinute();
   // IDreamManager.dream(): the shell user may call it, unlike
   // `cmd dreams start-dreaming` (PROGRESS, A0).
   await shell("service", "call", "dreams", "1");
@@ -83,6 +86,7 @@ test("the Dream draws with the tour off and ends on a key", async ({ device }) =
   // The first draw compiles the pipelines (seconds on a device). Fail at
   // once, with the lines, if the app crashes meanwhile.
   const frame = await waitForFirstFrame("Dream", started, 120_000);
+  expect(minutesSince(frame.minute, localStart)).toBeLessThanOrEqual(minutesSince(await deviceMinute(), localStart));
   // The wide tank still uses the crop camera for a portrait Dream.
   expect(frame.camera).toBe(frame.height > frame.width);
 

@@ -85,6 +85,16 @@ export async function logcatTime(): Promise<string> {
   return (await shell("date", "+%s.%N")).trim();
 }
 
+export async function deviceMinute(): Promise<number> {
+  const [hour, minute] = (await shell("date", "+%H:%M")).trim().split(":").map(Number);
+  return hour * 60 + minute;
+}
+
+// The first draw can span a minute boundary on a slow emulator.
+export function minutesSince(minute: number, start: number): number {
+  return (minute - start + 1440) % 1440;
+}
+
 export async function logcat(since: string): Promise<{ crash: string; main: string }> {
   return {
     crash: await adb("logcat", "-d", "-T", since, "-b", "crash", "-v", "threadtime"),
@@ -96,15 +106,17 @@ export async function waitForFirstFrame(
   host: "App" | "Dream",
   since: string,
   timeoutMs: number,
-): Promise<{ width: number; height: number; camera: boolean }> {
-  const frame = new RegExp(` I DeskTank\\s*: first frame (\\d+)x(\\d+)[^\\n]*, host ${host}, camera (on|off)\\)`);
+): Promise<{ width: number; height: number; camera: boolean; minute: number }> {
+  const frame = new RegExp(` I DeskTank\\s*: first frame (\\d+)x(\\d+)[^\\n]*, host ${host}, camera (on|off), tank minute (\\d+)\\)`);
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const { crash, main } = await logcat(since);
     const fatals = appFatals(crash, main);
     if (fatals.length > 0) throw new Error(`the app crashed before its first frame:\n${fatals.join("\n")}`);
     const match = frame.exec(main);
-    if (match) return { width: Number(match[1]), height: Number(match[2]), camera: match[3] === "on" };
+    if (match) {
+      return { width: Number(match[1]), height: Number(match[2]), camera: match[3] === "on", minute: Number(match[4]) };
+    }
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
   throw new Error(`no ${host} first frame within ${timeoutMs / 1000} s`);
@@ -342,27 +354,36 @@ export function decodePng(png: Uint8Array): Image {
 
 // What the frame shows, sampling every `step`th pixel each way: the share
 // of the whole frame that is water (blue well above red and at least
-// green: the lit water's gradient from #1f4e79 down to its dark depths) and
-// the share of the bottom quarter that is sand (warm and light, #d8c08a and
-// its texels). A blank, black or one-colour frame has no sand.
+// green) and the share of the bottom quarter that is sand. Sand has much
+// more red than the water under the same light, including at night.
 export function tankShares(image: Image, step = 4): { water: number; sand: number } {
   let water = 0;
   let all = 0;
-  let sand = 0;
+  let midWater = 0;
+  let midWaterRed = 0;
   let bottom = 0;
+  const sandByRed = new Uint32Array(256);
   const floor = Math.floor(image.height * 0.75);
   for (let y = 0; y < image.height; y += step) {
     for (let x = 0; x < image.width; x += step) {
       const o = (y * image.width + x) * 4;
       const [r, g, b] = [image.rgba[o], image.rgba[o + 1], image.rgba[o + 2]];
       all++;
-      if (b >= r + 30 && b >= g) water++;
+      if (b >= r + 30 && b >= g) {
+        water++;
+        if (y >= image.height / 4 && y < floor) {
+          midWater++;
+          midWaterRed += r;
+        }
+      }
       if (y >= floor) {
         bottom++;
-        if (r >= 150 && r >= b + 50) sand++;
+        if (r >= b - 18) sandByRed[r]++;
       }
     }
   }
+  const sandRed = Math.max(40, Math.ceil(4 * midWaterRed / Math.max(1, midWater)));
+  const sand = sandByRed.subarray(sandRed).reduce((sum, count) => sum + count, 0);
   return { water: all ? water / all : 0, sand: bottom ? sand / bottom : 0 };
 }
 
