@@ -291,21 +291,35 @@ mod tests {
     }
 
     #[test]
-    fn saves_heater_edits_while_paused() {
-        let dir = temp("heater");
+    fn saves_heater_and_filter_edits_while_paused() {
+        use desktank_sim::{DeviceKind, RinseKind};
+
+        let dir = temp("device-edits");
         let mut p = Persistence::open(Some(dir.clone())).unwrap();
-        let tank = world(1);
+        let mut tank = world(1);
+        let heater = tank
+            .add_device(DeviceKind::Heater, 4, 20, false)
+            .unwrap()
+            .unwrap();
+        let filter = tank
+            .add_device(DeviceKind::InternalFilter, 100, 20, false)
+            .unwrap()
+            .unwrap();
+        tank.set_device_media_load(filter, 0.8);
         p.save(&tank, "test");
-        let (mut tank_again, original) = p.load().unwrap();
-        assert!(tank_again.heater().on);
-        tank_again.set_heater_on(false);
-        tank_again.set_heater_target(27.5);
+
+        // The edits the window's keys make move no tick.
+        let (mut tank, original) = p.load().unwrap();
+        tank.step_heater_target(heater, 5).unwrap();
+        tank.rinse_device(filter, RinseKind::Gentle);
         p.mark_changed();
-        p.save(&tank_again, "test");
+        p.save(&tank, "test");
+
         let (loaded, latest) = p.load().unwrap();
         assert_ne!(latest, original);
-        assert_eq!(loaded.heater(), tank_again.heater());
-        assert!(!loaded.heater().on);
+        assert_eq!(loaded.device(heater).unwrap().target, 27.5);
+        assert_eq!(loaded.device(filter).unwrap().media_load, 0.0);
+        assert_eq!(loaded.state_hash(), tank.state_hash());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

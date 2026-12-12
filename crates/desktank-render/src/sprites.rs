@@ -161,10 +161,10 @@ impl Atlas {
             }
         }
         let device_arts = device_kinds.iter().flat_map(|medium| {
-            FilterSize::ALL
-                .into_iter()
-                .filter(|&size| medium.sizeable() || size == FilterSize::Medium)
-                .map(|size| device_kinds.art(medium.kind, size))
+            device_kinds
+                .sizes(medium.kind)
+                .iter()
+                .map(|&size| device_kinds.art(medium.kind, size))
         });
         arts.extend(device_arts.map(|art| {
             (
@@ -457,8 +457,12 @@ impl Atlas {
             None => ([LOOK_ALIVE, 0.0], DEVICE_DEPTH),
         };
         let available = MAX_SPRITES - sprites.len();
+        // A heater's LED is its art's second frame, lit while it heats. The
+        // frame is picked from state the sim already holds, so a lamp change
+        // costs no more than the redraw the changed field step wakes anyway.
+        let frame = usize::from(ghost.is_none() && d.heating);
         let mut push = |rows, world_y, depth| {
-            sprites.push(self.device_sprite_slice(art, d, rows, world_y, look, depth));
+            sprites.push(self.device_sprite_slice(art, d, rows, world_y, look, depth, frame));
         };
         if let Some((top_end, bottom_start)) = art.tube_stretch
             && span > height
@@ -493,7 +497,9 @@ impl Atlas {
         }
     }
 
-    /// A vertical cell-aligned slice, with its top at an explicit world row.
+    /// A vertical cell-aligned slice, with its top at an explicit world row,
+    /// of art frame `frame` (the last one if the art has fewer).
+    #[allow(clippy::too_many_arguments)] // the slice's place, look and frame
     fn device_sprite_slice(
         &self,
         art: &DeviceArt,
@@ -502,9 +508,10 @@ impl Atlas {
         world_y: usize,
         look: [f32; 2],
         depth: f32,
+        frame: usize,
     ) -> Sprite {
         let entry = self.devices[&(art.kind, art.filter_size)];
-        let (base_origin, base_fine) = Self::origins(&entry, 0);
+        let (base_origin, base_fine) = Self::origins(&entry, frame.min(entry.frames - 1));
         let w = art.size.0;
         let h = rows.len();
         let dy_coarse = rows.start * TEXELS_PER_CELL;
@@ -1452,6 +1459,122 @@ mod tests {
         assert!(include_str!("tank.wgsl").contains("@location(10) band: f32"));
     }
 
+    /// A Full tank with one heater of `size` on the left glass, aimed at
+    /// `target`, ticked 40 times.
+    fn heated_world(size: FilterSize, target: f32) -> (World, desktank_sim::DeviceId) {
+        let mut w = World::new(
+            WorldConfig {
+                width: 80,
+                height: 90,
+                seed: 1,
+                water_level: 1.0,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        w.set_ecosystem_mode(desktank_sim::EcosystemMode::Full);
+        let id = w
+            .add_device_sized(DeviceKind::Heater, size, 0, 10, false)
+            .unwrap()
+            .unwrap();
+        w.set_heater_target(id, target).unwrap();
+        for _ in 0..40 {
+            w.tick();
+        }
+        (w, id)
+    }
+
+    /// The heater's one sprite slice, and its LED texel in the atlas at
+    /// the coarse and the fine frame it points at (`(row, column)` in the
+    /// source art, from the art's top).
+    fn led_texels(atlas: &Atlas, w: &World) -> ([u8; 4], [u8; 4], Sprite) {
+        let (mut sprites, mut out) = (Vec::new(), Vec::new());
+        atlas.instances(w, &mut sprites, &mut out);
+        let [sprite] = sprites
+            .try_into()
+            .unwrap_or_else(|v: Vec<Sprite>| panic!("a heater is one slice, got {}", v.len()));
+        let texel = |(x, y): (usize, usize), row, col| {
+            let at = ((y + row) * ATLAS_WIDTH + x + col) * 4;
+            <[u8; 4]>::try_from(&atlas.image[at..at + 4]).unwrap()
+        };
+        (
+            texel(sprite.origin, 23, 6),
+            texel(sprite.fine, 47, 12),
+            sprite,
+        )
+    }
+
+    #[test]
+    fn a_heaters_led_is_lit_only_while_it_heats() {
+        // The water is at 20 °C, so a heater aimed at 28 heats.
+        let (mut w, id) = heated_world(FilterSize::Medium, 28.0);
+        let atlas = Atlas::build(w.species(), w.device_kinds());
+        assert!(w.device(id).unwrap().heating);
+        let (lit_coarse, lit_fine, lit) = led_texels(&atlas, &w);
+        // Bright amber, red well above the dull dark one.
+        assert!(
+            lit_coarse[0] > 0xe0 && lit_coarse[3] == 255,
+            "{lit_coarse:?}"
+        );
+        assert!(lit_fine[0] > 0xe0 && lit_fine[3] == 255, "{lit_fine:?}");
+
+        // At a target at or below the water it goes out: the same art's
+        // first frame, one frame's width to the left of the lit one.
+        w.set_heater_target(id, 18.0).unwrap();
+        for _ in 0..40 {
+            w.tick();
+        }
+        assert!(!w.device(id).unwrap().heating);
+        let (idle_coarse, idle_fine, idle) = led_texels(&atlas, &w);
+        assert!(
+            idle_coarse[0] < 0x90 && idle_coarse[3] == 255,
+            "{idle_coarse:?}"
+        );
+        assert!(idle_fine[0] < 0x90 && idle_fine[3] == 255, "{idle_fine:?}");
+        assert_eq!(lit.frame, idle.frame);
+        assert_eq!(lit.origin.0, idle.origin.0 + lit.frame.0);
+        assert_eq!(lit.fine.0, idle.fine.0 + lit.frame.0 * 2);
+        assert_eq!((lit.origin.1, lit.fine.1), (idle.origin.1, idle.fine.1));
+        // The LED is amber: more red than blue, in both states.
+        for t in [lit_coarse, lit_fine, idle_coarse, idle_fine] {
+            assert!(t[0] > t[2] + 0x20, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn a_heaters_led_sits_above_the_stretch_in_every_size() {
+        // Every size keeps the LED at the same texel and in both frames.
+        for size in desktank_sim::DeviceKinds::builtin()
+            .unwrap()
+            .sizes(DeviceKind::Heater)
+            .to_vec()
+        {
+            let (w, _) = heated_world(size, 28.0);
+            let atlas = Atlas::build(w.species(), w.device_kinds());
+            let (coarse, fine, _) = led_texels(&atlas, &w);
+            // Bright and amber, not the white coil beside it: red well above
+            // blue as well.
+            for (what, t) in [("coarse", coarse), ("fine", fine)] {
+                let amber = u16::from(t[0]) > u16::from(t[2]) + 0x20;
+                assert!(t[0] > 0xe0 && amber, "{size:?} {what} {t:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_placement_ghost_never_lights_its_led() {
+        let (w, id) = heated_world(FilterSize::Medium, 28.0);
+        let lit = *w.device(id).unwrap();
+        assert!(lit.heating);
+        let atlas = Atlas::build(w.species(), w.device_kinds());
+        let (mut sprites, mut out) = (Vec::new(), Vec::new());
+        atlas.instances_with(&w, Some((lit, true)), None, None, &mut sprites, &mut out);
+        // The placed heater is first and the ghost last; the ghost is drawn
+        // from the first frame even though the heater it copies is heating.
+        let (placed, ghost) = (sprites[0], sprites[1]);
+        assert_eq!(placed.origin.0, ghost.origin.0 + ghost.frame.0);
+    }
+
     #[test]
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn devices_pack_within_webgl2_limits_at_their_instance_origins() {
@@ -1478,6 +1601,7 @@ mod tests {
             (DeviceKind::HobFilter, 74, 0),
             (DeviceKind::UnderGravelFilter, 135, 40),
             (DeviceKind::UnderGravelPanel, 108, 76),
+            (DeviceKind::Heater, 154, 10),
         ] {
             assert!(
                 w.add_device(kind, x, y, false).unwrap().is_some(),
@@ -1487,8 +1611,8 @@ mod tests {
         assert_eq!(w.devices().count(), DeviceKind::ALL.len());
         let mut out = Vec::new();
         let mut sprites = Vec::new();
-        // Six devices, one extra HOB slice and seven extra telescoping slices.
-        assert_eq!(atlas.instances(&w, &mut sprites, &mut out), 14);
+        // Seven devices, one extra HOB slice and seven extra telescoping slices.
+        assert_eq!(atlas.instances(&w, &mut sprites, &mut out), 15);
         for d in w.devices() {
             let art = w.device_kinds().for_device(d);
             let (cw, ch) = art.size;
@@ -1561,7 +1685,7 @@ mod tests {
         let atlas = Atlas::build(w.species(), w.device_kinds());
         let mut sprites = Vec::new();
         for medium in w.device_kinds().iter().filter(|art| art.sizeable()) {
-            for size in FilterSize::ALL {
+            for &size in w.device_kinds().sizes(medium.kind) {
                 let (ghost, fits) = w.device_placement_sized(medium.kind, size, 32, 40, false);
                 let art = w.device_kinds().for_device(&ghost);
                 sprites.clear();

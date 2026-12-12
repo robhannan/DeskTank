@@ -432,33 +432,39 @@ target computes the same bits.
     water closes a fraction of its gap to the room each second through
     the surface row and the side and bottom walls (three rates: a surface
     pass, a wall pass for the left and right columns and a bottom pass; a
-    corner takes both), and interior cells follow by diffusion. The
-    **heater** is a tank-level setting, not a placed device, so it needs no
-    art: it is on at 25 °C in a new tank (`heater_target` in
-    `[ecosystem.temperature]`), and a tank saved in version 30 or later
-    stores its on/off state and its target (10 to 35 °C). While on, it
-    warms every field cell still below the target by `heater_rate` degrees
-    per second and stops exactly at the target, like a thermostat. It
-    never cools, so a target below the room does nothing, and with the
-    heater off the water drifts to the room. Only water exchanges with
-    the room, in proportion to a cell's wet fraction (a cell the waterline
-    splits exchanges at that share of the rate); cells above the waterline
-    and solid cells are heated to the target but never exchange, so with
-    the heater off they cool only by diffusion into the water. The
-    exchange runs on every field step in Full mode even when the field
-    rests, so a resting tank away from the room still drains through its
-    walls; it allocates nothing and wakes no chunks when nothing changes.
-    The heater is tank-wide rather than at one spot (the cells over the air above the water too, which nothing
-    reads), so a held tank is uniform and the field rests instead of
-    chasing a gradient. A heater too weak for the room gap sits below its
-    target at the cold edges. Version 30 saves store the heater, Simple
-    saves too, so a mode switch keeps it; older saves load with the ecology's default (on). The heater setting is kept
-    but inert in Simple mode, and is hashed in Full mode only. Like the
-    gases, heat exchange and the heater run on live ticks only: away-time
-    catch-up applies diffusion and the current alone. The rates are in
+    corner takes both), and interior cells follow by diffusion, so a
+    tank with no heater rests at the room's temperature (the owner's
+    choice, 20 °C). Only water exchanges with the room, in proportion to a
+    cell's wet fraction (a cell the waterline splits exchanges at that
+    share of the rate); cells above the waterline and solid cells never
+    exchange, and cool only by diffusion into the water. The exchange runs
+    on every field step in Full mode even when the field rests, so a
+    resting tank away from the room still drains through its walls; it
+    allocates nothing and wakes no chunks when nothing changes.
+
+    Only a **heater** device ([devices](devices.md), #662) warms the water
+    above the room. Each has its own target (18 to 32 °C, 25 °C by
+    default) and power (50, 100, 200 or 300 W). On each field step a heater
+    whose sensing cell (the field cell at the middle of its tube) is more
+    than 0.1 °C below its target switches on, and stays on until its heat
+    brings that cell up to the target, adding `heater_rate_per_watt` × watts ×
+    `FIELD_DT` degrees to the field cells over its footprint, shared among
+    its footprint cells, and never takes a cell above the target. It never
+    cools, so a target below the room does nothing and a tank drifts back
+    to the room when the heater is removed. The thermostat reads the
+    water beside the heater, so the water there warms first and the rest
+    follows by diffusion; a heated tank is never entirely at rest, since
+    the room keeps drawing heat out and the heater keeps topping it up. A
+    heater too weak for the room gap settles below its target. A heater's
+    target is in the state hash and its save record (format version 31);
+    its `heating` lamp is derived from the field and is neither. Version 30
+    saves stored a tank-level heater setting, which no longer exists and is
+    ignored on load. Like the gases, heat exchange and heating run on live
+    ticks only: away-time catch-up applies diffusion and the current alone,
+    and in Simple mode a heater does nothing. The rates are in
     `[ecosystem.temperature]` in `assets/fields.toml`; older files without
     the table inherit the built-in ones. Fresh replacement water from a
-    water change is at the room temperature, so the heater warms it back.
+    water change is at the room temperature, so a heater warms it back.
 
   Planned chemistry and equipment:
 

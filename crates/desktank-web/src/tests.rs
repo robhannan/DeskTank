@@ -1958,33 +1958,147 @@ fn ecosystem_mode_bindings_apply_to_scripts_and_saves() {
 }
 
 #[test]
-fn heater_bindings_apply_to_scripts_and_saves() {
-    let mut t = paused();
-    assert!(t.heater_on());
-    assert!((t.heater_target() - 25.0).abs() < f32::EPSILON);
-    // Unchanged settings aren't edits.
-    t.set_heater_on(true);
-    t.set_heater_target(25.0);
-    t.set_heater_target(f32::NAN);
-    assert!(!t.save_needed());
-    t.set_heater_on(false);
-    assert!(t.save_needed());
-    t.set_heater_target(99.0);
-    assert!((t.heater_target() - desktank_sim::HEATER_TARGET_RANGE.end()).abs() < f32::EPSILON);
-    t.set_heater_target(27.5);
+fn a_scripted_heater_keeps_its_size_and_target_through_a_save() {
+    let source = "ticks = 1\n[world]\necosystem_mode = 'full'\n[[place]]\ndevice = 'heater'\nx = 2\ny = 40\n\
+                  size = 'large'\ntarget = 27.5";
+    let t = WebTank::from_script(source, 1, 512, 288).unwrap();
+    let heater = |t: &WebTank| {
+        let d = *t
+            .tank
+            .world()
+            .devices()
+            .find(|d| d.kind == desktank_sim::DeviceKind::Heater)
+            .unwrap();
+        (d.size, d.target)
+    };
+    assert_eq!(
+        heater(&t),
+        (desktank_sim::FilterSize::Large, 27.5),
+        "the script places it"
+    );
     let loaded = WebTank::from_save(&t.export_save(), 512, 288).unwrap();
-    assert!(!loaded.heater_on());
-    assert!((loaded.heater_target() - 27.5).abs() < f32::EPSILON);
-    let scripted = WebTank::from_script(
-        "[world]\necosystem_mode = 'full'\nheater = false\nheater_target = 26.0",
-        1,
-        512,
-        288,
-    )
-    .unwrap();
-    assert!(!scripted.heater_on());
-    assert!((scripted.heater_target() - 26.0).abs() < f32::EPSILON);
-    assert!(WebTank::from_script("[world]\nheater_target = 50", 1, 512, 288).is_err());
+    assert_eq!(heater(&loaded), heater(&t));
+    // The tank-level keys no longer exist.
+    assert!(WebTank::from_script("[world]\nheater_target = 26", 1, 512, 288).is_err());
+    assert!(WebTank::from_script("[world]\nheater = false", 1, 512, 288).is_err());
+}
+
+#[test]
+fn heater_size_and_target_controls_report_watts_and_step_the_target() {
+    let mut t = paused();
+    // The sizes the page's buttons offer: a filter's three, the heater's four.
+    assert_eq!(t.placement_device_sizes(), "");
+    t.select(slot(&t, "device internal_filter"));
+    assert_eq!(
+        t.placement_device_sizes(),
+        "small=Small,medium=Medium,large=Large"
+    );
+    assert_eq!(
+        t.device_size_labels("internal_filter"),
+        t.placement_device_sizes()
+    );
+    t.select(slot(&t, "device heater"));
+    assert!(t.can_size_device());
+    let sizes = "small=50 W,medium=100 W,large=200 W,extra_large=300 W";
+    assert_eq!(t.placement_device_sizes(), sizes);
+    assert_eq!(t.device_size_labels("heater"), sizes);
+    assert_eq!(t.device_size_labels("bubbler"), "");
+    assert_eq!(t.device_size_labels("toaster"), "");
+    // The tank is 72 cells tall: a 200 W heater fits, a 300 W one can't.
+    t.set_placement_device_size("large").unwrap();
+    assert_eq!(t.placement_device_size(), "large");
+    // A filter can't take the heater's 300 W: it shows the Large it places.
+    t.set_placement_device_size("extra_large").unwrap();
+    assert_eq!(t.placement_device_size(), "extra_large");
+    t.select(slot(&t, "device internal_filter"));
+    assert_eq!(t.placement_device_size(), "large");
+    t.select(slot(&t, "device heater"));
+    t.set_placement_device_size("large").unwrap();
+
+    // Place it and inspect it: a Simple tank's heater has no water to read.
+    drag(&mut t, 4, 45);
+    let (ghost, fits) = t.tools.ghost(t.tank.world()).unwrap();
+    assert!(fits);
+    assert_eq!(ghost.size, FilterSize::Large);
+    down(&mut t, PRIMARY, 4, 45);
+    t.pointer_up(PRIMARY);
+    assert_eq!(t.tank.world().devices().count(), 1);
+    let (x, y) = px(&t, 4, 45);
+    let line = t.inspect_at(x, y);
+    let id = t.tank.world().devices().next().unwrap().id.0;
+    assert!(
+        line.starts_with(&format!("device heater {id} left heater ")),
+        "{line}"
+    );
+    assert!(
+        line.ends_with(" large 200 25.0 off -"),
+        "a Simple tank's heater is off: {line}"
+    );
+
+    // The thermostat steps by half degrees and stops at the range's ends.
+    let up = t.step_heater_target(u32::from(id), 3).unwrap();
+    assert!(up.ends_with(" large 200 26.5 off -"), "{up}");
+    let cooler = t.step_heater_target(u32::from(id), -2).unwrap();
+    assert!(cooler.ends_with(" 25.5 off -"), "{cooler}");
+    assert!(
+        t.step_heater_target(u32::from(id), 1000)
+            .unwrap()
+            .contains(" 32.0 ")
+    );
+    assert!(
+        t.step_heater_target(u32::from(id), -1000)
+            .unwrap()
+            .contains(" 18.0 ")
+    );
+    assert_eq!(
+        t.step_heater_target(99, 1).unwrap_err(),
+        "That device is no longer in the tank"
+    );
+    // Only a step that moves the target is an edit to save; the buttons
+    // stop at the range the binding reports.
+    assert_eq!(heater_target_range(), [18.0, 32.0]);
+    let _ = t.save();
+    t.step_heater_target(u32::from(id), -1).unwrap();
+    assert!(!t.save_needed(), "already at the lowest target");
+    t.step_heater_target(u32::from(id), 1).unwrap();
+    assert!(t.save_needed(), "stepped up");
+    t.step_heater_target(u32::from(id), 1000).unwrap();
+    let _ = t.save();
+    t.step_heater_target(u32::from(id), 1).unwrap();
+    assert!(!t.save_needed(), "already at the highest target");
+    t.step_heater_target(u32::from(id), -1000).unwrap();
+
+    // Resizing reports watts, in both the line and an error.
+    let line = t.set_device_size(u32::from(id), "small").unwrap();
+    assert!(line.contains(" small 50 18.0 "), "{line}");
+
+    // A 300 W heater is 71 cells and doesn't fit this tank, and a refused
+    // resize says so in watts and changes nothing.
+    let hash = t.state_hash();
+    assert_eq!(
+        t.set_device_size(u32::from(id), "extra_large").unwrap_err(),
+        "300 W heater doesn't fit here"
+    );
+    assert_eq!(t.state_hash(), hash);
+}
+
+#[test]
+fn a_full_tanks_heater_line_says_heating_with_the_water_temperature() {
+    let source = "ticks = 60\n[world]\necosystem_mode = 'full'\n[[place]]\ndevice = 'heater'\nx = 2\ny = 40\ntarget = 30";
+    let mut t = WebTank::from_script(source, 1, 512, 288).unwrap();
+    let id = t.tank.world().devices().next().unwrap().id.0;
+    let line = t.step_heater_target(u32::from(id), 0).unwrap();
+    assert!(line.contains(" medium 100 30.0 heating "), "{line}");
+    let water: f32 = line.rsplit(' ').next().unwrap().parse().unwrap();
+    assert!((20.0..30.0).contains(&water), "{line}");
+    // At or below the water it idles on the next field step, and the water
+    // still reads.
+    t.step_heater_target(u32::from(id), -1000).unwrap();
+    for _ in 0..40 {
+        t.tank.world_mut().tick();
+    }
+    let line = t.step_heater_target(u32::from(id), 0).unwrap();
+    assert!(line.contains(" medium 100 18.0 idle "), "{line}");
 }
 
 #[test]

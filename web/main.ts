@@ -26,7 +26,7 @@
 // The webOS build (`pnpm build:web -- --legacy`, SPEC D26) runs this same
 // page on Chrome 68: <html data-build="webos">, MVP wasm, lowered syntax.
 // Keep to Chrome 68's APIs or feature-detect (docs/notes/web-and-webos.md).
-import init, { Graphics, WebTank, brushRange, dimensionsCm, gridFor, tankPresets, zoomLevels } from "./pkg/desktank_web.js";
+import init, { Graphics, WebTank, brushRange, dimensionsCm, gridFor, heaterTargetRange, tankPresets, zoomLevels } from "./pkg/desktank_web.js";
 import type { Hooks, Settings } from "./hooks.js";
 import type { Save } from "./store.ts";
 import { Ownership } from "./ownership.ts";
@@ -165,6 +165,10 @@ const deviceReplaceBtn = $<HTMLButtonElement>("device-replace");
 const deviceGuardLabel = $("device-guard-label");
 const deviceGuardInput = $<HTMLInputElement>("device-guard");
 const deviceSize = $("device-size");
+const heaterTarget = $("heater-target");
+const heaterTargetOut = $<HTMLOutputElement>("heater-target-out");
+const heaterCoolerBtn = $<HTMLButtonElement>("heater-cooler");
+const heaterWarmerBtn = $<HTMLButtonElement>("heater-warmer");
 const playBtn = $<HTMLButtonElement>("play");
 const stepBtn = $<HTMLButtonElement>("step");
 const seedInput = $<HTMLInputElement>("seed");
@@ -1488,7 +1492,12 @@ function showSelection(focus = false) {
   showPropagules();
   showMorphs();
   showFlip();
-  showFilterSize(placementDeviceSize, tank.canSizeDevice() ? tank.placementDeviceSize() : undefined);
+  showDeviceSizes(
+    placementDeviceSize,
+    tank.canSizeDevice() ? tank.placementDeviceSize() : undefined,
+    tank.placementDeviceSizes(),
+    "Next",
+  );
 }
 
 // The selected plant's start chips (its species' own propagules, then a whole
@@ -1674,9 +1683,19 @@ function closeDeviceActions() {
   inspectedDeviceCell = null;
 }
 
-function showFilterSize(control: HTMLElement, size?: string) {
-  control.hidden = !size;
+// Shows a group of size buttons for a device: just the sizes it offers
+// (`labels` is the sim's "name=label,…", e.g. "small=Small,…" for a filter or
+// "small=50 W,…" for the heater), each named as the sim names it, the chosen
+// one pressed. `size` is undefined when there is no choice to show.
+function showDeviceSizes(control: HTMLElement, size: string | undefined, labels: string, prefix: string) {
+  const offered = new Map(labels.split(",").filter(Boolean).map((pair) => pair.split("=") as [string, string]));
+  control.hidden = !size || offered.size === 0;
+  const heater = [...offered.values()].some((text) => text.endsWith(" W"));
+  control.setAttribute("aria-label", `${prefix} ${heater ? "heater" : "filter"} size`);
   for (const button of control.querySelectorAll("button")) {
+    const text = offered.get(button.value);
+    button.hidden = text === undefined;
+    if (text !== undefined) button.textContent = text;
     button.setAttribute("aria-pressed", String(button.value === size));
   }
 }
@@ -1688,6 +1707,7 @@ function showDeviceLine(rest: string[], preserveCell = false) {
       ? `on the ${place}`
       : `on the ${place} glass`;
   const status = rest[3];
+  if (status === "heater") return showHeaterLine(rest, placeText, preserveCell);
   if (status === "air" || status === "connected" || status === "disconnected") {
     const [, , , , rawX, rawY] = rest;
     const [x, y] = preserveCell && inspectedDeviceCell ? inspectedDeviceCell : [rawX, rawY];
@@ -1709,13 +1729,52 @@ function showDeviceLine(rest: string[], preserveCell = false) {
   inspectedDeviceId = Number(id);
   announce(text);
   if (owner && !handingOver) {
+    showFilterControls(true);
     deviceGuardLabel.hidden = frySafe === "yes";
     deviceGuardInput.checked = guard === "on";
-    showFilterSize(deviceSize, size);
+    showDeviceSizes(deviceSize, size, size ? tank.deviceSizeLabels(name) : "", "Inspected");
     deviceActions.hidden = false;
   } else {
     deviceActions.hidden = true;
   }
+}
+
+// A heater's line (`device heater <id> <place> heater <x> <y> <size> <watts>
+// <target> <heating|idle|off> <water|->`): its watts, thermostat target, lamp
+// and, in a Full tank, the water at its sensing cell. Its controls are the
+// size buttons (in watts) and the target's cooler and warmer buttons.
+function showHeaterLine(rest: string[], placeText: string, preserveCell: boolean) {
+  const [name, id, , , rawX, rawY, size, watts, target, state, water] = rest;
+  const [x, y] = preserveCell && inspectedDeviceCell ? inspectedDeviceCell : [rawX, rawY];
+  inspectedDeviceCell = [x, y];
+  // Both are printed to a tenth, so "above" means the printed values differ.
+  const above = state === "idle" && Number(water) > Number(target);
+  const lamp = state === "heating" ? "heating" : above ? "above target" : state === "idle" ? "at target" : "off in a Simple tank";
+  const waterText = water === "-" ? "" : ` · water ${water} °C`;
+  inspected = null;
+  closeName();
+  inspectedDeviceId = Number(id);
+  announce(`${label(name)} #${id} · ${placeText} · ${watts} W · target ${target} °C · ${lamp}${waterText} · cell ${x}, ${y}`);
+  if (owner && !handingOver) {
+    showFilterControls(false);
+    heaterTargetOut.textContent = `${target} °C`;
+    // Stop at the ends of the range, which the binding knows.
+    const [lowest, highest] = heaterTargetRange();
+    heaterCoolerBtn.disabled = Number(target) <= lowest;
+    heaterWarmerBtn.disabled = Number(target) >= highest;
+    showDeviceSizes(deviceSize, size, tank.deviceSizeLabels(name), "Inspected");
+    deviceActions.hidden = false;
+  } else {
+    deviceActions.hidden = true;
+  }
+}
+
+// Shows the filter's controls (Rinse, Hard rinse, Replace media, the intake
+// guard) or, for a heater, its target buttons in their place.
+function showFilterControls(filter: boolean) {
+  for (const control of [deviceRinseBtn, deviceHardRinseBtn, deviceReplaceBtn]) control.hidden = !filter;
+  deviceGuardLabel.hidden = !filter;
+  heaterTarget.hidden = filter;
 }
 
 function runDeviceRinse(mode: "gentle" | "hard" | "replace") {
@@ -1749,6 +1808,17 @@ function resizeInspectedDevice(size: string) {
   try {
     const [, ...rest] = tank.setDeviceSize(inspectedDeviceId, size).split(" ");
     showDeviceLine(rest);
+    kick();
+  } catch (err) {
+    flash(String(err));
+  }
+}
+
+function stepInspectedHeater(steps: number) {
+  if (!owner || handingOver || inspectedDeviceId === null) return;
+  try {
+    const [, ...rest] = tank.stepHeaterTarget(inspectedDeviceId, steps).split(" ");
+    showDeviceLine(rest, true);
     kick();
   } catch (err) {
     flash(String(err));
@@ -2412,7 +2482,7 @@ function wireInput() {
     button.addEventListener("click", () => {
       if (!owner || handingOver || !tank.canSizeDevice()) return;
       tank.setPlacementDeviceSize(button.value);
-      showFilterSize(placementDeviceSize, tank.placementDeviceSize());
+      showDeviceSizes(placementDeviceSize, tank.placementDeviceSize(), tank.placementDeviceSizes(), "Next");
       kick();
     });
   }
@@ -2446,6 +2516,8 @@ function wireInput() {
   for (const button of deviceSize.querySelectorAll("button")) {
     button.addEventListener("click", () => resizeInspectedDevice(button.value));
   }
+  heaterCoolerBtn.addEventListener("click", () => stepInspectedHeater(-1));
+  heaterWarmerBtn.addEventListener("click", () => stepInspectedHeater(1));
   // The input mirrors into the card, so the page's shortcuts must not see
   // its keys (the document handler skips inputs); Enter names, Escape cancels.
   nameInput.addEventListener("focus", () => {

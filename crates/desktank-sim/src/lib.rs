@@ -29,11 +29,12 @@ mod world;
 
 pub use daylight::{DaylightClock, DaylightSchedule, PolarDaylight};
 pub use device::{
-    CLOG_FLOW_FLOOR, Device, DeviceArt, DeviceError, DeviceId, DeviceKind, DeviceKinds,
-    DeviceStatus, FilterSize, MAX_DEVICES, Mount, RinseKind,
+    CLOG_FLOW_FLOOR, DEFAULT_HEATER_TARGET, Device, DeviceArt, DeviceError, DeviceId, DeviceKind,
+    DeviceKinds, DeviceStatus, FilterSize, HEATER_TARGET_RANGE, HEATER_TARGET_STEP, HeaterStatus,
+    MAX_DEVICES, Mount, RinseKind,
 };
 pub use ecology::{AlgaeLook, AlgaeStyle, Ecology, EcologyError};
-pub use field::{EcosystemMode, Field, FieldKind, HEATER_TARGET_RANGE, Heater};
+pub use field::{EcosystemMode, Field, FieldKind};
 pub use grid::{Cell, Rect};
 pub use material::{
     DRIFTWOOD_WET_DENSITY, GLUED_VARIANT_BIT, MAX_DRIFTWOOD_WETNESS, Material, MaterialError,

@@ -86,9 +86,6 @@ fn full_fields_round_trip_and_continue_stepping() {
 fn full_fields_diffuse_on_schedule_without_waking_chunks() {
     let mut world = world(24, 24);
     world.set_ecosystem_mode(EcosystemMode::Full);
-    // The default heater would keep warming the fresh water towards its
-    // target; this test is about diffusion from an even start.
-    world.set_heater_on(false);
     tick(&mut world, 24);
     assert_eq!(world.awake_chunks(), 0);
     let before = FieldKind::FULL.map(|kind| world.field(kind).get(1, 1));

@@ -36,6 +36,10 @@ pub const TEXELS_PER_CELL: usize = 2;
 /// Largest sprite side, in texels (32 cells, 16 cm; the fine frames are
 /// twice it).
 pub const MAX_SPRITE_SIDE: usize = 64;
+/// Largest device sprite side, in texels (64 cells, 32 cm): a tall device such
+/// as the heater is longer than any creature. Creature sprites keep
+/// [`MAX_SPRITE_SIDE`].
+pub(crate) const MAX_DEVICE_SPRITE_SIDE: usize = 128;
 /// Cells per centimetre of real-world size: every species is drawn at this
 /// scale, so a 3.5 cm neon tetra is 7 cells long and sits beside a 2.5 cm
 /// cherry shrimp (5 cells) as it would in a tank.
@@ -1432,7 +1436,7 @@ fn alternate_art<'a>(
     match (frames, fine) {
         (None, None) => Ok(None),
         (Some(frames), Some(fine)) if frames.len() == count && fine.len() == count => {
-            let size = frame_size(frames)?;
+            let size = frame_size(frames, MAX_SPRITE_SIDE)?;
             Ok(Some(LookArt { frames, fine, size }))
         }
         _ => {
@@ -1656,8 +1660,13 @@ fn colour_key(colours: &BTreeMap<String, String>) -> Result<BTreeMap<char, [u8; 
 
 /// Turns character rows into RGBA frames.
 pub(crate) fn sprite(def: &SpriteDef) -> Result<Sprite, &'static str> {
+    sprite_within(def, MAX_SPRITE_SIDE)
+}
+
+/// [`sprite`] with sides of up to `max_side` texels.
+pub(crate) fn sprite_within(def: &SpriteDef, max_side: usize) -> Result<Sprite, &'static str> {
     let key = colour_key(&def.colours)?;
-    let (width, height) = frame_size(&def.frames)?;
+    let (width, height) = frame_size(&def.frames, max_side)?;
     if def.fine_frames.is_empty() {
         return Err("a sprite needs fine_frames: every pose again at twice the width and height");
     }
@@ -1685,12 +1694,16 @@ pub(crate) fn sprite(def: &SpriteDef) -> Result<Sprite, &'static str> {
     })
 }
 
-fn frame_size(frames: &[Vec<String>]) -> Result<(usize, usize), &'static str> {
+fn frame_size(frames: &[Vec<String>], max_side: usize) -> Result<(usize, usize), &'static str> {
     let first = frames.first().ok_or("a sprite needs at least one frame")?;
     let height = first.len();
     let width = first.first().map_or(0, |r| r.chars().count());
-    if !(2..=MAX_SPRITE_SIDE).contains(&width) || !(2..=MAX_SPRITE_SIDE).contains(&height) {
-        return Err("sprite sides must be 2..=64 texels");
+    if !(2..=max_side).contains(&width) || !(2..=max_side).contains(&height) {
+        return Err(if max_side == MAX_SPRITE_SIDE {
+            "sprite sides must be 2..=64 texels"
+        } else {
+            "device sprite sides must be 2..=128 texels"
+        });
     }
     if width % TEXELS_PER_CELL != 0 || height % TEXELS_PER_CELL != 0 {
         return Err("sprite sides must be even (two texels per cell)");

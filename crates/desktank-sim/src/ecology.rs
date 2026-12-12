@@ -35,7 +35,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::field::{FIELD_DT, FIELD_SCALE, FieldKind, HEATER_TARGET_RANGE, MAX_DIFFUSION};
+use crate::field::{FIELD_DT, FIELD_SCALE, FieldKind, MAX_DIFFUSION};
 use crate::material::{MaterialId, MaterialTable, MovementClass};
 use crate::world::TICKS_PER_SECOND;
 
@@ -48,8 +48,9 @@ pub(crate) use variety::{
 
 /// Longest decay time, in seconds (ages are `u16` ticks).
 pub const MAX_DECAY_TIME: f32 = 3000.0;
-/// Fastest a heater may warm water, in degrees per world second.
-const MAX_HEATER_RATE: f32 = 10.0;
+/// Most degrees a watt of heater may add per world second, summed over the
+/// field cells it warms.
+const MAX_HEATER_RATE_PER_WATT: f32 = 1.0;
 
 const REACTIONS: &str = include_str!("../../../assets/reactions.toml");
 const FIELDS: &str = include_str!("../../../assets/fields.toml");
@@ -657,16 +658,16 @@ pub(crate) struct FullO2Config {
     pub bubble_exchange: f32,
 }
 
-/// Full-mode heat exchange and the default heater (rates per world second).
-/// The water exchanges heat with the room, at the `ambient_temperature`
-/// replacement value, through the surface row and the side and bottom walls.
+/// Full-mode heat exchange and heater power (rates per world second). The
+/// water exchanges heat with the room, at the `ambient_temperature`
+/// replacement value, through the surface row and the side and bottom walls;
+/// only heater devices warm it above that.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FullTemperatureConfig {
-    /// The target of a new tank's heater, in °C.
-    pub heater_target: f32,
-    /// Degrees a heater adds per second to each water cell below its target.
-    pub heater_rate: f32,
+    /// Degrees a heater adds per second per watt, summed over the field
+    /// cells it warms (shared among them by footprint cells).
+    pub heater_rate_per_watt: f32,
     /// Fraction of the gap to ambient closed per second at the surface.
     pub surface_exchange: f32,
     /// Fraction of the gap to ambient closed per second at each side wall.
@@ -1538,16 +1539,10 @@ fn temperature_rates(
             ));
         }
     }
-    if !(0.0..=MAX_HEATER_RATE).contains(&t.heater_rate) {
+    if !(0.0..=MAX_HEATER_RATE_PER_WATT).contains(&t.heater_rate_per_watt) {
         return Err(invalid(
-            &|| "ecosystem.temperature.heater_rate".to_owned(),
-            "rate must be within 0..=10 degrees per second",
-        ));
-    }
-    if !HEATER_TARGET_RANGE.contains(&t.heater_target) {
-        return Err(invalid(
-            &|| "ecosystem.temperature.heater_target".to_owned(),
-            "target must be within 10..=35 °C",
+            &|| "ecosystem.temperature.heater_rate_per_watt".to_owned(),
+            "rate must be within 0..=1 degrees per second per watt",
         ));
     }
     Ok(t)

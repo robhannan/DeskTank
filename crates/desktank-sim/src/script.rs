@@ -12,8 +12,6 @@
 //! height = 90
 //! water_level = 0.96 # fraction of the height (default 0.96)
 //! ecosystem_mode = "full" # "simple" by default
-//! heater = false     # Full mode only; default on
-//! heater_target = 26 # °C, 10 to 35 (default 25)
 //! starter = true     # lay out the starter scene first (default false)
 //! preset = "nature"  # or build a New Tank preset ("nature", "iwagumi", "dutch",
 //!                    # "artificial" or "empty"; default: none); not with `starter`
@@ -41,8 +39,11 @@
 //! tick = 0           # tick to place on (default 0)
 //! x = 20             # footprint centre, in cells from the top left
 //! y = 60
-//! device = "bubbler" # "bubbler", "internal_filter", "sponge_filter", "hob_filter", "under_gravel_filter" or "under_gravel_panel" ("filter_outlet" aliases internal_filter; see `Placeable`)
-//! # size = "medium" # Optional: "small", "medium" or "large" for sizeable filters (other devices ignore it).
+//! device = "bubbler" # "bubbler", "internal_filter", "sponge_filter", "hob_filter", "under_gravel_filter", "under_gravel_panel" or "heater" ("filter_outlet" aliases internal_filter; see `Placeable`)
+//! # size = "medium" # Optional: "small", "medium" or "large" for sizeable filters; a heater
+//!                   # also has "extra_large" (50, 100, 200 and 300 W; default "medium", 100 W).
+//!                   # Other devices ignore it.
+//! # target = 26     # Optional, heater only: its thermostat target in °C, 18 to 32 (default 25).
 //!
 //! [[water_change]]
 //! tick = 600         # tick to change the water on (see `World::water_change`)
@@ -72,6 +73,8 @@
 //! index = 0          # ... which of that species' creatures, in add order (default 0)
 //! # x = 40           # ... or the creature nearest this cell instead (both x and y)
 //! # y = 30
+//! # device = "heater" # ... or a placed device of this kind (as `[[place]]` names it) and its
+//! #                  # `index` among them, in placement order, instead of a creature
 //! page = "live"      # "live" (needs and readings) or "species" (default "live")
 //! ```
 //!
@@ -84,9 +87,9 @@ use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
 use crate::{
-    BodyId, Brush, Creature, CreatureId, EcosystemMode, FilterSize, HEATER_TARGET_RANGE,
-    MaterialTable, NewTankConfig, Placeable, PlantSpeciesTable, Propagule, TankPreset, World,
-    WorldConfig, WorldError,
+    BodyId, Brush, Creature, CreatureId, DeviceId, DeviceKind, EcosystemMode, FilterSize,
+    HEATER_TARGET_RANGE, MaterialTable, NewTankConfig, Placeable, PlantSpeciesTable, Propagule,
+    TankPreset, World, WorldConfig, WorldError,
 };
 
 /// Most creatures one `[[creature]]` entry may add.
@@ -102,9 +105,12 @@ pub enum ScriptError {
     /// `[world]` sets both `starter` and a `preset`.
     #[error("[world] can't set both starter and preset")]
     StarterWithPreset,
-    /// `[world]` sets a heater target outside 10 to 35 °C.
-    #[error("[world] heater_target must be within 10..=35 °C")]
+    /// A `[[place]]` sets a heater target outside 18 to 32 °C.
+    #[error("[[place]] target must be within 18..=32 °C")]
     BadHeaterTarget,
+    /// A `[[place]]` sets a target on a device that isn't a heater.
+    #[error("[[place]] target is for the heater, not {0:?}")]
+    TargetWithoutHeater(String),
     /// The TOML didn't parse or has unknown keys.
     #[error("bad script: {0}")]
     Parse(#[from] toml::de::Error),
@@ -157,10 +163,16 @@ pub enum ScriptError {
     /// A `[[creature]]` entry asks for more creatures than a tank holds.
     #[error("count {0} is more than a tank holds")]
     TooMany(u32),
-    /// The `[inspect]` table names neither a species nor an `x` and `y`, or both, or an
-    /// `index` with `x` and `y`, or only one of `x` and `y`.
-    #[error("[inspect] needs either species (and index) or both x and y")]
+    /// The `[inspect]` table names neither a species, a device nor an `x` and `y`, or more than
+    /// one of them, or an `index` with `x` and `y`, or only one of `x` and `y`.
+    #[error("[inspect] needs either species (and index), device (and index) or both x and y")]
     InspectTarget,
+    /// The `[inspect]` table names a device none of which is placed at that index.
+    #[error("[inspect] finds no device on tick {tick}")]
+    NoDeviceToInspect {
+        /// The tick it was to open on.
+        tick: u64,
+    },
     /// The `[inspect]` table names no creature: none of that species at that index, or the
     /// tank has no creature at all.
     #[error("[inspect] finds no creature on tick {tick}")]
@@ -234,10 +246,6 @@ pub struct WorldSpec {
     pub water_level: f32,
     /// Which ecosystem fields to simulate.
     pub ecosystem_mode: EcosystemMode,
-    /// Heater on or off (Full mode); `None` keeps the default (on).
-    pub heater: Option<bool>,
-    /// Heater target in °C; `None` keeps the default.
-    pub heater_target: Option<f32>,
     /// Lay out the host's starter scene before the script runs.
     pub starter: bool,
     /// Build the world from this New Tank preset instead of an empty tank.
@@ -270,8 +278,6 @@ impl Default for WorldSpec {
             height: 90,
             water_level: WorldConfig::default().water_level,
             ecosystem_mode: EcosystemMode::default(),
-            heater: None,
-            heater_target: None,
             starter: false,
             preset: None,
             layered: false,
@@ -294,6 +300,10 @@ pub struct InspectSpec {
     /// ... the `index`th of them, in add order (births come after).
     #[serde(default)]
     pub index: Option<usize>,
+    /// Or pick the placed device of this kind (a `[[place]]` device name),
+    /// the `index`th of them in placement order, instead of a creature.
+    #[serde(default)]
+    pub device: Option<String>,
     /// Or pick the creature nearest this column (with `y`).
     #[serde(default)]
     pub x: Option<i64>,
@@ -317,6 +327,30 @@ pub enum InspectPageName {
 }
 
 impl InspectSpec {
+    /// The device this picks in `world`, if the spec names one (`None` for a
+    /// creature spec).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the device kind is unknown, or none is placed at
+    /// that index.
+    #[must_use]
+    pub fn pick_device(&self, world: &World) -> Option<Result<DeviceId, ScriptError>> {
+        let name = self.device.as_ref()?;
+        let none = || ScriptError::NoDeviceToInspect { tick: self.tick };
+        let Some(kind) = DeviceKind::from_name(name) else {
+            return Some(Err(ScriptError::UnknownDevice(name.clone())));
+        };
+        Some(
+            world
+                .devices()
+                .filter(|d| d.kind == kind)
+                .nth(self.index.unwrap_or_default())
+                .map(|d| d.id)
+                .ok_or_else(none),
+        )
+    }
+
     /// The creature this picks in `world`.
     ///
     /// # Errors
@@ -436,7 +470,7 @@ fn full_density() -> u8 {
 }
 
 /// One `[[place]]` entry.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Place {
     /// Tick to place on.
@@ -448,9 +482,13 @@ pub struct Place {
     pub y: i64,
     /// Device: a [`Placeable`] name.
     pub device: String,
-    /// Size option for sizeable filters. Defaults to Medium.
+    /// Size option for a sizeable filter or heater. Defaults to Medium.
     #[serde(default)]
     pub size: FilterSize,
+    /// A heater's thermostat target in °C, within [`HEATER_TARGET_RANGE`];
+    /// `None` keeps the default.
+    #[serde(default)]
+    pub target: Option<f32>,
 }
 
 /// One `[[water_change]]` entry.
@@ -545,12 +583,14 @@ impl Script {
         if script.world.starter && script.world.preset.is_some() {
             return Err(ScriptError::StarterWithPreset);
         }
-        if script
-            .world
-            .heater_target
-            .is_some_and(|t| !HEATER_TARGET_RANGE.contains(&t))
-        {
-            return Err(ScriptError::BadHeaterTarget);
+        for p in &script.places {
+            let Some(target) = p.target else { continue };
+            if Placeable::from_name(&p.device) != Some(Placeable::Heater) {
+                return Err(ScriptError::TargetWithoutHeater(p.device.clone()));
+            }
+            if !HEATER_TARGET_RANGE.contains(&target) {
+                return Err(ScriptError::BadHeaterTarget);
+            }
         }
         if let Some(p) = script
             .places
@@ -575,10 +615,16 @@ impl Script {
             return Err(ScriptError::FilmDensity(f.density));
         }
         if let Some(i) = &script.inspect {
-            let by_species = i.species.is_some() && i.x.is_none() && i.y.is_none();
-            let by_cell =
-                i.species.is_none() && i.x.is_some() && i.y.is_some() && i.index.is_none();
-            if !(by_species || by_cell) {
+            let by_species =
+                i.species.is_some() && i.device.is_none() && i.x.is_none() && i.y.is_none();
+            let by_device =
+                i.device.is_some() && i.species.is_none() && i.x.is_none() && i.y.is_none();
+            let by_cell = i.species.is_none()
+                && i.device.is_none()
+                && i.x.is_some()
+                && i.y.is_some()
+                && i.index.is_none();
+            if !(by_species || by_device || by_cell) {
                 return Err(ScriptError::InspectTarget);
             }
         }
@@ -660,12 +706,6 @@ impl Script {
             World::new(self.world_config(seed), materials)?
         };
         world.set_ecosystem_mode(self.world.ecosystem_mode);
-        if let Some(on) = self.world.heater {
-            world.set_heater_on(on);
-        }
-        if let Some(target) = self.world.heater_target {
-            world.set_heater_target(target);
-        }
         Ok(world)
     }
 
@@ -695,6 +735,21 @@ impl Script {
 pub struct Player<'a> {
     script: &'a Script,
     bodies: Vec<Option<BodyId>>,
+}
+
+/// Places a `[[place]]`'s device; a heater takes its target too.
+fn place_device(world: &mut World, p: &Place, device: Placeable) -> Result<(), ScriptError> {
+    match (p.target, device.device()) {
+        (Some(target), Some(kind)) => {
+            if let Some(id) = world.add_device_sized(kind, p.size, p.x, p.y, false)? {
+                world.set_heater_target(id, target);
+            }
+        }
+        _ => {
+            world.place_sized(device, p.size, p.x, p.y, false)?;
+        }
+    }
+    Ok(())
 }
 
 /// Sets a `[[film]]` on every eligible cell or block of its rectangle.
@@ -743,7 +798,7 @@ impl Player<'_> {
         for p in self.script.places.iter().filter(|p| p.tick == tick) {
             let device = Placeable::from_name(&p.device)
                 .ok_or_else(|| ScriptError::UnknownDevice(p.device.clone()))?;
-            world.place_sized(device, p.size, p.x, p.y, false)?;
+            place_device(world, p, device)?;
         }
         for (p, body) in self.script.pours.iter().zip(&mut self.bodies) {
             let Some(i) = tick.checked_sub(p.tick).filter(|&i| i < p.repeat) else {
@@ -933,6 +988,76 @@ mod tests {
             unknown.pick(&w),
             Err(ScriptError::UnknownSpecies(_))
         ));
+    }
+
+    #[test]
+    fn inspect_picks_a_placed_device_by_kind_and_index() {
+        let script = Script::parse(
+            r#"
+            [world]
+            width = 160
+            height = 160
+            [[place]]
+            device = "bubbler"
+            x = 80
+            y = 40
+            [[place]]
+            device = "heater"
+            x = 10
+            y = 30
+            [[place]]
+            device = "heater"
+            x = 10
+            y = 100
+            [inspect]
+            device = "heater"
+            index = 1
+            "#,
+        )
+        .unwrap();
+        let mut w = world(&script, 7);
+        script.run(&mut w, 1).unwrap();
+        let heaters: Vec<_> = w
+            .devices()
+            .filter(|d| d.kind == DeviceKind::Heater)
+            .map(|d| d.id)
+            .collect();
+        assert_eq!(heaters.len(), 2);
+        let spec = script.inspect.as_ref().unwrap();
+        assert_eq!(spec.pick_device(&w).unwrap().unwrap(), heaters[1]);
+        let past = InspectSpec {
+            index: Some(2),
+            ..spec.clone()
+        };
+        assert!(matches!(
+            past.pick_device(&w),
+            Some(Err(ScriptError::NoDeviceToInspect { tick: 0 }))
+        ));
+        let unknown = InspectSpec {
+            device: Some("toaster".into()),
+            ..spec.clone()
+        };
+        assert!(matches!(
+            unknown.pick_device(&w),
+            Some(Err(ScriptError::UnknownDevice(_)))
+        ));
+        // A creature spec picks no device, and a device spec can't also name
+        // a species or a cell.
+        let creature = InspectSpec {
+            device: None,
+            species: Some("neon_tetra".into()),
+            ..spec.clone()
+        };
+        assert!(creature.pick_device(&w).is_none());
+        for bad in [
+            "[inspect]\ndevice = \"heater\"\nspecies = \"neon_tetra\"",
+            "[inspect]\ndevice = \"heater\"\nx = 4\ny = 4",
+        ] {
+            assert!(
+                matches!(Script::parse(bad), Err(ScriptError::InspectTarget)),
+                "{bad}"
+            );
+        }
     }
 
     #[test]
@@ -1198,7 +1323,7 @@ mod tests {
         assert_eq!(d.kind, crate::DeviceKind::Bubbler);
         // Rejected up front, not mid-run.
         assert!(matches!(
-            Script::parse("[[place]]\ntick = 2\nx = 1\ny = 1\ndevice = \"heater\""),
+            Script::parse("[[place]]\ntick = 2\nx = 1\ny = 1\ndevice = \"toaster\""),
             Err(ScriptError::UnknownDevice(_))
         ));
     }

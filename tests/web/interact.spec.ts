@@ -624,6 +624,70 @@ test.describe("touch", () => {
     expect(errors).toEqual([]);
   });
 
+  test("a heater's sizes are watts and its card sets the target", async ({ page }) => {
+    const errors = watchErrors(page);
+    await openPaused(page);
+    const touch = await touchscreen(page);
+    const [w, h] = await gridSize(page);
+    const tap = async (cx: number, cy: number) => {
+      const p = await cellPoint(page, cx, cy);
+      await touch.start([p]);
+      await touch.end();
+    };
+
+    // The palette offers four sizes in watts, not Small to Large; a filter
+    // still has its three.
+    await choose(page, "Heater");
+    const placementSize = page.getByRole("group", { name: "Next heater size" });
+    await expect(placementSize.getByRole("button")).toHaveText(["50 W", "100 W", "200 W", "300 W"]);
+    await expect(placementSize.getByRole("button", { name: "100 W" })).toHaveAttribute("aria-pressed", "true");
+    await placementSize.getByRole("button", { name: "200 W" }).click();
+    await tap(Math.round(w * 0.2), Math.round(h / 2));
+    expect(await cellCount(page, "device")).toBeGreaterThan(200);
+
+    // Inspect says its watts, target and that a Simple tank leaves it off, and
+    // the card swaps the filter's Rinse buttons for target and size controls.
+    await choose(page, "Inspect");
+    await expect(placementSize).toBeHidden();
+    await tap(4, Math.round(h / 2));
+    await expect(page.locator("#inspect-sr")).toHaveText(
+      /^Heater #1 · on the left glass · 200 W · target 25\.0 °C · off in a Simple tank · cell /,
+    );
+    await expect(page.locator("#device-actions")).toBeVisible();
+    await expect(page.locator("#device-rinse")).toBeHidden();
+    await expect(page.locator("#device-guard-label")).toBeHidden();
+    const target = page.getByRole("group", { name: "Heater target" });
+    await expect(target).toBeVisible();
+    const warmer = target.getByRole("button", { name: "Raise the target by half a degree" });
+    const cooler = target.getByRole("button", { name: "Lower the target by half a degree" });
+    await warmer.click();
+    await expect(page.locator("#inspect-sr")).toContainText("target 25.5 °C");
+    await expect(page.locator("#heater-target-out")).toHaveText("25.5 °C");
+    await cooler.click();
+    await cooler.click();
+    await expect(page.locator("#heater-target-out")).toHaveText("24.5 °C");
+    const inspectedSize = page.getByRole("group", { name: "Inspected heater size" });
+    await expect(inspectedSize.getByRole("button", { name: "200 W" })).toHaveAttribute("aria-pressed", "true");
+    await inspectedSize.getByRole("button", { name: "50 W" }).click();
+    await expect(inspectedSize.getByRole("button", { name: "50 W" })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("#inspect-sr")).toContainText("50 W · target 24.5 °C");
+
+    // A filter inspected next gets its own controls back.
+    await choose(page, "Internal filter");
+    await expect(page.getByRole("group", { name: "Next filter size" }).getByRole("button")).toHaveText([
+      "Small",
+      "Medium",
+      "Large",
+    ]);
+    await tap(Math.round(w * 0.9), Math.round(h / 2));
+    await choose(page, "Inspect");
+    await tap(w - 4, Math.round(h / 2));
+    await expect(page.locator("#inspect-sr")).toContainText("Internal filter #2");
+    await expect(page.locator("#device-rinse")).toBeVisible();
+    await expect(target).toBeHidden();
+    expect(errors).toEqual([]);
+  });
+
   test("pinch and drag on the canvas don't zoom or scroll the page", async ({ page }) => {
     await openPaused(page);
     const touch = await touchscreen(page);
@@ -959,7 +1023,7 @@ test("the palette follows the sim's category tree and navigates with the keyboar
     } else if (kind === "plant") expect(path(i), e).toMatch(/^plants\//);
     // The prefab bubbler and four filters are listed by device kind (D27).
     else if (kind === "device")
-      expect(["bubbler", "internal_filter", "sponge_filter", "hob_filter", "under_gravel_filter", "under_gravel_panel"], e).toContain(name);
+      expect(["bubbler", "internal_filter", "sponge_filter", "hob_filter", "under_gravel_filter", "under_gravel_panel", "heater"], e).toContain(name);
     else if (kind !== "tool") expect(materials, e).toContain(name);
   }
   expect(entries.filter((e) => e.startsWith("creature ")).length).toBe(species.length);

@@ -18,6 +18,9 @@
 //!   of it), draws water down through the gravel and up its corner uplift tube
 //!   (which telescopes to reach the top of the tank), and is intrinsically
 //!   fry-safe, but rooted plants over its plate decline.
+//! - The **heater** (#662) is a submersible glass heater that stands against the
+//!   side glass like the internal filter; it makes no current, filters nothing
+//!   and, for now, warms nothing.
 //! - The **under-gravel panel** (DV6) is a modular floor plate: it snaps flush
 //!   beside an under-gravel filter (or a panel chained to one) and extends the
 //!   filter's floor footprint; on its own it does nothing.
@@ -40,6 +43,8 @@ pub enum Placeable {
     UnderGravelFilter,
     /// A modular floor plate that extends an under-gravel filter when laid edge-to-edge with it.
     UnderGravelPanel,
+    /// A submersible glass heater on the side glass: warms nothing yet.
+    Heater,
     /// A loose rigid volcano with an air outlet at the crater.
     VolcanoBubbler,
     /// A loose rigid castle in realistic stone colours.
@@ -50,13 +55,14 @@ pub enum Placeable {
 
 impl Placeable {
     /// Every placeable, in palette order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Bubbler,
         Self::InternalFilter,
         Self::SpongeFilter,
         Self::HobFilter,
         Self::UnderGravelFilter,
         Self::UnderGravelPanel,
+        Self::Heater,
         Self::VolcanoBubbler,
         Self::StoneCastle,
         Self::PastelCastle,
@@ -81,6 +87,7 @@ impl Placeable {
             Self::HobFilter => "hob_filter",
             Self::UnderGravelFilter => "under_gravel_filter",
             Self::UnderGravelPanel => "under_gravel_panel",
+            Self::Heater => "heater",
             Self::VolcanoBubbler => "volcano_bubbler",
             Self::StoneCastle => "stone_castle",
             Self::PastelCastle => "pastel_castle",
@@ -107,6 +114,7 @@ impl Placeable {
             Self::HobFilter => DeviceKind::HobFilter,
             Self::UnderGravelFilter => DeviceKind::UnderGravelFilter,
             Self::UnderGravelPanel => DeviceKind::UnderGravelPanel,
+            Self::Heater => DeviceKind::Heater,
             Self::VolcanoBubbler | Self::StoneCastle | Self::PastelCastle => return None,
         })
     }

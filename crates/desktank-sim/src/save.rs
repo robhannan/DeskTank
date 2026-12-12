@@ -28,7 +28,8 @@
 //! for 21, `save::v22::Save` for 22, `save::v23::Save` for 23,
 //! `save::v24::Save` for 24, `save::v25::Save` for 25, `save::v26::Save` for 26,
 //! `save::v27::Save` for 27, `save::v28::Save` for 28,
-//! `save::v29::Save` for 29, `save::v30::Save` for 30).
+//! `save::v29::Save` for 29, `save::v30::Save` for 30,
+//! `save::v31::Save` for 31).
 //! The grid inside it is stored
 //! as planes: material and state run-length encoded, colour noise as its
 //! difference from the noise a fresh tank has there (mostly zero runs for
@@ -77,11 +78,11 @@
 //! Version 28 stores each device's size. Devices in earlier saves are Medium.
 //! Version 29 stores Full ecosystem fields when enabled. Earlier saves load
 //! in Simple mode. A Simple save is the version 28 payload plus one byte
-//! for the absent Full fields. Version 30 stores the heater setting (five
-//! bytes: on/off and the target), in Simple saves too, so a Simple save is
-//! the version 29 payload plus the heater and a mode switch keeps the
-//! setting. Earlier saves load with the default heater (on, at the
-//! ecology's target).
+//! for the absent Full fields. Version 30 stored a tank-level heater setting;
+//! version 31 drops it (it loads and is ignored) and stores the thermostat
+//! target of each heater device (#662). A heater in an earlier save (the
+//! device had no behaviour then) is at the default target; sizes are
+//! stored with every device since version 28.
 //! Random streams are derived from `(seed, tick, stream)` (SPEC
 //! §2.1), so no generator state is stored. Lookups built from the material,
 //! species and reaction tables are rebuilt on load; the tables come from
@@ -155,6 +156,7 @@ pub(crate) mod v28;
 pub(crate) mod v29;
 pub(crate) mod v3;
 pub(crate) mod v30;
+pub(crate) mod v31;
 pub(crate) mod v4;
 pub(crate) mod v5;
 pub(crate) mod v6;
@@ -165,7 +167,7 @@ pub(crate) mod v9;
 /// The first eight bytes of every save.
 pub const MAGIC: [u8; 8] = *b"DeskTank";
 /// The format version [`encode`] writes.
-pub const FORMAT_VERSION: u16 = 30;
+pub const FORMAT_VERSION: u16 = 31;
 /// Envelope header size in bytes.
 pub const HEADER_LEN: usize = 20;
 /// Largest uncompressed payload a save may declare (256 MiB): bounds the
@@ -212,7 +214,7 @@ pub enum SaveError {
 /// Encodes `world` as a save file of the current [`FORMAT_VERSION`].
 #[must_use]
 pub fn encode(world: &World) -> Vec<u8> {
-    let snapshot = world.to_v30();
+    let snapshot = world.to_v31();
     // Serialising plain data to a Vec can't fail.
     let raw = postcard::to_allocvec(&snapshot).unwrap_or_default();
     wrap(FORMAT_VERSION, &raw)
@@ -243,6 +245,7 @@ fn wrap(version: u16, raw: &[u8]) -> Vec<u8> {
 pub fn decode(bytes: &[u8], materials: MaterialTable) -> Result<World, SaveError> {
     let (version, payload) = open(bytes)?;
     let mut world = match version {
+        31 => World::from_v31(decode_snapshot(payload)?, materials)?,
         30 => World::from_v30(decode_snapshot(payload)?, materials)?,
         29 => World::from_v29(decode_snapshot(payload)?, materials)?,
         28 => World::from_v28(decode_snapshot(payload)?, materials)?,
@@ -598,39 +601,98 @@ mod tests {
         assert!(loaded.try_field(crate::FieldKind::Ammonia).is_none());
     }
 
-    #[test]
-    fn v29_loads_with_the_default_heater() {
+    /// A Full tank with a 200 W heater set to 28 °C.
+    fn world_with_a_heater() -> (World, crate::DeviceId) {
         let materials = MaterialTable::builtin().unwrap();
-        let mut world = World::new(crate::WorldConfig::default(), materials.clone()).unwrap();
+        let mut world = World::new(crate::WorldConfig::default(), materials).unwrap();
         world.set_ecosystem_mode(crate::EcosystemMode::Full);
-        let default = world.heater();
-        world.set_heater_on(false);
-        world.set_heater_target(30.0);
+        let id = world
+            .add_device_sized(
+                crate::DeviceKind::Heater,
+                crate::FilterSize::Large,
+                4,
+                40,
+                false,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(world.set_heater_target(id, 28.0), Some(28.0));
+        (world, id)
+    }
+
+    #[test]
+    fn a_heaters_size_and_target_are_saved() {
+        let (world, id) = world_with_a_heater();
+        let loaded = decode(&encode(&world), MaterialTable::builtin().unwrap()).unwrap();
+        let d = loaded.device(id).unwrap();
+        assert_eq!(d.kind, crate::DeviceKind::Heater);
+        assert_eq!(d.size, crate::FilterSize::Large);
+        assert_eq!(d.target.to_bits(), 28.0_f32.to_bits());
+        assert_eq!(loaded.state_hash(), world.state_hash());
+    }
+
+    #[test]
+    fn earlier_saves_load_heaters_at_the_default_target() {
+        let (world, id) = world_with_a_heater();
+        let default = crate::DEFAULT_HEATER_TARGET.to_bits();
+        // Version 29 has no targets at all.
         let old = wrap(29, &postcard::to_allocvec(&world.to_v29()).unwrap());
-        let loaded = decode(&old, materials).unwrap();
-        assert_eq!(loaded.ecosystem_mode(), crate::EcosystemMode::Full);
-        assert_eq!(loaded.heater(), default);
+        let loaded = decode(&old, MaterialTable::builtin().unwrap()).unwrap();
+        let d = loaded.device(id).unwrap();
         assert_eq!(
-            default,
-            crate::Heater {
-                on: true,
-                target: 25.0
-            }
+            (d.size, d.target.to_bits()),
+            (crate::FilterSize::Large, default)
         );
+        // Version 30 stored a tank-level heater, which is ignored.
+        let v30 = v30::Save {
+            base: world.to_v29(),
+            heater: v30::Heater {
+                on: false,
+                target: 31.0,
+            },
+        };
+        let old = wrap(30, &postcard::to_allocvec(&v30).unwrap());
+        let loaded = decode(&old, MaterialTable::builtin().unwrap()).unwrap();
+        assert_eq!(loaded.ecosystem_mode(), crate::EcosystemMode::Full);
+        assert_eq!(loaded.device(id).unwrap().target.to_bits(), default);
     }
 
     #[test]
     fn rejects_an_invalid_heater_target() {
-        let materials = MaterialTable::builtin().unwrap();
-        let world = World::new(crate::WorldConfig::default(), materials.clone()).unwrap();
+        let (world, id) = world_with_a_heater();
+        let mut other = world.clone();
+        let filter = other
+            .add_device(crate::DeviceKind::InternalFilter, 600, 40, false)
+            .unwrap()
+            .unwrap();
+        let mut cases = Vec::new();
         for target in [f32::NAN, 5.0, 50.0] {
-            let mut bad = world.to_v30();
-            bad.heater.target = target;
+            let mut bad = world.to_v31();
+            bad.heater_targets[0].target = target;
+            cases.push(bad);
+        }
+        // A duplicate record, and one for a device that isn't a heater or is missing.
+        let mut dup = world.to_v31();
+        dup.heater_targets.push(dup.heater_targets[0]);
+        cases.push(dup);
+        for wrong in [filter.0, 99] {
+            let mut bad = other.to_v31();
+            bad.heater_targets.push(v31::HeaterTarget {
+                id: wrong,
+                target: 25.0,
+            });
+            cases.push(bad);
+        }
+        assert_eq!(world.to_v31().heater_targets[0].id, id.0);
+        for bad in cases {
             let bytes = wrap(FORMAT_VERSION, &postcard::to_allocvec(&bad).unwrap());
-            assert!(matches!(
-                decode(&bytes, materials.clone()),
-                Err(SaveError::Invalid(_))
-            ));
+            assert!(
+                matches!(
+                    decode(&bytes, MaterialTable::builtin().unwrap()),
+                    Err(SaveError::Invalid(_))
+                ),
+                "{bad:?}"
+            );
         }
     }
 

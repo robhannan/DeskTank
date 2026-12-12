@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{DEPTH_BANDS, LIFE_DAY_SECONDS, TICKS_PER_SECOND, World, WorldError};
 use crate::device::{
-    Device, DeviceId, DeviceKind, DeviceKinds, DeviceStatus, FilterSize, MAX_DEVICES, Mount,
-    RinseKind,
+    DEFAULT_HEATER_TARGET, Device, DeviceId, DeviceKind, DeviceKinds, DeviceStatus, FilterSize,
+    HEATER_TARGET_RANGE, HEATER_TARGET_STEP, HeaterStatus, MAX_DEVICES, Mount, RinseKind,
 };
 use crate::hash::Fnv64;
 use crate::material::{MaterialId, MaterialTable, MovementClass};
@@ -22,7 +22,7 @@ use crate::save::{SaveError, v12, v13, v28};
 /// The world's devices.
 #[derive(Clone, Debug)]
 pub(super) struct Devices {
-    kinds: DeviceKinds,
+    pub(super) kinds: DeviceKinds,
     pub(super) table: BTreeMap<u16, Device>,
     /// Next id to try (ids are 1..=65535).
     next: u16,
@@ -30,6 +30,9 @@ pub(super) struct Devices {
     material: Option<MaterialId>,
     /// Times the jet was rebuilt for a device change (tests).
     pub(super) rebuilds: u64,
+    /// Times a heater's lamp lit or went out; runtime state, never saved or
+    /// hashed, so a renderer can tell when to redraw.
+    pub(super) lamp_changes: u64,
     /// Intake-neighbour cell lookups made by [`World::run_intakes`] (tests).
     pub(super) intake_checks: u64,
     /// Cached bed-top row for each `Mount::Floor` intake `(device_id, ix)`,
@@ -84,6 +87,7 @@ impl Devices {
             next: 1,
             material: materials.id("device"),
             rebuilds: 0,
+            lamp_changes: 0,
             intake_checks: 0,
             floor_intake_tops: BTreeMap::new(),
             floor_owners: BTreeMap::new(),
@@ -176,6 +180,16 @@ impl Devices {
     /// The material footprint cells are made of, if the table has it.
     pub(super) fn material(&self) -> Option<MaterialId> {
         self.material
+    }
+
+    /// Puts every heater's lamp out.
+    pub(super) fn stop_heating(&mut self) {
+        for d in self.table.values_mut() {
+            if d.heating {
+                d.heating = false;
+                self.lamp_changes += 1;
+            }
+        }
     }
 
     /// The device a cell of `material` with `state` belongs to, if any.
@@ -275,6 +289,13 @@ impl World {
     pub fn device_at(&self, x: usize, y: usize) -> Option<DeviceId> {
         let c = self.cell(x, y)?;
         self.devices.owner(c.material, c.state)
+    }
+
+    /// Counts each time a heater's lamp lit or went out, so a renderer redraws
+    /// only when one changed (it isn't saved or hashed).
+    #[must_use]
+    pub fn lamps_version(&self) -> u64 {
+        self.devices.lamp_changes
     }
 
     /// Times the device jet has been rebuilt (for idle-cost tests).
@@ -440,6 +461,9 @@ impl World {
             maturity: 0.0,
             intake_guard: false,
             bands,
+            target: DEFAULT_HEATER_TARGET,
+            heating: false,
+            calling: false,
         }
     }
 
@@ -709,9 +733,41 @@ impl World {
         Ok(Some(d.id))
     }
 
-    /// Resizes a placed filter at its mount, preserving its facing, depth
-    /// bands and filter state. Returns false if the device has no size choice
-    /// or the new footprint does not fit at that mount.
+    /// Sets heater `id`'s thermostat target, clamped to
+    /// [`HEATER_TARGET_RANGE`] (a NaN keeps the current one), and returns the
+    /// target now in use, or `None` if `id` isn't a heater. It takes effect
+    /// on the next field step, in Full mode.
+    pub fn set_heater_target(&mut self, id: DeviceId, target: f32) -> Option<f32> {
+        let d = self.devices.table.get_mut(&id.0)?;
+        if d.kind != DeviceKind::Heater {
+            return None;
+        }
+        if !target.is_nan() {
+            d.target = target.clamp(*HEATER_TARGET_RANGE.start(), *HEATER_TARGET_RANGE.end());
+        }
+        Some(d.target)
+    }
+
+    /// Moves heater `id`'s target `steps` of [`HEATER_TARGET_STEP`] °C up (or
+    /// down, if negative), snapping it to a multiple of the step first and
+    /// stopping at [`HEATER_TARGET_RANGE`]. Returns the target now in use, or
+    /// `None` if `id` isn't a heater.
+    pub fn step_heater_target(&mut self, id: DeviceId, steps: i32) -> Option<f32> {
+        let now = self
+            .devices
+            .table
+            .get(&id.0)
+            .filter(|d| d.kind == DeviceKind::Heater)?;
+        #[allow(clippy::cast_precision_loss)] // a few steps
+        let snapped = (now.target / HEATER_TARGET_STEP).round() + steps as f32;
+        self.set_heater_target(id, snapped * HEATER_TARGET_STEP)
+    }
+
+    /// Resizes a placed device (a filter or a heater) at its mount,
+    /// preserving its facing, depth bands, filter state and heater target. A
+    /// size the kind doesn't offer is the nearest smaller one it does.
+    /// Returns false if the device has no size choice or the new footprint
+    /// does not fit at that mount.
     pub fn set_device_size(&mut self, id: DeviceId, size: FilterSize) -> bool {
         let Some(&old) = self.device(id) else {
             return false;
@@ -720,11 +776,11 @@ impl World {
         if !old_art.sizeable() {
             return false;
         }
+        let art = self.devices.kinds.art(old.kind, size);
+        let size = art.filter_size;
         if old.size == size {
             return true;
         }
-
-        let art = self.devices.kinds.art(old.kind, size);
         let mut resized = Device {
             size,
             height: art.size.1,
@@ -870,6 +926,14 @@ impl World {
             intake_guard: d.intake_guard,
             fry_safe: art.fry_safe,
             connected: self.devices.is_connected(d),
+            heater: art.is_heater().then(|| HeaterStatus {
+                watts: art.watts,
+                target: d.target,
+                heating: d.heating,
+                water: self
+                    .try_field(crate::FieldKind::Temperature)
+                    .map(|f| f.at_cell(d.x + art.size.0 / 2, d.y + art.size.1 / 2)),
+            }),
         })
     }
 
@@ -1001,10 +1065,11 @@ impl World {
     }
 
     /// Toggles device `id`'s intake guard, returning its new state
-    /// (intrinsically fry-safe devices always stay `false`).
+    /// (intrinsically fry-safe devices, and devices that take no water in
+    /// like a heater, always stay `false`).
     pub fn toggle_device_intake_guard(&mut self, id: DeviceId) -> Option<bool> {
-        let kind = self.devices.table.get(&id.0)?.kind;
-        if self.devices.kinds.get(kind).fry_safe {
+        let kind = self.devices.kinds.get(self.devices.table.get(&id.0)?.kind);
+        if kind.fry_safe || !kind.is_filter() {
             return Some(false);
         }
         let d = self.devices.table.get_mut(&id.0)?;
@@ -1262,7 +1327,18 @@ impl World {
             h.write(&[u8::from(d.intake_guard)]);
             // Medium keeps the pre-v28 hash.
             if d.size != FilterSize::Medium {
-                h.write(&[b's', u8::from(d.size == FilterSize::Large)]);
+                let size = match d.size {
+                    FilterSize::Small | FilterSize::Medium => 0,
+                    FilterSize::Large => 1,
+                    FilterSize::ExtraLarge => 2,
+                };
+                h.write(&[b's', size]);
+            }
+            // The target is a heater's own setting; its lamp is derived from
+            // the temperature field, which is hashed already.
+            if d.kind == DeviceKind::Heater {
+                h.write(b"t");
+                h.write(&d.target.to_bits().to_le_bytes());
             }
             // Devices in their default bands hash as before version 21.
             if d.bands != self.device_bands_for_size(d.kind, d.size, None) {
@@ -1413,6 +1489,9 @@ impl World {
                 maturity,
                 intake_guard,
                 bands,
+                target: DEFAULT_HEATER_TARGET,
+                heating: false,
+                calling: false,
             };
             if s.id == 0
                 || d.x.saturating_add(art.size.0) > self.width

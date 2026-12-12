@@ -2,6 +2,8 @@
 //! world's own state here, each part's in its module (`bodies`, `life`,
 //! `plants`, `creatures`).
 
+use std::collections::BTreeSet;
+
 use super::algae::{DENSITY_MASK, FRONT_CAP};
 use super::{CHUNK_SIZE, DEPTH_BANDS, World, WorldConfig, variant};
 use crate::grid::{Cell, Rect};
@@ -9,7 +11,7 @@ use crate::material::{MaterialId, MaterialTable};
 use crate::plants::PlantSpeciesId;
 use crate::save::{
     SaveError, runs, unrun, v1, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21,
-    v22, v23, v24, v25, v26, v28, v29, v30,
+    v22, v23, v24, v25, v26, v28, v29, v30, v31,
 };
 use crate::species::SpeciesId;
 
@@ -456,28 +458,43 @@ impl World {
         Ok(world)
     }
 
-    pub(crate) fn to_v30(&self) -> v30::Save {
-        let heater = self.heater();
-        v30::Save {
+    /// Version 30 stored a tank-level heater, which no longer exists: its
+    /// setting is dropped (a device heater replaces it).
+    pub(crate) fn from_v30(s: v30::Save, materials: MaterialTable) -> Result<Self, SaveError> {
+        Self::from_v29(s.base, materials)
+    }
+
+    pub(crate) fn to_v31(&self) -> v31::Save {
+        v31::Save {
             base: self.to_v29(),
-            heater: v30::Heater {
-                on: heater.on,
-                target: heater.target,
-            },
+            heater_targets: self
+                .devices()
+                .filter(|d| d.kind == crate::DeviceKind::Heater)
+                .map(|d| v31::HeaterTarget {
+                    id: d.id.0,
+                    target: d.target,
+                })
+                .collect(),
         }
     }
 
-    pub(crate) fn from_v30(s: v30::Save, materials: MaterialTable) -> Result<Self, SaveError> {
-        let heater = s.heater;
-        if !crate::field::HEATER_TARGET_RANGE.contains(&heater.target) {
-            return Err(SaveError::Invalid(format!(
-                "heater target {} is out of range",
-                heater.target
-            )));
-        }
+    pub(crate) fn from_v31(s: v31::Save, materials: MaterialTable) -> Result<Self, SaveError> {
         let mut world = Self::from_v29(s.base, materials)?;
-        world.set_heater_on(heater.on);
-        world.set_heater_target(heater.target);
+        let mut seen = BTreeSet::new();
+        for saved in s.heater_targets {
+            // Each record is a distinct heater's, within range.
+            let ok = crate::HEATER_TARGET_RANGE.contains(&saved.target)
+                && seen.insert(saved.id)
+                && world
+                    .set_heater_target(crate::DeviceId(saved.id), saved.target)
+                    .is_some();
+            if !ok {
+                return Err(SaveError::Invalid(format!(
+                    "invalid target for heater {}",
+                    saved.id
+                )));
+            }
+        }
         Ok(world)
     }
 

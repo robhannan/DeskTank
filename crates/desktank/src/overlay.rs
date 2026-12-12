@@ -485,8 +485,7 @@ mod macos {
         }
     }
 
-    /// Applies the settings and reports whether the ecosystem mode or heater
-    /// changed.
+    /// Applies the settings and reports whether the ecosystem mode changed.
     fn apply_settings(tank: &mut Tank, settings: Config, previous_life: Life) -> bool {
         let synced = settings.daylight.location_sync();
         tank.set_location_sync(synced);
@@ -520,7 +519,7 @@ mod macos {
                 );
             }
         }
-        life.apply_ecosystem(world, previous_life)
+        life.apply_ecosystem_mode(world, previous_life)
     }
 
     fn catch_up(tank: &mut Tank, since: SystemTime) {

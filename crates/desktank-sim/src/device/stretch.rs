@@ -2,6 +2,10 @@
 
 use super::{DeviceArt, FilterSize, SizesDef, Sprite, TEXELS_PER_CELL};
 
+/// Most cells a stretched sprite may span a side. A source sprite is at most
+/// 64 cells; a 300 W heater is 71.
+const MAX_SIZED_SIDE: usize = 80;
+
 /// Maps each output cell back to the original art. Feature coordinates use
 /// the retained cells on either side of a cut, or the original at a repeat.
 struct Axis {
@@ -40,9 +44,8 @@ impl Axis {
             sources.drain(start..start + count);
             (start, start + count, 0)
         } else {
-            // The unmodified source sprite is at most 32 cells on a side.
-            if len + count > 64 {
-                return Err("sized sprite sides must be at most 64 cells");
+            if len + count > MAX_SIZED_SIDE {
+                return Err("sized sprite sides must be at most 80 cells");
             }
             let end = last + 1;
             sources.splice(end..end, (first..=last).cycle().take(count));
@@ -80,6 +83,8 @@ impl DeviceArt {
         def: &SizesDef,
         size: FilterSize,
         [dw, dh]: [i32; 2],
+        rated_flow: f32,
+        watts: f32,
     ) -> Result<Self, &'static str> {
         let cols = Axis::new(self.size.0, def.stretch_cols, dw)?;
         let rows = Axis::new(self.size.1, Some(def.stretch_rows), dh)?;
@@ -127,7 +132,12 @@ impl DeviceArt {
         {
             return Err("size stretch must preserve the nozzle, spillway and row features");
         }
-        let rated_flow = def.rated_flow[size.index()];
+        // Only a filter's flow scales with its rated flow.
+        let size_multiplier = if self.rated_flow > 0.0 {
+            rated_flow / self.rated_flow
+        } else {
+            1.0
+        };
         Ok(Self {
             sprite: Sprite {
                 width: width * TEXELS_PER_CELL,
@@ -139,7 +149,8 @@ impl DeviceArt {
             size: (width, height),
             filter_size: size,
             rated_flow,
-            size_multiplier: rated_flow / self.rated_flow,
+            watts,
+            size_multiplier,
             cells: footprint.iter().filter(|&&f| f).count(),
             footprint,
             nozzle,

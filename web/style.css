@@ -367,7 +367,9 @@ button:focus-visible, .swatch:focus-visible, input:focus-visible, select:focus-v
 .device-guard[hidden] { display: none; }
 .filter-sizes { display: inline-flex; }
 .filter-sizes[hidden] { display: none; }
+.filter-sizes button[hidden], .device-actions button[hidden] { display: none; }
 .filter-sizes button + button { border-left-width: 0; }
+.heater-target output { align-self: center; padding: 0 10px; font-variant-numeric: tabular-nums; }
 .filter-sizes button[aria-pressed="true"] {
   background: var(--accent);
   color: var(--panel);

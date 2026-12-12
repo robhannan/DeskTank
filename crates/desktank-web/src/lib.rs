@@ -49,10 +49,10 @@ use desktank_sim::tools::{
     self, AddRefused, Button, Inspection, Outcome, PaletteItem, PalettePath, Tool, Tools,
 };
 use desktank_sim::{
-    CreatureCard, CreatureId, DEFAULT_CREATURE_CAP, DeviceId, EcosystemMode, FilterSize,
-    MAX_CREATURE_CAP, MaterialTable, Mount, NeedReading, NewTankConfig, PlantStart, RinseKind,
-    Script, Species, TankPreset, World, WorldConfig, catch_up_seconds, cheats,
-    dimensions_cm as sim_dimensions_cm, save,
+    CreatureCard, CreatureId, DEFAULT_CREATURE_CAP, DeviceId, DeviceKind, EcosystemMode,
+    FilterSize, HEATER_TARGET_RANGE, MAX_CREATURE_CAP, MaterialTable, Mount, NeedReading,
+    NewTankConfig, PlantStart, RinseKind, Script, Species, TankPreset, World, WorldConfig,
+    catch_up_seconds, cheats, dimensions_cm as sim_dimensions_cm, save,
 };
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -117,6 +117,14 @@ pub fn grid_for(width: u32, height: u32, scale: u32) -> Vec<u32> {
 #[must_use]
 pub fn brush_range() -> Vec<u32> {
     vec![tools::MIN_RADIUS, tools::MAX_RADIUS]
+}
+
+/// The range a heater's thermostat target can take, `[lowest, highest]` in
+/// °C, for the page's target buttons to stop at.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = heaterTargetRange))]
+#[must_use]
+pub fn heater_target_range() -> Vec<f32> {
+    vec![*HEATER_TARGET_RANGE.start(), *HEATER_TARGET_RANGE.end()]
 }
 
 /// Available magnification factors for the magnify tool (`[2, 4, 6, 8]`).
@@ -868,11 +876,43 @@ impl WebTank {
         self.tools.can_size(self.tank.world())
     }
 
+    /// The sizes the selected device tool offers, as comma-separated
+    /// `name=label` pairs in ascending order (`small=Small,medium=Medium,
+    /// large=Large` for a filter, `small=50 W,medium=100 W,large=200 W,
+    /// extra_large=300 W` for the heater), or `""` if it has no choice.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = placementDeviceSizes))]
+    #[must_use]
+    pub fn placement_device_sizes(&self) -> String {
+        self.tools
+            .sizeable_device(self.tank.world())
+            .map_or_else(String::new, |kind| {
+                device_size_labels(self.tank.world(), kind)
+            })
+    }
+
+    /// The sizes of the device kind named `kind` (as in an inspect line),
+    /// in the form of [`WebTank::placement_device_sizes`], or `""` if it
+    /// has no choice or the name is unknown.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = deviceSizeLabels))]
+    #[must_use]
+    pub fn device_size_labels(&self, kind: &str) -> String {
+        DeviceKind::from_name(kind)
+            .filter(|&k| self.tank.world().device_kinds().get(k).sizeable())
+            .map_or_else(String::new, |k| device_size_labels(self.tank.world(), k))
+    }
+
     /// The size of the next sizeable filter placed.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = placementDeviceSize))]
     #[must_use]
     pub fn placement_device_size(&self) -> String {
-        self.tools.device_size().name().to_owned()
+        // What the selected kind will place: a size it doesn't offer is the
+        // nearest smaller one it does (a filter after a 300 W heater is Large).
+        let world = self.tank.world();
+        let size = self.tools.device_size();
+        let size = self.tools.sizeable_device(world).map_or(size, |kind| {
+            world.device_kinds().art(kind, size).filter_size
+        });
+        size.name().to_owned()
     }
 
     /// Sets the size of the next sizeable filter placed and updates its ghost.
@@ -930,41 +970,6 @@ impl WebTank {
             self.dirty = true;
         }
         Ok(())
-    }
-
-    /// Whether the tank's heater is on (it acts in Full mode only).
-    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = heaterOn))]
-    #[must_use]
-    pub fn heater_on(&self) -> bool {
-        self.tank.world().heater().on
-    }
-
-    /// The heater's target in °C.
-    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = heaterTarget))]
-    #[must_use]
-    pub fn heater_target(&self) -> f32 {
-        self.tank.world().heater().target
-    }
-
-    /// Turns the heater on or off and marks the tank dirty if it changes.
-    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setHeaterOn))]
-    pub fn set_heater_on(&mut self, on: bool) {
-        let world = self.tank.world_mut();
-        if world.heater().on != on {
-            world.set_heater_on(on);
-            self.dirty = true;
-        }
-    }
-
-    /// Sets the heater's target in °C, clamped to the heater's range (10 to
-    /// 35; a NaN is ignored), and marks the tank dirty if it changes.
-    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setHeaterTarget))]
-    pub fn set_heater_target(&mut self, celsius: f32) {
-        let world = self.tank.world_mut();
-        let previous = world.heater().target;
-        if world.set_heater_target(celsius).to_bits() != previous.to_bits() {
-            self.dirty = true;
-        }
     }
 
     /// Sets the life-time multiplier (1 is real time), clamped to the sim's
@@ -1229,12 +1234,46 @@ impl WebTank {
         }
         if size != status.size {
             if !world.set_device_size(id, size) {
-                return Err(format!("{} filter doesn't fit here", size.label()));
+                return Err(format!(
+                    "{} doesn't fit here",
+                    world.device_kinds().size_name(status.kind, size)
+                ));
             }
             self.dirty = true;
             self.edited(1);
             self.tank.invalidate();
             self.sync_cursor();
+        }
+        let world = self.tank.world();
+        let d = world.device(id).ok_or_else(missing)?;
+        let art = world.device_kinds().for_device(d);
+        let (x, y) = d.cells(art).next().ok_or_else(missing)?;
+        device_inspect_line(world, id, x, y).ok_or_else(missing)
+    }
+
+    /// Moves heater `id`'s thermostat target `steps` half degrees up (down,
+    /// if negative), stopping at the range's ends, and returns its updated
+    /// inspect line.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if the device is missing or isn't a heater.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = stepHeaterTarget))]
+    pub fn step_heater_target(&mut self, id: u32, steps: i32) -> Result<String, String> {
+        let missing = || "That device is no longer in the tank".to_owned();
+        let id = u16::try_from(id).map(DeviceId).map_err(|_| missing())?;
+        let world = self.tank.world_mut();
+        let Some(before) = world.device(id).map(|d| d.target) else {
+            return Err(missing());
+        };
+        let Some(after) = world.step_heater_target(id, steps) else {
+            return Err("That device has no thermostat".to_owned());
+        };
+        // A step at the end of the range changes nothing: no save, no redraw.
+        if after.to_bits() != before.to_bits() {
+            self.dirty = true;
+            // Redraw so the inspect card shows it, even while paused.
+            self.tank.invalidate();
         }
         let world = self.tank.world();
         let d = world.device(id).ok_or_else(missing)?;
@@ -2021,6 +2060,10 @@ fn creature_line(card: &CreatureCard, over: &str, x: usize, y: usize) -> String 
 /// - Filter: `device <kind> <id> <place> <flow> <load_pct> <maturity_pct> <guard> <fry_safe> <x> <y>`,
 ///   followed by `<size> <rated_flow_l_h>` if it is sizeable.
 /// - Air diffuser (e.g. bubbler): `device <kind> <id> <place> air <x> <y>`
+/// - Heater: `device heater <id> <place> heater <x> <y> <size> <watts> <target_c>
+///   <heating|idle|off> <water_c|->`: `heating` while its lamp is lit, `idle` in a
+///   Full tank otherwise, `off` in a Simple one (which has no water temperature,
+///   so `-`); the target and water have one decimal.
 /// - Floor panel: `device <kind> <id> floor <connected|disconnected> <x> <y>`
 ///
 /// `<place>` is `"left"` or `"right"` for side-glass mounts, `"bed"` for bed mounts,
@@ -2040,6 +2083,24 @@ fn device_inspect_line(world: &World, id: DeviceId, x: usize, y: usize) -> Optio
         Mount::Rim => "rim",
         Mount::Floor | Mount::FloorPanel => "floor",
     };
+    if let Some(h) = s.heater {
+        let state = match (h.water, h.heating) {
+            (None, _) => "off",
+            (Some(_), true) => "heating",
+            (Some(_), false) => "idle",
+        };
+        let water = h
+            .water
+            .map_or_else(|| "-".to_owned(), |w| format!("{w:.1}"));
+        return Some(format!(
+            "device {} {} {place} heater {x} {y} {} {:.0} {:.1} {state} {water}",
+            s.kind.name(),
+            id.0,
+            s.size.name(),
+            h.watts,
+            h.target,
+        ));
+    }
     if !s.is_filter {
         let detail = match (mount, s.connected) {
             (Mount::FloorPanel, true) => "connected",
@@ -2067,6 +2128,18 @@ fn device_inspect_line(world: &World, id: DeviceId, x: usize, y: usize) -> Optio
         let _ = write!(line, " {} {:.0}", s.size.name(), s.rated_flow);
     }
     Some(line)
+}
+
+/// The sizes `kind` offers as `name=label` pairs (see
+/// [`WebTank::placement_device_sizes`]).
+fn device_size_labels(world: &World, kind: DeviceKind) -> String {
+    let kinds = world.device_kinds();
+    kinds
+        .sizes(kind)
+        .iter()
+        .map(|&size| format!("{}={}", size.name(), kinds.size_label(kind, size)))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 fn parse_filter_size(size: &str) -> Result<FilterSize, String> {

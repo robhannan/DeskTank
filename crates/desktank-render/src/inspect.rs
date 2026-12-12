@@ -39,8 +39,8 @@
 
 use desktank_sim::tools::Inspection;
 use desktank_sim::{
-    Activity, CreatureId, DeviceId, MAX_NAME_CHARS, Mount, MovementClass, NeedReading, PlantId,
-    TICKS_PER_SECOND, UnmetNeed, World,
+    Activity, CreatureId, DeviceId, HeaterStatus, MAX_NAME_CHARS, Mount, MovementClass,
+    NeedReading, PlantId, TICKS_PER_SECOND, UnmetNeed, World,
 };
 
 use crate::camera::ViewRect;
@@ -554,7 +554,9 @@ fn device_live(world: &World, id: DeviceId) -> Option<Live> {
         Mount::Floor | Mount::FloorPanel => "floor",
     };
     let mut fields = vec![("On:", place.to_owned())];
-    if s.sizeable {
+    if let Some(heater) = s.heater {
+        fields.extend(heater_fields(&heater));
+    } else if s.sizeable {
         fields.push((
             "Size:",
             format!("{} · {:.0} L/h", s.size.name(), s.rated_flow),
@@ -581,7 +583,7 @@ fn device_live(world: &World, id: DeviceId) -> Option<Live> {
             "not connected"
         };
         fields.push(("Filter:", state.to_owned()));
-    } else {
+    } else if s.heater.is_none() {
         fields.push(("Type:", "air diffuser".to_owned()));
     }
     Some(Live {
@@ -592,6 +594,29 @@ fn device_live(world: &World, id: DeviceId) -> Option<Live> {
         needs: Vec::new(),
         narrow: false,
     })
+}
+
+/// A heater's rows: its power, thermostat target and lamp, and in Full mode
+/// the water temperature at its sensing cell. The keys and buttons that
+/// change the size and target are the host's (`docs/spec/devices.md`).
+fn heater_fields(h: &HeaterStatus) -> Vec<(&'static str, String)> {
+    // The card shows both to a tenth, so "above" means the tenths differ.
+    let tenths = |c: f32| (c * 10.0).round();
+    let state = match (h.water, h.heating) {
+        (None, _) => "off (Simple mode)",
+        (Some(_), true) => "heating",
+        (Some(water), false) if tenths(water) > tenths(h.target) => "above target",
+        (Some(_), false) => "at target",
+    };
+    let mut fields = vec![
+        ("Size:", format!("{:.0} W", h.watts)),
+        ("Target:", format!("{:.1} °C", h.target)),
+        ("Status:", state.to_owned()),
+    ];
+    if let Some(water) = h.water {
+        fields.push(("Water:", format!("{water:.1} °C")));
+    }
+    fields
 }
 
 fn percent(v: f32) -> String {
@@ -1491,6 +1516,90 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn a_heater_card_shows_its_watts_target_state_and_water() {
+        use desktank_sim::{DeviceKind, EcosystemMode, FilterSize};
+        let mut w = world();
+        w.set_ecosystem_mode(EcosystemMode::Full);
+        let id = w
+            .add_device_sized(DeviceKind::Heater, FilterSize::ExtraLarge, 4, 10, false)
+            .unwrap()
+            .unwrap();
+        let card = |w: &World| live(w, Inspected::Device(id)).unwrap();
+        let fields = |w: &World| {
+            card(w)
+                .fields
+                .iter()
+                .map(|(label, text)| format!("{label} {text}"))
+                .collect::<Vec<_>>()
+        };
+        // The water is at the room's 20 °C and the target is 25 °C.
+        for _ in 0..40 {
+            w.tick();
+        }
+        assert_eq!(card(&w).title, format!("Heater #{}", id.0));
+        let rows = fields(&w);
+        assert_eq!(
+            rows[..4],
+            [
+                "On: left glass",
+                "Size: 300 W",
+                "Target: 25.0 °C",
+                "Status: heating",
+            ]
+        );
+        // The sensing cell's temperature, warmed a little by the heater.
+        let water = rows[4].strip_prefix("Water: ").unwrap();
+        let degrees: f32 = water.strip_suffix(" °C").unwrap().parse().unwrap();
+        assert!((20.0..25.0).contains(&degrees), "{water}");
+        // A target below the water: not heating, and the water is above it.
+        w.set_heater_target(id, 18.0).unwrap();
+        for _ in 0..40 {
+            w.tick();
+        }
+        let rows = fields(&w);
+        assert_eq!(rows[2], "Target: 18.0 °C");
+        assert_eq!(rows[3], "Status: above target");
+        // Water brought to a target all round is at it, to the tenth.
+        w.set_heater_target(id, 25.0).unwrap();
+        let field = w.field(desktank_sim::FieldKind::Temperature);
+        let (fw, fh) = (field.width(), field.height());
+        for fy in 0..fh {
+            for fx in 0..fw {
+                let (x, y) = (
+                    fx * desktank_sim::field::FIELD_SCALE,
+                    fy * desktank_sim::field::FIELD_SCALE,
+                );
+                let here = w.field(desktank_sim::FieldKind::Temperature).get(fx, fy);
+                w.add_to_field(desktank_sim::FieldKind::Temperature, x, y, 25.0 - here);
+            }
+        }
+        for _ in 0..40 {
+            w.tick();
+        }
+        let rows = fields(&w);
+        assert_eq!(rows[2], "Target: 25.0 °C");
+        assert_eq!(rows[3], "Status: at target");
+        assert_eq!(rows[4], "Water: 25.0 °C");
+        // The size is its watts after a resize, not Small, Medium or Large.
+        assert!(w.set_device_size(id, FilterSize::Small));
+        assert_eq!(fields(&w)[1], "Size: 50 W");
+        // Simple mode has no temperature: no Water row, and it does nothing.
+        w.set_ecosystem_mode(EcosystemMode::Simple);
+        let rows = fields(&w);
+        assert_eq!(rows[3], "Status: off (Simple mode)");
+        assert_eq!(rows.len(), 4);
+        for text in card(&w).fields.iter().map(|f| &f.1) {
+            assert!(
+                text.chars().all(|c| crate::font::glyph(c).is_some()),
+                "{text}"
+            );
+        }
+        // It fits the card and draws.
+        let live = card(&w);
+        assert!(build(&w, Inspected::Device(id), InspectPage::Live, &live).is_some());
     }
 
     #[test]
