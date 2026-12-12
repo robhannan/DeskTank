@@ -11,8 +11,8 @@ use anyhow::Context as _;
 use desktank_render::{
     FieldOverlay, Gpu, GpuOptions, InspectPage, Inspected, Tank, TankConfig, wgpu,
 };
+use desktank_sim::Script;
 use desktank_sim::script::InspectPageName;
-use desktank_sim::{CreatureId, Script};
 
 use desktank_sim::scene;
 
@@ -126,7 +126,7 @@ pub fn run(opts: &Options) -> anyhow::Result<()> {
             }
             open_inspect(&script, &mut tank, until, &mut inspected)?;
         }
-        if let Some(id) = inspected.filter(|_| !warned)
+        if let Some(Inspected::Creature(id)) = inspected.filter(|_| !warned)
             && tank.world().creature(id).is_none()
         {
             eprintln!(
@@ -154,7 +154,7 @@ fn open_inspect(
     script: &Script,
     tank: &mut Tank,
     at: u64,
-    inspected: &mut Option<CreatureId>,
+    inspected: &mut Option<Inspected>,
 ) -> anyhow::Result<()> {
     let Some(spec) = script
         .inspect
@@ -163,13 +163,16 @@ fn open_inspect(
     else {
         return Ok(());
     };
-    let id = spec.pick(tank.world())?;
-    tank.set_inspected(Some(Inspected::Creature(id)));
+    let what = match spec.pick_device(tank.world()) {
+        Some(device) => Inspected::Device(device?),
+        None => Inspected::Creature(spec.pick(tank.world())?),
+    };
+    tank.set_inspected(Some(what));
     tank.set_inspect_page(match spec.page {
         InspectPageName::Live => InspectPage::Live,
         InspectPageName::Species => InspectPage::Species,
     });
-    *inspected = Some(id);
+    *inspected = Some(what);
     Ok(())
 }
 

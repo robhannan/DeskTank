@@ -73,6 +73,8 @@
 //! index = 0          # ... which of that species' creatures, in add order (default 0)
 //! # x = 40           # ... or the creature nearest this cell instead (both x and y)
 //! # y = 30
+//! # device = "heater" # ... or a placed device of this kind (as `[[place]]` names it) and its
+//! #                  # `index` among them, in placement order, instead of a creature
 //! page = "live"      # "live" (needs and readings) or "species" (default "live")
 //! ```
 //!
@@ -85,9 +87,9 @@ use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
 use crate::{
-    BodyId, Brush, Creature, CreatureId, EcosystemMode, FilterSize, HEATER_TARGET_RANGE,
-    MaterialTable, NewTankConfig, Placeable, PlantSpeciesTable, Propagule, TankPreset, World,
-    WorldConfig, WorldError,
+    BodyId, Brush, Creature, CreatureId, DeviceId, DeviceKind, EcosystemMode, FilterSize,
+    HEATER_TARGET_RANGE, MaterialTable, NewTankConfig, Placeable, PlantSpeciesTable, Propagule,
+    TankPreset, World, WorldConfig, WorldError,
 };
 
 /// Most creatures one `[[creature]]` entry may add.
@@ -161,10 +163,16 @@ pub enum ScriptError {
     /// A `[[creature]]` entry asks for more creatures than a tank holds.
     #[error("count {0} is more than a tank holds")]
     TooMany(u32),
-    /// The `[inspect]` table names neither a species nor an `x` and `y`, or both, or an
-    /// `index` with `x` and `y`, or only one of `x` and `y`.
-    #[error("[inspect] needs either species (and index) or both x and y")]
+    /// The `[inspect]` table names neither a species, a device nor an `x` and `y`, or more than
+    /// one of them, or an `index` with `x` and `y`, or only one of `x` and `y`.
+    #[error("[inspect] needs either species (and index), device (and index) or both x and y")]
     InspectTarget,
+    /// The `[inspect]` table names a device none of which is placed at that index.
+    #[error("[inspect] finds no device on tick {tick}")]
+    NoDeviceToInspect {
+        /// The tick it was to open on.
+        tick: u64,
+    },
     /// The `[inspect]` table names no creature: none of that species at that index, or the
     /// tank has no creature at all.
     #[error("[inspect] finds no creature on tick {tick}")]
@@ -292,6 +300,10 @@ pub struct InspectSpec {
     /// ... the `index`th of them, in add order (births come after).
     #[serde(default)]
     pub index: Option<usize>,
+    /// Or pick the placed device of this kind (a `[[place]]` device name),
+    /// the `index`th of them in placement order, instead of a creature.
+    #[serde(default)]
+    pub device: Option<String>,
     /// Or pick the creature nearest this column (with `y`).
     #[serde(default)]
     pub x: Option<i64>,
@@ -315,6 +327,29 @@ pub enum InspectPageName {
 }
 
 impl InspectSpec {
+    /// The device this picks in `world`, if the spec names one (`None` for a
+    /// creature spec).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the device kind is unknown, or none is placed at
+    /// that index.
+    pub fn pick_device(&self, world: &World) -> Option<Result<DeviceId, ScriptError>> {
+        let name = self.device.as_ref()?;
+        let none = || ScriptError::NoDeviceToInspect { tick: self.tick };
+        let Some(kind) = DeviceKind::from_name(name) else {
+            return Some(Err(ScriptError::UnknownDevice(name.clone())));
+        };
+        Some(
+            world
+                .devices()
+                .filter(|d| d.kind == kind)
+                .nth(self.index.unwrap_or_default())
+                .map(|d| d.id)
+                .ok_or_else(none),
+        )
+    }
+
     /// The creature this picks in `world`.
     ///
     /// # Errors
@@ -579,10 +614,16 @@ impl Script {
             return Err(ScriptError::FilmDensity(f.density));
         }
         if let Some(i) = &script.inspect {
-            let by_species = i.species.is_some() && i.x.is_none() && i.y.is_none();
-            let by_cell =
-                i.species.is_none() && i.x.is_some() && i.y.is_some() && i.index.is_none();
-            if !(by_species || by_cell) {
+            let by_species =
+                i.species.is_some() && i.device.is_none() && i.x.is_none() && i.y.is_none();
+            let by_device =
+                i.device.is_some() && i.species.is_none() && i.x.is_none() && i.y.is_none();
+            let by_cell = i.species.is_none()
+                && i.device.is_none()
+                && i.x.is_some()
+                && i.y.is_some()
+                && i.index.is_none();
+            if !(by_species || by_device || by_cell) {
                 return Err(ScriptError::InspectTarget);
             }
         }
@@ -946,6 +987,76 @@ mod tests {
             unknown.pick(&w),
             Err(ScriptError::UnknownSpecies(_))
         ));
+    }
+
+    #[test]
+    fn inspect_picks_a_placed_device_by_kind_and_index() {
+        let script = Script::parse(
+            r#"
+            [world]
+            width = 160
+            height = 160
+            [[place]]
+            device = "bubbler"
+            x = 80
+            y = 40
+            [[place]]
+            device = "heater"
+            x = 10
+            y = 30
+            [[place]]
+            device = "heater"
+            x = 10
+            y = 100
+            [inspect]
+            device = "heater"
+            index = 1
+            "#,
+        )
+        .unwrap();
+        let mut w = world(&script, 7);
+        script.run(&mut w, 1).unwrap();
+        let heaters: Vec<_> = w
+            .devices()
+            .filter(|d| d.kind == DeviceKind::Heater)
+            .map(|d| d.id)
+            .collect();
+        assert_eq!(heaters.len(), 2);
+        let spec = script.inspect.as_ref().unwrap();
+        assert_eq!(spec.pick_device(&w).unwrap().unwrap(), heaters[1]);
+        let past = InspectSpec {
+            index: Some(2),
+            ..spec.clone()
+        };
+        assert!(matches!(
+            past.pick_device(&w),
+            Some(Err(ScriptError::NoDeviceToInspect { tick: 0 }))
+        ));
+        let unknown = InspectSpec {
+            device: Some("toaster".into()),
+            ..spec.clone()
+        };
+        assert!(matches!(
+            unknown.pick_device(&w),
+            Some(Err(ScriptError::UnknownDevice(_)))
+        ));
+        // A creature spec picks no device, and a device spec can't also name
+        // a species or a cell.
+        let creature = InspectSpec {
+            device: None,
+            species: Some("neon_tetra".into()),
+            ..spec.clone()
+        };
+        assert!(creature.pick_device(&w).is_none());
+        for bad in [
+            "[inspect]\ndevice = \"heater\"\nspecies = \"neon_tetra\"",
+            "[inspect]\ndevice = \"heater\"\nx = 4\ny = 4",
+        ] {
+            assert!(
+                matches!(Script::parse(bad), Err(ScriptError::InspectTarget)),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

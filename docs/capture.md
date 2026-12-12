@@ -88,6 +88,9 @@ species = "neon_tetra" # pick by species and index: ...
 index = 2          # ... the third of that species' creatures, in add order (default 0)
 # x = 40           # or pick the creature nearest this cell instead (x and y together,
 # y = 30           # without species or index)
+# device = "heater" # or pin the card on a placed device instead: its kind (as `[[place]]` names it)
+                   # and its `index` among that kind, in placement order (default 0); not
+                   # with species, x or y
 page = "live"      # "live" (needs and readings) or "species" (default "live")
 ```
 
