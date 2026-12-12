@@ -118,8 +118,7 @@ fn full_fields_diffuse_on_schedule_without_waking_chunks() {
     }
     // The added warmth drains to the room (20 °C over the nine field cells)
     // ever more slowly, but never reaches it in this time.
-    let warmth =
-        |world: &World| f64::from(world.field(FieldKind::Temperature).total()) - 20.0 * 9.0;
+    let warmth = |world: &World| world.field(FieldKind::Temperature).total() - 20.0 * 9.0;
     let early = warmth(&world);
     tick(&mut world, 400 * FIELD_EVERY);
     let middle = warmth(&world);
