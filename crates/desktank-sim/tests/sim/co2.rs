@@ -112,7 +112,10 @@ fn a_stocked_planted_tank_draws_down_co2_in_daylight_and_releases_it_at_night() 
     };
     let mut tank = planted(FIELDS);
     // The same tank in daylight with the light zeroed: plants only respire.
-    let dark = FIELDS.replace("surface = 1.0", "surface = 0.0");
+    // No lamp and no room light through the panes.
+    let dark = FIELDS
+        .replace("surface = 1.0", "surface = 0.0")
+        .replace("side = 0.15", "side = 0.0");
     assert_ne!(dark, FIELDS);
     let mut fish_only = planted(&dark);
     let start_total = tank.field(CO2).total();
