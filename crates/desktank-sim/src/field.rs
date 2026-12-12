@@ -31,6 +31,36 @@ const REST_EPSILON: f32 = 1e-6;
 #[allow(clippy::cast_precision_loss)] // small constants
 pub const FIELD_DT: f32 = FIELD_EVERY as f32 / TICKS_PER_SECOND as f32;
 
+/// Which ecosystem fields the tank simulates (SPEC §2.3, D3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EcosystemMode {
+    /// Nutrient, CO₂ and light.
+    #[default]
+    Simple,
+    /// Adds nitrogen compounds, dissolved oxygen and temperature.
+    Full,
+}
+
+impl EcosystemMode {
+    /// The name used in TOML, on the command line and by the web bindings.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Simple => "simple",
+            Self::Full => "full",
+        }
+    }
+
+    /// The mode with this name, if any.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Simple, Self::Full]
+            .into_iter()
+            .find(|mode| mode.name() == name)
+    }
+}
+
 /// The fields a rule can read or write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -42,11 +72,51 @@ pub enum FieldKind {
     /// Light reaching each field cell from the surface (0 to the surface
     /// level), derived from the cells above.
     Light,
+    /// Ammonia (Full mode).
+    Ammonia,
+    /// Nitrite (Full mode).
+    Nitrite,
+    /// Nitrate (Full mode).
+    Nitrate,
+    /// Dissolved oxygen, relative to surface equilibrium (Full mode).
+    O2,
+    /// Temperature in degrees Celsius (Full mode).
+    Temperature,
 }
 
 impl FieldKind {
+    /// Fields available in either mode.
+    pub const SIMPLE: [Self; 3] = [Self::Nutrient, Self::Co2, Self::Light];
+    /// Fields available only in Full mode, in save order.
+    pub const FULL: [Self; 5] = [
+        Self::Ammonia,
+        Self::Nitrite,
+        Self::Nitrate,
+        Self::O2,
+        Self::Temperature,
+    ];
     /// Every field, in a fixed order.
-    pub const ALL: [Self; 3] = [Self::Nutrient, Self::Co2, Self::Light];
+    pub const ALL: [Self; 8] = [
+        Self::Nutrient,
+        Self::Co2,
+        Self::Light,
+        Self::Ammonia,
+        Self::Nitrite,
+        Self::Nitrate,
+        Self::O2,
+        Self::Temperature,
+    ];
+
+    pub(crate) const fn full_index(self) -> Option<usize> {
+        match self {
+            Self::Nutrient | Self::Co2 | Self::Light => None,
+            Self::Ammonia => Some(0),
+            Self::Nitrite => Some(1),
+            Self::Nitrate => Some(2),
+            Self::O2 => Some(3),
+            Self::Temperature => Some(4),
+        }
+    }
 
     /// The name used in TOML and on the command line.
     #[must_use]
@@ -55,6 +125,11 @@ impl FieldKind {
             Self::Nutrient => "nutrient",
             Self::Co2 => "co2",
             Self::Light => "light",
+            Self::Ammonia => "ammonia",
+            Self::Nitrite => "nitrite",
+            Self::Nitrate => "nitrate",
+            Self::O2 => "o2",
+            Self::Temperature => "temperature",
         }
     }
 
@@ -80,6 +155,11 @@ impl Field {
     /// A zero field covering a `cells_w`×`cells_h` cell grid.
     #[must_use]
     pub fn new(cells_w: usize, cells_h: usize) -> Self {
+        Self::filled(cells_w, cells_h, 0.0)
+    }
+
+    /// A field initially at equilibrium everywhere.
+    pub(crate) fn filled(cells_w: usize, cells_h: usize, value: f32) -> Self {
         let (width, height) = (
             cells_w.div_ceil(FIELD_SCALE).max(1),
             cells_h.div_ceil(FIELD_SCALE).max(1),
@@ -87,7 +167,7 @@ impl Field {
         Self {
             width,
             height,
-            values: vec![0.0; width * height],
+            values: vec![value; width * height],
             scratch: Vec::new(),
             active: false,
         }
@@ -154,13 +234,25 @@ impl Field {
         self.active = true;
     }
 
+    /// Replaces a fraction of the field with water at `replacement`.
+    pub(crate) fn replace_fraction(&mut self, fraction: f32, replacement: f32) {
+        for value in &mut self.values {
+            let next = if fraction >= 1.0 {
+                replacement
+            } else {
+                *value + (replacement - *value) * fraction
+            };
+            self.active |= value.to_bits() != next.to_bits();
+            *value = next;
+        }
+    }
+
     /// Makes the next step run even if nothing was added (the current
     /// changed, so a resting field may start moving).
     pub(crate) fn wake(&mut self) {
         self.active = true;
     }
 
-    #[cfg(test)]
     pub(crate) fn is_active(&self) -> bool {
         self.active
     }

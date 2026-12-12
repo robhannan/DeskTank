@@ -13,6 +13,7 @@ mod persist;
 mod window;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use desktank_sim::EcosystemMode;
 
 /// A lightweight pixel-art aquarium for your desktop.
 #[derive(Debug, Parser)]
@@ -90,6 +91,11 @@ fn parse_time_ratio(s: &str) -> Result<f32, String> {
     }
 }
 
+fn parse_ecosystem_mode(s: &str) -> Result<EcosystemMode, String> {
+    EcosystemMode::from_name(s)
+        .ok_or_else(|| format!("unknown ecosystem mode {s:?}; expected simple or full"))
+}
+
 /// Parses a `--latitude` in degrees north, `-90..=90`.
 fn parse_latitude(s: &str) -> Result<f64, String> {
     let degrees: f64 = s.parse().map_err(|_| format!("{s:?} is not a number"))?;
@@ -144,6 +150,9 @@ struct WindowArgs {
     /// minutes (0.1 to 100). Saved with the tank.
     #[arg(long, value_name = "RATIO", value_parser = parse_time_ratio)]
     time_ratio: Option<f32>,
+    /// Ecosystem mode: `simple` (default) or `full`. Saved with the tank.
+    #[arg(long, value_name = "MODE", value_parser = parse_ecosystem_mode)]
+    ecosystem_mode: Option<EcosystemMode>,
     /// Where sunrise and sunset come from: `fixed` (06:30 and 20:30) or
     /// `location` (the sun where you are). The window has no OS location, so
     /// `location` needs --latitude and --longitude.
@@ -304,6 +313,7 @@ fn main() -> ExitCode {
                 population_cap: args.creature_cap,
                 catch_up: args.catch_up,
                 time_ratio: args.time_ratio,
+                ecosystem_mode: args.ecosystem_mode,
                 daylight_schedule: args.daylight_schedule,
                 latitude: args.latitude,
                 longitude: args.longitude,
@@ -447,6 +457,44 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{args:?}: {e}"));
             assert_eq!(cli.command.name(), *name);
         }
+    }
+
+    #[test]
+    fn ecosystem_mode_cli_overrides_config_and_omission_keeps_the_saved_mode() {
+        let config = config::parse("[life]\necosystem_mode = 'full'").unwrap();
+        let mut world = desktank_sim::World::new(
+            desktank_sim::WorldConfig::default(),
+            desktank_sim::MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(world.ecosystem_mode(), EcosystemMode::Simple);
+        assert!(
+            config
+                .life
+                .apply_ecosystem_mode(&mut world, config::Life::default())
+        );
+        assert_eq!(world.ecosystem_mode(), EcosystemMode::Full);
+        assert!(!config::Life::default().apply_ecosystem_mode(&mut world, config.life));
+        assert_eq!(world.ecosystem_mode(), EcosystemMode::Full);
+
+        let cli =
+            Cli::try_parse_from(["desktank", "window", "--ecosystem-mode", "simple"]).unwrap();
+        let Command::Window(args) = cli.command else {
+            panic!("expected a window command");
+        };
+        let effective = config::merge(
+            config,
+            config::CliOverrides {
+                ecosystem_mode: args.ecosystem_mode,
+                ..config::CliOverrides::default()
+            },
+        );
+        assert!(effective.life.apply_ecosystem_mode(&mut world, config.life));
+        assert_eq!(world.ecosystem_mode(), EcosystemMode::Simple);
+        assert!(
+            Cli::try_parse_from(["desktank", "window", "--ecosystem-mode", "unknown"]).is_err()
+        );
+        assert!(config::parse("[life]\necosystem_mode = 'unknown'").is_err());
     }
 
     #[test]
