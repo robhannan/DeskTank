@@ -565,6 +565,21 @@ fn heaters_are_labelled_by_their_watts() {
         kinds.size_label(DeviceKind::Bubbler, FilterSize::Small),
         "Medium"
     );
+    // The names toasts and spoken lines use.
+    let name = |kind, size| kinds.size_name(kind, size);
+    assert_eq!(
+        name(DeviceKind::Heater, FilterSize::ExtraLarge),
+        "300 W heater"
+    );
+    assert_eq!(name(DeviceKind::Heater, FilterSize::Medium), "100 W heater");
+    assert_eq!(
+        name(DeviceKind::SpongeFilter, FilterSize::Large),
+        "Large filter"
+    );
+    assert_eq!(
+        name(DeviceKind::InternalFilter, FilterSize::ExtraLarge),
+        "Large filter"
+    );
 }
 
 #[test]
