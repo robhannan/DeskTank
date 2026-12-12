@@ -264,6 +264,7 @@ impl Life {
     /// Life for a `size` (width, height) grid of `chunks` chunks; the
     /// random ticks also visit `plants` (plant parts, seeds and cuttings,
     /// T6b).
+    #[allow(clippy::too_many_lines)]
     pub(super) fn new(
         materials: &MaterialTable,
         eco: Ecology,
