@@ -1984,6 +1984,104 @@ fn a_scripted_heater_keeps_its_size_and_target_through_a_save() {
 }
 
 #[test]
+fn heater_size_and_target_controls_report_watts_and_step_the_target() {
+    let mut t = paused();
+    // The sizes the page's buttons offer: a filter's three, the heater's four.
+    assert_eq!(t.placement_device_sizes(), "");
+    t.select(slot(&t, "device internal_filter"));
+    assert_eq!(
+        t.placement_device_sizes(),
+        "small=Small,medium=Medium,large=Large"
+    );
+    assert_eq!(
+        t.device_size_labels("internal_filter"),
+        t.placement_device_sizes()
+    );
+    t.select(slot(&t, "device heater"));
+    assert!(t.can_size_device());
+    let sizes = "small=50 W,medium=100 W,large=200 W,extra_large=300 W";
+    assert_eq!(t.placement_device_sizes(), sizes);
+    assert_eq!(t.device_size_labels("heater"), sizes);
+    assert_eq!(t.device_size_labels("bubbler"), "");
+    assert_eq!(t.device_size_labels("toaster"), "");
+    // The tank is 72 cells tall: a 200 W heater fits, a 300 W one can't.
+    t.set_placement_device_size("large").unwrap();
+    assert_eq!(t.placement_device_size(), "large");
+
+    // Place it and inspect it: a Simple tank's heater has no water to read.
+    drag(&mut t, 4, 45);
+    let (ghost, fits) = t.tools.ghost(t.tank.world()).unwrap();
+    assert!(fits);
+    assert_eq!(ghost.size, FilterSize::Large);
+    down(&mut t, PRIMARY, 4, 45);
+    t.pointer_up(PRIMARY);
+    assert_eq!(t.tank.world().devices().count(), 1);
+    let (x, y) = px(&t, 4, 45);
+    let line = t.inspect_at(x, y);
+    let id = t.tank.world().devices().next().unwrap().id.0;
+    assert!(
+        line.starts_with(&format!("device heater {id} left heater ")),
+        "{line}"
+    );
+    assert!(
+        line.ends_with(" large 200 25.0 off -"),
+        "a Simple tank's heater is off: {line}"
+    );
+
+    // The thermostat steps by half degrees and stops at the range's ends.
+    let up = t.step_heater_target(u32::from(id), 3).unwrap();
+    assert!(up.ends_with(" large 200 26.5 off -"), "{up}");
+    let cooler = t.step_heater_target(u32::from(id), -2).unwrap();
+    assert!(cooler.ends_with(" 25.5 off -"), "{cooler}");
+    assert!(
+        t.step_heater_target(u32::from(id), 1000)
+            .unwrap()
+            .contains(" 32.0 ")
+    );
+    assert!(
+        t.step_heater_target(u32::from(id), -1000)
+            .unwrap()
+            .contains(" 18.0 ")
+    );
+    assert_eq!(
+        t.step_heater_target(99, 1).unwrap_err(),
+        "That device is no longer in the tank"
+    );
+
+    // Resizing reports watts, in both the line and an error.
+    let line = t.set_device_size(u32::from(id), "small").unwrap();
+    assert!(line.contains(" small 50 18.0 "), "{line}");
+
+    // A 300 W heater is 71 cells and doesn't fit this tank, and a refused
+    // resize says so in watts and changes nothing.
+    let hash = t.state_hash();
+    assert_eq!(
+        t.set_device_size(u32::from(id), "extra_large").unwrap_err(),
+        "300 W heater doesn't fit here"
+    );
+    assert_eq!(t.state_hash(), hash);
+}
+
+#[test]
+fn a_full_tanks_heater_line_says_heating_with_the_water_temperature() {
+    let source = "ticks = 60\n[world]\necosystem_mode = 'full'\n[[place]]\ndevice = 'heater'\nx = 2\ny = 40\ntarget = 30";
+    let mut t = WebTank::from_script(source, 1, 512, 288).unwrap();
+    let id = t.tank.world().devices().next().unwrap().id.0;
+    let line = t.step_heater_target(u32::from(id), 0).unwrap();
+    assert!(line.contains(" medium 100 30.0 heating "), "{line}");
+    let water: f32 = line.rsplit(' ').next().unwrap().parse().unwrap();
+    assert!((20.0..30.0).contains(&water), "{line}");
+    // At or below the water it idles on the next field step, and the water
+    // still reads.
+    t.step_heater_target(u32::from(id), -1000).unwrap();
+    for _ in 0..40 {
+        t.tank.world_mut().tick();
+    }
+    let line = t.step_heater_target(u32::from(id), 0).unwrap();
+    assert!(line.contains(" medium 100 18.0 idle "), "{line}");
+}
+
+#[test]
 fn time_ratio_is_set_clamped_and_marks_dirty() {
     let mut t = paused();
     assert!((t.time_ratio() - 1.0).abs() < f32::EPSILON);

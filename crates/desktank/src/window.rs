@@ -665,13 +665,9 @@ impl Running {
             .tools
             .sizeable_device(world)
             .unwrap_or(DeviceKind::InternalFilter);
-        let size = format!(
-            "{} {}",
-            world
-                .device_kinds()
-                .size_label(kind, self.tools.device_size()),
-            sizeable_noun(kind)
-        );
+        let size = world
+            .device_kinds()
+            .size_name(kind, self.tools.device_size());
         let flip_hint = if self.tools.can_flip(self.tank.world()) {
             if self.tools.flipped() {
                 " · mirrored (X flips)"
@@ -949,11 +945,7 @@ impl Running {
         if size == status.size {
             return;
         }
-        let name = format!(
-            "{} {}",
-            world.device_kinds().size_label(status.kind, size),
-            sizeable_noun(status.kind)
-        );
+        let name = world.device_kinds().size_name(status.kind, size);
         let message = if world.set_device_size(id, size) {
             self.tank.cells_edited();
             name
@@ -1984,16 +1976,6 @@ fn target_key(key: &str, modifiers: ModifiersState) -> Option<i32> {
     }
 }
 
-/// What a sizeable device of `kind` is called in a title: a heater, or a
-/// filter.
-fn sizeable_noun(kind: DeviceKind) -> &'static str {
-    if kind == DeviceKind::Heater {
-        "heater"
-    } else {
-        "filter"
-    }
-}
-
 /// The Konami detector's view of a key; `None` for a modifier on its own
 /// (Shift for a capital B doesn't break the code).
 fn konami_key(key: &Key) -> Option<CheatKey> {
@@ -2319,32 +2301,5 @@ mod tests {
         for key in ["[", "]", ",", ".", "0", "a"] {
             assert_eq!(target_key(key, plain), None, "{key}");
         }
-    }
-
-    #[test]
-    fn titles_call_a_sized_heater_by_its_watts_and_a_filter_by_its_size() {
-        let kinds = desktank_sim::DeviceKinds::builtin().unwrap();
-        let title =
-            |kind, size| format!("{} {}", kinds.size_label(kind, size), sizeable_noun(kind));
-        assert_eq!(
-            title(DeviceKind::Heater, desktank_sim::FilterSize::ExtraLarge),
-            "300 W heater"
-        );
-        assert_eq!(
-            title(DeviceKind::Heater, desktank_sim::FilterSize::Medium),
-            "100 W heater"
-        );
-        assert_eq!(
-            title(DeviceKind::SpongeFilter, desktank_sim::FilterSize::Large),
-            "Large filter"
-        );
-        // A filter has no Extra large: it is its Large.
-        assert_eq!(
-            title(
-                DeviceKind::InternalFilter,
-                desktank_sim::FilterSize::ExtraLarge
-            ),
-            "Large filter"
-        );
     }
 }

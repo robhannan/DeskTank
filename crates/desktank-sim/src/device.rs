@@ -772,6 +772,18 @@ impl DeviceKinds {
         }
     }
 
+    /// [`Self::size_label`] and what it sizes, for a toast or a spoken line:
+    /// `"100 W heater"`, `"Large filter"`.
+    #[must_use]
+    pub fn size_name(&self, kind: DeviceKind, size: FilterSize) -> String {
+        let noun = if kind == DeviceKind::Heater {
+            "heater"
+        } else {
+            "filter"
+        };
+        format!("{} {noun}", self.size_label(kind, size))
+    }
+
     /// `size` stepped by `delta` through the sizes `kind` offers, stopping at
     /// either end (a size it doesn't offer counts as the nearest smaller one).
     #[must_use]

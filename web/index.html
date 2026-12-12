@@ -35,6 +35,12 @@
             <button type="button" value="small" aria-pressed="false">Small</button>
             <button type="button" value="medium" aria-pressed="false">Medium</button>
             <button type="button" value="large" aria-pressed="false">Large</button>
+            <button type="button" value="extra_large" aria-pressed="false" hidden>Extra large</button>
+          </div>
+          <div id="heater-target" class="filter-sizes heater-target" role="group" aria-label="Heater target" hidden>
+            <button id="heater-cooler" type="button" title="Lower the target by half a degree" aria-label="Lower the target by half a degree">−</button>
+            <output id="heater-target-out" aria-label="Heater target">25.0 °C</output>
+            <button id="heater-warmer" type="button" title="Raise the target by half a degree" aria-label="Raise the target by half a degree">+</button>
           </div>
         </div>
       </div>
@@ -168,6 +174,7 @@
         <button type="button" value="small" aria-pressed="false">Small</button>
         <button type="button" value="medium" aria-pressed="false">Medium</button>
         <button type="button" value="large" aria-pressed="false">Large</button>
+        <button type="button" value="extra_large" aria-pressed="false" hidden>Extra large</button>
       </div>
       <label class="zoom-pick">Zoom <select id="zoom" aria-label="Magnification level for the Magnify tool"></select></label>
     </section>
