@@ -116,8 +116,20 @@ fn full_fields_diffuse_on_schedule_without_waking_chunks() {
             assert_eq!(world.field(kind).values(), values);
         }
     }
-    let warmth = world.field(FieldKind::Temperature).total() - 20.0 * 9.0;
-    assert!(warmth > 0.0 && warmth < 1.0 - 1e-3, "{warmth}");
+    // The added warmth drains to the room (20 °C over the nine field cells)
+    // ever more slowly, but never reaches it in this time.
+    let warmth =
+        |world: &World| f64::from(world.field(FieldKind::Temperature).total()) - 20.0 * 9.0;
+    let early = warmth(&world);
+    tick(&mut world, 400 * FIELD_EVERY);
+    let middle = warmth(&world);
+    tick(&mut world, 400 * FIELD_EVERY);
+    let late = warmth(&world);
+    assert!(
+        early > middle && middle > late && late > 0.0,
+        "{early} {middle} {late}"
+    );
+    assert!(early < 1.0, "{early}");
     assert_eq!(world.awake_chunks(), 0);
 }
 
