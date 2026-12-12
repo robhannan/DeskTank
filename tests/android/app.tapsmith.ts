@@ -803,7 +803,8 @@ const hasPlants = (image: ReturnType<typeof decodePng>) => {
       const o = (y * image.width + x) * 4;
       const [r, g, b] = [image.rgba[o], image.rgba[o + 1], image.rgba[o + 2]];
       total++;
-      if (g >= r + 15 && g >= b + 15) green++;
+      // Use relative colour separation so moonlit leaves still count.
+      if (g >= 20 && g >= Math.max(r, b) * 1.15) green++;
     }
   }
   return total > 0 && green / total > 0.002;
