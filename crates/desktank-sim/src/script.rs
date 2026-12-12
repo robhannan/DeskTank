@@ -41,7 +41,7 @@
 //! tick = 0           # tick to place on (default 0)
 //! x = 20             # footprint centre, in cells from the top left
 //! y = 60
-//! device = "bubbler" # "bubbler", "internal_filter", "sponge_filter", "hob_filter", "under_gravel_filter" or "under_gravel_panel" ("filter_outlet" aliases internal_filter; see `Placeable`)
+//! device = "bubbler" # "bubbler", "internal_filter", "sponge_filter", "hob_filter", "under_gravel_filter", "under_gravel_panel" or "heater" ("filter_outlet" aliases internal_filter; see `Placeable`)
 //! # size = "medium" # Optional: "small", "medium" or "large" for sizeable filters (other devices ignore it).
 //!
 //! [[water_change]]
@@ -1198,7 +1198,7 @@ mod tests {
         assert_eq!(d.kind, crate::DeviceKind::Bubbler);
         // Rejected up front, not mid-run.
         assert!(matches!(
-            Script::parse("[[place]]\ntick = 2\nx = 1\ny = 1\ndevice = \"heater\""),
+            Script::parse("[[place]]\ntick = 2\nx = 1\ny = 1\ndevice = \"toaster\""),
             Err(ScriptError::UnknownDevice(_))
         ));
     }

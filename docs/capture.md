@@ -65,7 +65,8 @@ tick = 0           # tick to place on (default 0)
 x = 20             # footprint centre, in cells from the top left
 y = 60
 device = "bubbler" # "bubbler" (drops onto what is below) or "internal_filter" (on the
-                   # nearer side glass at this height, D27; "filter_outlet" names it too)
+                   # nearer side glass at this height, D27; "filter_outlet" names it too);
+                   # "heater" stands on the nearer side glass like the internal filter (#662)
                    # "volcano_bubbler", "stone_castle" and "pastel_castle" place loose rigid ornaments
 
 [[water_change]]   # any number of these

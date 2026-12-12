@@ -1741,6 +1741,7 @@ mod tests {
                     "Place(HobFilter)",
                     "Place(UnderGravelFilter)",
                     "Place(UnderGravelPanel)",
+                    "Place(Heater)",
                 ],
             ),
             (

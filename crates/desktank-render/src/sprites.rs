@@ -1478,6 +1478,7 @@ mod tests {
             (DeviceKind::HobFilter, 74, 0),
             (DeviceKind::UnderGravelFilter, 135, 40),
             (DeviceKind::UnderGravelPanel, 108, 76),
+            (DeviceKind::Heater, 154, 10),
         ] {
             assert!(
                 w.add_device(kind, x, y, false).unwrap().is_some(),
@@ -1487,8 +1488,8 @@ mod tests {
         assert_eq!(w.devices().count(), DeviceKind::ALL.len());
         let mut out = Vec::new();
         let mut sprites = Vec::new();
-        // Six devices, one extra HOB slice and seven extra telescoping slices.
-        assert_eq!(atlas.instances(&w, &mut sprites, &mut out), 14);
+        // Seven devices, one extra HOB slice and seven extra telescoping slices.
+        assert_eq!(atlas.instances(&w, &mut sprites, &mut out), 15);
         for d in w.devices() {
             let art = w.device_kinds().for_device(d);
             let (cw, ch) = art.size;

@@ -33,7 +33,7 @@ mod stretch;
 
 use serde::Deserialize;
 
-use crate::species::{Sprite, SpriteDef, TEXELS_PER_CELL, sprite};
+use crate::species::{MAX_DEVICE_SPRITE_SIDE, Sprite, SpriteDef, TEXELS_PER_CELL, sprite_within};
 
 /// Most devices a tank holds.
 pub const MAX_DEVICES: usize = 16;
@@ -77,17 +77,20 @@ pub enum DeviceKind {
     UnderGravelFilter,
     /// A modular floor plate that widens an under-gravel filter's footprint (DV6).
     UnderGravelPanel,
+    /// A submersible glass heater on the side glass (#662).
+    Heater,
 }
 
 impl DeviceKind {
     /// Every kind, in palette order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Bubbler,
         Self::InternalFilter,
         Self::SpongeFilter,
         Self::HobFilter,
         Self::UnderGravelFilter,
         Self::UnderGravelPanel,
+        Self::Heater,
     ];
 
     /// Its name in saves, scripts and `assets/devices/`.
@@ -100,6 +103,7 @@ impl DeviceKind {
             Self::HobFilter => "hob_filter",
             Self::UnderGravelFilter => "under_gravel_filter",
             Self::UnderGravelPanel => "under_gravel_panel",
+            Self::Heater => "heater",
         }
     }
 
@@ -117,6 +121,7 @@ impl DeviceKind {
             Self::HobFilter => 3,
             Self::UnderGravelFilter => 4,
             Self::UnderGravelPanel => 5,
+            Self::Heater => 6,
         }
     }
 }
@@ -380,6 +385,7 @@ const BUILTIN: &[&str] = &[
     include_str!("../../../assets/devices/hob_filter.toml"),
     include_str!("../../../assets/devices/under_gravel_filter.toml"),
     include_str!("../../../assets/devices/under_gravel_panel.toml"),
+    include_str!("../../../assets/devices/heater.toml"),
 ];
 
 impl DeviceKinds {
@@ -468,7 +474,8 @@ impl DeviceKinds {
         };
         let kind = DeviceKind::from_name(&def.name)
             .ok_or_else(|| bad(&def.name, "unknown device kind".to_owned()))?;
-        let art = sprite(&def.sprite).map_err(|e| bad(&def.name, e.to_owned()))?;
+        let art = sprite_within(&def.sprite, MAX_DEVICE_SPRITE_SIDE)
+            .map_err(|e| bad(&def.name, e.to_owned()))?;
         let size = (art.width / TEXELS_PER_CELL, art.height / TEXELS_PER_CELL);
         let frame = &art.frames[0];
         let footprint: Vec<bool> = (0..size.0 * size.1)
@@ -916,6 +923,7 @@ pub struct DeviceStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::species::sprite;
 
     #[test]
     fn sized_filters_keep_original_medium_frames_and_remap_art_features() {
@@ -1007,6 +1015,26 @@ mod tests {
                 "{invalid}"
             );
         }
+    }
+
+    #[test]
+    fn the_heater_is_a_tall_glass_tube_that_does_nothing_yet() {
+        let kinds = DeviceKinds::builtin().unwrap();
+        let art = kinds.get(DeviceKind::Heater);
+        assert_eq!(DeviceKind::from_name("heater"), Some(DeviceKind::Heater));
+        // A 100 W heater is 25 cm long at two cells per cm, 5 cells wide, in
+        // both resolutions.
+        assert_eq!(art.size, (5, 50));
+        assert_eq!(art.sprite.width, 10);
+        assert_eq!(art.sprite.height, 100);
+        assert_eq!(art.mount, Mount::SideGlass);
+        assert!(!art.sizeable());
+        assert!(!art.is_filter());
+        assert!(art.nozzle.is_none() && art.intakes.is_empty());
+        assert!(art.bubble_outlets.is_empty() && art.flow_scale == 0.0);
+        // The caps and label are solid; only the corners of the round bottom
+        // cap and the shoulders beside the knob are open.
+        assert!(art.cells > 230 && art.cells <= art.size.0 * art.size.1);
     }
 
     #[test]
@@ -1132,7 +1160,7 @@ mod tests {
     fn the_under_gravel_filter_is_a_floor_plate_with_a_telescoping_corner_uplift_tube() {
         let kinds = DeviceKinds::builtin().unwrap();
         let art = kinds.get(DeviceKind::UnderGravelFilter);
-        assert_eq!(DeviceKind::ALL.len(), 6);
+        assert_eq!(DeviceKind::ALL.len(), 7);
         assert_eq!(art.size, (28, 28));
         assert_eq!(art.mount, Mount::Floor);
         assert!(art.mount.flippable());

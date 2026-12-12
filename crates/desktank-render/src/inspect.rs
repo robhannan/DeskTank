@@ -39,8 +39,8 @@
 
 use desktank_sim::tools::Inspection;
 use desktank_sim::{
-    Activity, CreatureId, DeviceId, MAX_NAME_CHARS, Mount, MovementClass, NeedReading, PlantId,
-    TICKS_PER_SECOND, UnmetNeed, World,
+    Activity, CreatureId, DeviceId, DeviceKind, MAX_NAME_CHARS, Mount, MovementClass, NeedReading,
+    PlantId, TICKS_PER_SECOND, UnmetNeed, World,
 };
 
 use crate::camera::ViewRect;
@@ -582,7 +582,12 @@ fn device_live(world: &World, id: DeviceId) -> Option<Live> {
         };
         fields.push(("Filter:", state.to_owned()));
     } else {
-        fields.push(("Type:", "air diffuser".to_owned()));
+        let kind = if s.kind == DeviceKind::Heater {
+            "heater"
+        } else {
+            "air diffuser"
+        };
+        fields.push(("Type:", kind.to_owned()));
     }
     Some(Live {
         title: format!("{} #{}", art.label, id.0),
