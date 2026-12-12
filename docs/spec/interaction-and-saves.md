@@ -75,7 +75,9 @@
     pick within the open sub-category, `P` picks how the selected plant
     starts, and `C` picks the selected creature’s colour morph. On desktop,
     `[` and `]` pick the placement size for a selected internal, sponge or
-    HOB filter, and `,` and `.` resize one while inspecting it. Scrolling
+    HOB filter or the heater, and `,` and `.` resize one while inspecting
+    it; `-` and `+` (or `=`) step an inspected heater's target by half a
+    degree (with the Magnify tool they still zoom). Scrolling
     over the palette steps through the sub-categories on into the next
     tab. The `palette = "top/sub"` field in each material, plant or
     species TOML sets where it appears. A tab with one sub-category can

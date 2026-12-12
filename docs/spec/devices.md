@@ -203,6 +203,29 @@ cells. Filters come first (four kinds); the bubbler follows (DV7).
   web, the palette and the owner's inspect controls offer Small, Medium
   and Large buttons. The placement ghost shows the selected size. A
   resize that would not fit leaves the filter unchanged and reports why.
+  **A heater's card** shows its power (`Size: 100 W`), its thermostat
+  `Target:` in °C, its `Status:` (`heating` while its LED is lit, `at
+  target` otherwise, or `off (Simple mode)`) and, in a Full tank, the
+  `Water:` temperature at its sensing cell. Its sizes are named by their
+  watts everywhere (50, 100, 200 and 300 W: the toasts on desktop, the
+  buttons on the web, the spoken line), never Small to Extra large, and a
+  refused resize says so in watts (`300 W heater doesn't fit here`). `[` /
+  `]` and `,` / `.` choose and change its size as a filter's, and on
+  desktop `-` and `+` (or `=`) step an inspected heater's target down and
+  up by half a degree (`HEATER_TARGET_STEP`, snapped to half degrees and
+  held within 18 to 32 °C; the Magnify tool keeps those keys for zoom); the
+  title bar says `- / + target · , / . resize` and the new target. The
+  web's inspect controls give a heater four size buttons in watts and
+  Cooler and Warmer buttons for the target, and say it all in the spoken
+  inspect line; the Android host has no device size, target or rinse
+  controls at all (its inspect card is read-only). A heater's **LED** is the
+  second frame of its art (a bright amber dot with a small glow just under
+  the cap, in both resolutions and every size, above the stretched coil, so
+  it never moves; mirrored with the heater on the right glass), drawn
+  while `Device::heating` is true and the dull dark amber first frame
+  otherwise. Placement ghosts always draw the first. A lamp change counts
+  in `World::lamps_version` (runtime state, not saved or hashed) so the
+  renderer redraws once for it and a steady lamp costs no frames.
   Drag-to-move (keeping state) and flow/air dials come
   later. Non-interactive hosts (screensaver, lock screen) just run the
   devices.
