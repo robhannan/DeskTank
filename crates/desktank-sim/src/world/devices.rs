@@ -30,6 +30,9 @@ pub(super) struct Devices {
     material: Option<MaterialId>,
     /// Times the jet was rebuilt for a device change (tests).
     pub(super) rebuilds: u64,
+    /// Times a heater's lamp lit or went out; runtime state, never saved or
+    /// hashed, so a renderer can tell when to redraw.
+    pub(super) lamp_changes: u64,
     /// Intake-neighbour cell lookups made by [`World::run_intakes`] (tests).
     pub(super) intake_checks: u64,
     /// Cached bed-top row for each `Mount::Floor` intake `(device_id, ix)`,
@@ -84,6 +87,7 @@ impl Devices {
             next: 1,
             material: materials.id("device"),
             rebuilds: 0,
+            lamp_changes: 0,
             intake_checks: 0,
             floor_intake_tops: BTreeMap::new(),
             floor_owners: BTreeMap::new(),
@@ -181,7 +185,10 @@ impl Devices {
     /// Puts every heater's lamp out.
     pub(super) fn stop_heating(&mut self) {
         for d in self.table.values_mut() {
-            d.heating = false;
+            if d.heating {
+                d.heating = false;
+                self.lamp_changes += 1;
+            }
         }
     }
 
@@ -282,6 +289,13 @@ impl World {
     pub fn device_at(&self, x: usize, y: usize) -> Option<DeviceId> {
         let c = self.cell(x, y)?;
         self.devices.owner(c.material, c.state)
+    }
+
+    /// Counts each time a heater's lamp lit or went out, so a renderer redraws
+    /// only when one changed (it isn't saved or hashed).
+    #[must_use]
+    pub fn lamps_version(&self) -> u64 {
+        self.devices.lamp_changes
     }
 
     /// Times the device jet has been rebuilt (for idle-cost tests).

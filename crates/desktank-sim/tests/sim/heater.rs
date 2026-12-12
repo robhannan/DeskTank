@@ -499,6 +499,33 @@ fn a_heaters_lamp_is_lit_only_while_it_adds_heat() {
 }
 
 #[test]
+fn the_lamp_version_counts_each_time_a_lamp_lights_or_goes_out() {
+    let mut world = tank(FIELDS, EcosystemMode::Full);
+    let id = heater(&mut world, FilterSize::Medium, 25.0);
+    let before = world.lamps_version();
+    // Lit on the first step, and a lit lamp that stays lit changes nothing.
+    one_field_step(&mut world);
+    assert!(world.device(id).unwrap().heating);
+    assert_eq!(world.lamps_version(), before + 1);
+    // A tank step with no field step in it, so no thermostat run.
+    world.tick();
+    assert_eq!(world.lamps_version(), before + 1);
+    // A target below the water puts it out, once.
+    world.set_heater_target(id, 18.0).unwrap();
+    one_field_step(&mut world);
+    one_field_step(&mut world);
+    assert!(!world.device(id).unwrap().heating);
+    assert_eq!(world.lamps_version(), before + 2);
+    // Simple mode puts a lit lamp out, and counts it.
+    world.set_heater_target(id, 25.0).unwrap();
+    one_field_step(&mut world);
+    assert!(world.device(id).unwrap().heating);
+    world.set_ecosystem_mode(EcosystemMode::Simple);
+    assert!(!world.device(id).unwrap().heating);
+    assert_eq!(world.lamps_version(), before + 4);
+}
+
+#[test]
 fn the_thermostat_reads_the_middle_of_the_tube() {
     let mut world = tank(FIELDS, EcosystemMode::Full);
     let id = heater(&mut world, FilterSize::Large, 25.0);

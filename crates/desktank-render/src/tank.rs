@@ -237,6 +237,8 @@ pub struct Tank {
     plants_drawn: Option<u64>,
     /// Algae version last drawn (`None` before the first frame).
     algae_drawn: Option<u64>,
+    /// Heater lamp changes last drawn (`None` before the first frame).
+    lamps_drawn: Option<u64>,
     /// Optional render-only plant sway state (SPEC §2.7, T6d); off by default.
     sway: Sway,
 }
@@ -291,6 +293,7 @@ impl Tank {
             creatures_drawn: None,
             plants_drawn: None,
             algae_drawn: None,
+            lamps_drawn: None,
             sway: Sway::default(),
         }
     }
@@ -1471,6 +1474,7 @@ impl Tank {
             || self.creatures_drawn != Some(self.world.creatures_version())
             || self.plants_drawn != Some(self.world.plants_version())
             || self.algae_drawn != Some(self.world.algae_version())
+            || self.lamps_drawn != Some(self.world.lamps_version())
     }
 
     /// Changes the frame-rate cap (SPEC §6.2: 15 fps on battery). The
@@ -1509,6 +1513,7 @@ impl Tank {
         self.creatures_drawn = None;
         self.plants_drawn = None;
         self.algae_drawn = None;
+        self.lamps_drawn = None;
         self.fields_drawn = 0;
         self.flow_drawn = 0;
     }
@@ -1626,6 +1631,7 @@ impl Tank {
             self.ornament_ghost,
         );
         self.creatures_drawn = Some(self.world.creatures_version());
+        self.lamps_drawn = Some(self.world.lamps_version());
         renderer.upload_plants(gpu, &self.world);
         self.plants_drawn = Some(self.world.plants_version());
         renderer.upload_algae(gpu, &self.world);
@@ -1730,6 +1736,7 @@ impl Tank {
         self.creatures_drawn = Some(self.world.creatures_version());
         self.plants_drawn = Some(self.world.plants_version());
         self.algae_drawn = Some(self.world.algae_version());
+        self.lamps_drawn = Some(self.world.lamps_version());
         if self.field_overlay.is_some() {
             self.fields_drawn = self.world.fields_version();
         }
@@ -1941,6 +1948,54 @@ mod tests {
         assert_eq!(count_frames(&mut tank, Duration::ZERO, 10), 0);
         tank.set_ruler(false);
         assert!(!tank.ruler() && tank.needs_frame);
+    }
+
+    #[test]
+    fn a_heater_lamp_change_requests_one_frame_and_a_steady_lamp_none() {
+        use desktank_sim::{DeviceKind, EcosystemMode};
+        let mut world = World::new(
+            WorldConfig {
+                width: 80,
+                height: 90,
+                seed: 1,
+                water_level: 1.0,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        world.set_ecosystem_mode(EcosystemMode::Full);
+        let id = world
+            .add_device(DeviceKind::Heater, 0, 10, false)
+            .unwrap()
+            .unwrap();
+        // No heating below the room's temperature.
+        world.set_heater_target(id, 18.0).unwrap();
+        for _ in 0..40 {
+            world.tick();
+        }
+        let mut tank = Tank::new(world, TankConfig::default());
+        tank.mark_drawn();
+        assert!(!tank.world().device(id).unwrap().heating);
+        for _ in 0..40 {
+            tank.world_mut().tick();
+        }
+        assert!(!tank.frame_wanted(), "an unlit lamp draws no frames");
+        // Lowering the room-warm target to above the water lights it.
+        tank.world_mut().set_heater_target(id, 28.0).unwrap();
+        for _ in 0..40 {
+            tank.world_mut().tick();
+        }
+        assert!(tank.world().device(id).unwrap().heating);
+        assert!(tank.frame_wanted(), "the lamp lit and needs one redraw");
+        tank.mark_drawn();
+        assert!(!tank.frame_wanted(), "and a lit lamp then needs no more");
+        // Back at or below the water's temperature the lamp goes out.
+        tank.world_mut().set_heater_target(id, 18.0).unwrap();
+        for _ in 0..40 {
+            tank.world_mut().tick();
+        }
+        assert!(!tank.world().device(id).unwrap().heating);
+        assert!(tank.frame_wanted(), "the lamp went out and needs a redraw");
     }
 
     #[test]

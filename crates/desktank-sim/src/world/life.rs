@@ -2214,16 +2214,19 @@ impl World {
         };
         let field = &mut fields[index];
         let fw = field.width();
-        let (kinds, table) = (&self.devices.kinds, &mut self.devices.table);
+        let devices = &mut self.devices;
+        let (kinds, table) = (&devices.kinds, &mut devices.table);
         for d in table.values_mut() {
             let art = kinds.for_device(d);
             if !art.is_heater() {
                 continue;
             }
+            let lit = d.heating;
             // The middle of its tube, in its box (a heater doesn't stretch).
             let sense =
                 (d.y + art.size.1 / 2) / FIELD_SCALE * fw + (d.x + art.size.0 / 2) / FIELD_SCALE;
             d.heating = field.values()[sense] < d.target - HEATER_BAND;
+            devices.lamp_changes += u64::from(lit != d.heating);
             if !d.heating {
                 continue;
             }
