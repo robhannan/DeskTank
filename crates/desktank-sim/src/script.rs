@@ -334,6 +334,7 @@ impl InspectSpec {
     ///
     /// Returns an error if the device kind is unknown, or none is placed at
     /// that index.
+    #[must_use]
     pub fn pick_device(&self, world: &World) -> Option<Result<DeviceId, ScriptError>> {
         let name = self.device.as_ref()?;
         let none = || ScriptError::NoDeviceToInspect { tick: self.tick };
