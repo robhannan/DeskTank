@@ -337,8 +337,10 @@ struct Host {
     surfaces: HashMap<HostId, HostSurface>,
     /// The shared tank, initialized on the first drawable surface and kept across hosts.
     tank: Option<Tank>,
-    /// The active surface host and its next local-time sample.
-    local_time_check: Option<(HostId, Duration)>,
+    /// The active surface host and its last applied local minute.
+    last_local_minute: Option<(HostId, u16)>,
+    /// The active host whose first draw has been logged.
+    first_frame_logged_for: Option<HostId>,
     /// A save can determine the orientation before a drawable surface exists.
     saved_world: Option<World>,
     shape: TankShape,
@@ -435,7 +437,8 @@ impl Host {
             gpu: None,
             surfaces: HashMap::new(),
             tank: None,
-            local_time_check: None,
+            last_local_minute: None,
+            first_frame_logged_for: None,
             saved_world,
             shape,
             persistence,
@@ -733,7 +736,8 @@ impl Host {
         }
         let active = self.active(now);
         if previous.map(|h| h.id) != active.map(|h| h.id) {
-            self.local_time_check = None;
+            self.last_local_minute = None;
+            self.first_frame_logged_for = None;
             self.drawn = None;
             if let Some(old) = previous.filter(|h| h.kind == HostKind::App) {
                 self.cancel_touch(old.size);
@@ -1460,7 +1464,7 @@ impl Host {
             tank.take_gpu(old);
         }
         self.tank = Some(tank);
-        self.local_time_check = None;
+        self.last_local_minute = None;
         self.touch = Touch::default();
         self.drawn = None;
         self.selected = self.selected.or_else(|| self.starting_tool());
@@ -1568,7 +1572,8 @@ impl Host {
             .filter(|&deadline| deadline > now)
             .min();
         let Some(active) = self.active(now) else {
-            self.local_time_check = None;
+            self.last_local_minute = None;
+            self.first_frame_logged_for = None;
             return rotation_wake;
         };
         self.prepare_active(active);
@@ -1672,14 +1677,11 @@ impl Host {
         let tank = self.tank.as_mut()?;
         let (_, gpu) = self.gpu.as_ref()?;
         let s = self.surfaces.get_mut(&active.id)?;
-        if self
-            .local_time_check
-            .is_none_or(|(id, next)| id != active.id || now >= next)
+        if let Some(minute) = local_minute()
+            && self.last_local_minute != Some((active.id, minute))
         {
-            if let Some(minute) = local_minute() {
-                tank.update_local_time(minute);
-            }
-            self.local_time_check = Some((active.id, now + Duration::from_secs(60)));
+            tank.update_local_time(minute);
+            self.last_local_minute = Some((active.id, minute));
         }
         let request = tank.tick(now);
         if active.kind == HostKind::App
@@ -1700,16 +1702,22 @@ impl Host {
             }
             match drawn {
                 Ok(true) => {
-                    if let Some(created) = s.created_at.take() {
+                    if s.created_at.is_some() || self.first_frame_logged_for != Some(active.id) {
+                        self.first_frame_logged_for = Some(active.id);
+                        let surface_age = s.created_at.take().map_or_else(String::new, |created| {
+                            format!(
+                                ", {} ms after surfaceCreated",
+                                created.elapsed().as_millis()
+                            )
+                        });
                         let (w, h) = s.surface.size();
                         let camera = if tank.camera().is_some() { "on" } else { "off" };
                         log::info!(
-                            "first frame {w}x{h} {:?} at {}x, {} ms after surfaceCreated \
+                            "first frame {w}x{h} {:?} at {}x{surface_age} \
                              (the draw took {} ms, host {:?}, camera {camera}, tank minute {})",
                             s.surface.format(),
                             tank.layout((w, h)).scale,
-                            created.elapsed().as_millis(),
-                            started.elapsed().as_millis(),
+                            took.as_millis(),
                             active.kind,
                             tank.time_of_day(),
                         );

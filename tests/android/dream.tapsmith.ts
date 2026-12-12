@@ -10,13 +10,14 @@ import {
   PACKAGE,
   currentDream,
   decodePng,
-  deviceMinute,
+  expectedLocalMinutes,
   getSecure,
   logcat,
   logcatTime,
-  minutesSince,
+  pinDaytimeZone,
   putSecure,
   recordedFatals,
+  saveTimeZone,
   tankShares,
   tourShares,
   shell,
@@ -25,6 +26,8 @@ import {
 
 const OUT = "tapsmith-results/dream";
 let logStart: string;
+let offsetHours: number;
+let restoreTimeZone: (() => Promise<void>) | undefined;
 
 const SETTINGS = ["screensaver_enabled", "screensaver_components"] as const;
 const saved = new Map<string, string | undefined>();
@@ -52,6 +55,8 @@ async function setTour(enabled: boolean): Promise<void> {
 beforeAll(async () => {
   await mkdir(OUT, { recursive: true });
   logStart = await logcatTime();
+  restoreTimeZone = await saveTimeZone();
+  offsetHours = await pinDaytimeZone();
   for (const name of SETTINGS) saved.set(name, await getSecure(name));
   savedPrefs = (await prefsCommand(`if [ -f ${PREFS} ]; then cat ${PREFS}; fi`)) || undefined;
   await putSecure("screensaver_enabled", "1");
@@ -68,7 +73,11 @@ afterAll(async () => {
       else await writePrefs(savedPrefs);
     }
   } finally {
-    for (const [name, value] of saved) await putSecure(name, value);
+    try {
+      for (const [name, value] of saved) await putSecure(name, value);
+    } finally {
+      await restoreTimeZone?.();
+    }
   }
   const { crash, main } = await logcat(logStart);
   await writeFile(`${OUT}/logcat.txt`, main);
@@ -78,7 +87,7 @@ afterAll(async () => {
 test("the Dream draws with the tour off and ends on a key", async ({ device }) => {
   await setTour(false);
   const started = await logcatTime();
-  const localStart = await deviceMinute();
+  const localStart = Date.now();
   // IDreamManager.dream(): the shell user may call it, unlike
   // `cmd dreams start-dreaming` (PROGRESS, A0).
   await shell("service", "call", "dreams", "1");
@@ -86,7 +95,7 @@ test("the Dream draws with the tour off and ends on a key", async ({ device }) =
   // The first draw compiles the pipelines (seconds on a device). Fail at
   // once, with the lines, if the app crashes meanwhile.
   const frame = await waitForFirstFrame("Dream", started, 120_000);
-  expect(minutesSince(frame.minute, localStart)).toBeLessThanOrEqual(minutesSince(await deviceMinute(), localStart));
+  expect(expectedLocalMinutes(offsetHours, localStart)).toContain(frame.minute);
   // The wide tank still uses the crop camera for a portrait Dream.
   expect(frame.camera).toBe(frame.height > frame.width);
 
