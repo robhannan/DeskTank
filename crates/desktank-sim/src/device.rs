@@ -804,6 +804,7 @@ impl DeviceKinds {
 
 /// A device in the tank.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // independent flags: facing, guard, lamp, thermostat latch
 pub struct Device {
     /// Its id (its footprint cells hold it).
     pub id: DeviceId,
