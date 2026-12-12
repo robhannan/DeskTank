@@ -162,7 +162,10 @@ fn a_stocked_planted_tank_gains_o2_in_daylight_and_loses_it_at_night() {
     };
     let mut tank = planted(FIELDS);
     // The same tank in daylight with the light zeroed: plants only respire.
-    let dark = FIELDS.replace("surface = 1.0", "surface = 0.0");
+    // No lamp and no room light through the panes.
+    let dark = FIELDS
+        .replace("surface = 1.0", "surface = 0.0")
+        .replace("side = 0.15", "side = 0.0");
     assert_ne!(dark, FIELDS);
     let mut unlit = planted(&dark);
     // Start in saturated water, so the surface neither adds nor vents yet.
