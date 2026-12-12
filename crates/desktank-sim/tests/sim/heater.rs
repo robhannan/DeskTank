@@ -408,7 +408,9 @@ fn the_heater_never_cools_even_when_the_water_is_above_its_target() {
         FilterSize::ExtraLarge,
         *HEATER_TARGET_RANGE.start(),
     );
-    // A target below the room: nothing to do, and nothing happens.
+    // A target below the room: nothing to do, and nothing happens. (The
+    // heater never switches on in this test; the case where it is on while
+    // a cell of its tube is hotter is the next test.)
     let before = world.field(TEMPERATURE).values().to_vec();
     run(&mut world, 120);
     assert_eq!(world.field(TEMPERATURE).values(), before);
@@ -436,6 +438,36 @@ fn the_heater_never_cools_even_when_the_water_is_above_its_target() {
         bare.field(TEMPERATURE).values()
     );
     assert!(water(&world).iter().all(|&v| v > AMBIENT - 1e-3));
+}
+
+#[test]
+fn a_heater_warming_one_cell_never_lowers_a_hotter_cell_of_its_footprint() {
+    // The sensing cell (the middle of the tube) is cold, so the heater is on;
+    // a cell at the top of the same tube is already above the target and
+    // must be left alone while the rest of the tube warms.
+    let build = |rate: &str| {
+        let fields = with_rates(FIELDS, &["heater_rate_per_watt"], rate);
+        let mut world = tank(&fields, EcosystemMode::Full);
+        let id = heater(&mut world, FilterSize::Medium, 25.0);
+        let d = *world.device(id).unwrap();
+        world.add_to_field(TEMPERATURE, d.x, d.y, 10.0);
+        (world, id, d.y / FIELD_SCALE)
+    };
+    let (mut world, id, top) = build("0.04");
+    let (mut bare, _, _) = build("0.0");
+    assert!(world.field(TEMPERATURE).get(0, top) > 29.0);
+    one_field_step(&mut world);
+    one_field_step(&mut bare);
+    assert!(world.device(id).unwrap().heating);
+    // The cold part of the tube is warmed ...
+    assert!(sensing(&world, id) > sensing(&bare, id) + 0.001);
+    // ... and the hot cell is no cooler than the heat-less twin's (the warm
+    // neighbours can only add to it), nowhere near pulled down to the target.
+    let (hot, bare_hot) = (
+        world.field(TEMPERATURE).get(0, top),
+        bare.field(TEMPERATURE).get(0, top),
+    );
+    assert!(hot >= bare_hot && hot > 28.0, "{hot} vs {bare_hot}");
 }
 
 #[test]
@@ -488,14 +520,64 @@ fn a_heaters_lamp_is_lit_only_while_it_adds_heat() {
     assert_eq!(world.set_heater_target(id, 18.0), Some(18.0));
     run(&mut world, 5);
     assert!(!heating(&world));
-    // Water already warmer than the target all round leaves it out too, and
-    // asleep: it adds no heat and writes nothing.
+    // Water already warmer than the target all round leaves it out too: it
+    // adds no heat and writes nothing, so no cell of its tube is pulled down
+    // to the target.
     let mut warm_tank = tank(FIELDS, EcosystemMode::Full);
     let other = heater(&mut warm_tank, FilterSize::Medium, 25.0);
     warm(&mut warm_tank, 6.0);
     run(&mut warm_tank, 5);
     assert!(!warm_tank.device(other).unwrap().heating);
     assert!(sensing(&warm_tank, other) > 25.0);
+    let d = *warm_tank.device(other).unwrap();
+    let art = warm_tank.device_kinds().for_device(&d);
+    let field = warm_tank.field(TEMPERATURE);
+    for (x, y) in d.cells(art) {
+        assert!(field.at_cell(x, y) > 25.5, "({x}, {y})");
+    }
+}
+
+#[test]
+fn a_heaters_lamp_holds_steady_while_the_tank_sits_near_its_target() {
+    // A thermostat latches: it switches on below the band and stays on until
+    // the target, so near the target the lamp doesn't flip every step on the
+    // rounding left by diffusion.
+    let mut world = tank(FIELDS, EcosystemMode::Full);
+    let id = heater(&mut world, FilterSize::Medium, 25.0);
+    run(&mut world, 600);
+    let mut lamp = Vec::new();
+    for _ in 0..300 {
+        one_field_step(&mut world);
+        lamp.push(world.device(id).unwrap().heating);
+    }
+    // It still cycles ...
+    assert!(lamp.iter().any(|&on| on) && lamp.iter().any(|&on| !on));
+    // ... but the lamp never goes out for a single step between two lit
+    // ones, which is what a heater with no hysteresis does as the water
+    // sits just under its threshold.
+    assert!(
+        !lamp.windows(3).any(|w| w == [true, false, true]),
+        "{lamp:?}"
+    );
+}
+
+#[test]
+fn the_intake_guard_key_does_nothing_to_a_heater() {
+    for mode in [EcosystemMode::Simple, EcosystemMode::Full] {
+        let mut world = tank(FIELDS, mode);
+        let id = heater(&mut world, FilterSize::Medium, 25.0);
+        let before = world.state_hash();
+        assert_eq!(world.toggle_device_intake_guard(id), Some(false));
+        assert_eq!(world.toggle_device_intake_guard(id), Some(false));
+        assert_eq!(world.state_hash(), before, "{mode:?}");
+    }
+    // A filter's guard still toggles.
+    let mut world = tank(FIELDS, EcosystemMode::Simple);
+    let filter = world
+        .add_device(DeviceKind::InternalFilter, RIGHT_EDGE, 40, false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(world.toggle_device_intake_guard(filter), Some(true));
 }
 
 #[test]
@@ -1002,47 +1084,4 @@ fn a_fields_file_without_the_temperature_table_inherits_the_builtin_rates() {
         world.state_hash()
     };
     assert_eq!(run_tank(&fields), run_tank(&without));
-}
-
-#[test]
-fn a_heaters_lamp_holds_steady_while_the_tank_sits_near_its_target() {
-    // A thermostat latches: it switches on below the band and stays on until
-    // the target, so near the target the lamp doesn't flip every step on the
-    // rounding left by diffusion.
-    let mut world = tank(FIELDS, EcosystemMode::Full);
-    let id = heater(&mut world, FilterSize::Medium, 25.0);
-    run(&mut world, 600);
-    let mut lamp = Vec::new();
-    for _ in 0..300 {
-        one_field_step(&mut world);
-        lamp.push(world.device(id).unwrap().heating);
-    }
-    // It still cycles ...
-    assert!(lamp.iter().any(|&on| on) && lamp.iter().any(|&on| !on));
-    // ... but the lamp never goes out for a single step between two lit
-    // ones, which is what a heater with no hysteresis does as the water
-    // sits just under its threshold.
-    assert!(
-        !lamp.windows(3).any(|w| w == [true, false, true]),
-        "{lamp:?}"
-    );
-}
-
-#[test]
-fn the_intake_guard_key_does_nothing_to_a_heater() {
-    for mode in [EcosystemMode::Simple, EcosystemMode::Full] {
-        let mut world = tank(FIELDS, mode);
-        let id = heater(&mut world, FilterSize::Medium, 25.0);
-        let before = world.state_hash();
-        assert_eq!(world.toggle_device_intake_guard(id), Some(false));
-        assert_eq!(world.toggle_device_intake_guard(id), Some(false));
-        assert_eq!(world.state_hash(), before, "{mode:?}");
-    }
-    // A filter's guard still toggles.
-    let mut world = tank(FIELDS, EcosystemMode::Simple);
-    let filter = world
-        .add_device(DeviceKind::InternalFilter, RIGHT_EDGE, 40, false)
-        .unwrap()
-        .unwrap();
-    assert_eq!(world.toggle_device_intake_guard(filter), Some(true));
 }
