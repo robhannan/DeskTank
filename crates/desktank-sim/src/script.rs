@@ -12,8 +12,6 @@
 //! height = 90
 //! water_level = 0.96 # fraction of the height (default 0.96)
 //! ecosystem_mode = "full" # "simple" by default
-//! heater = false     # Full mode only; default on
-//! heater_target = 26 # °C, 10 to 35 (default 25)
 //! starter = true     # lay out the starter scene first (default false)
 //! preset = "nature"  # or build a New Tank preset ("nature", "iwagumi", "dutch",
 //!                    # "artificial" or "empty"; default: none); not with `starter`
@@ -42,7 +40,10 @@
 //! x = 20             # footprint centre, in cells from the top left
 //! y = 60
 //! device = "bubbler" # "bubbler", "internal_filter", "sponge_filter", "hob_filter", "under_gravel_filter", "under_gravel_panel" or "heater" ("filter_outlet" aliases internal_filter; see `Placeable`)
-//! # size = "medium" # Optional: "small", "medium" or "large" for sizeable filters (other devices ignore it).
+//! # size = "medium" # Optional: "small", "medium" or "large" for sizeable filters; a heater
+//!                   # also has "extra_large" (50, 100, 200 and 300 W; default "medium", 100 W).
+//!                   # Other devices ignore it.
+//! # target = 26     # Optional, heater only: its thermostat target in °C, 18 to 32 (default 25).
 //!
 //! [[water_change]]
 //! tick = 600         # tick to change the water on (see `World::water_change`)
@@ -102,9 +103,12 @@ pub enum ScriptError {
     /// `[world]` sets both `starter` and a `preset`.
     #[error("[world] can't set both starter and preset")]
     StarterWithPreset,
-    /// `[world]` sets a heater target outside 10 to 35 °C.
-    #[error("[world] heater_target must be within 10..=35 °C")]
+    /// A `[[place]]` sets a heater target outside 18 to 32 °C.
+    #[error("[[place]] target must be within 18..=32 °C")]
     BadHeaterTarget,
+    /// A `[[place]]` sets a target on a device that isn't a heater.
+    #[error("[[place]] target is for the heater, not {0:?}")]
+    TargetWithoutHeater(String),
     /// The TOML didn't parse or has unknown keys.
     #[error("bad script: {0}")]
     Parse(#[from] toml::de::Error),
@@ -234,10 +238,6 @@ pub struct WorldSpec {
     pub water_level: f32,
     /// Which ecosystem fields to simulate.
     pub ecosystem_mode: EcosystemMode,
-    /// Heater on or off (Full mode); `None` keeps the default (on).
-    pub heater: Option<bool>,
-    /// Heater target in °C; `None` keeps the default.
-    pub heater_target: Option<f32>,
     /// Lay out the host's starter scene before the script runs.
     pub starter: bool,
     /// Build the world from this New Tank preset instead of an empty tank.
@@ -270,8 +270,6 @@ impl Default for WorldSpec {
             height: 90,
             water_level: WorldConfig::default().water_level,
             ecosystem_mode: EcosystemMode::default(),
-            heater: None,
-            heater_target: None,
             starter: false,
             preset: None,
             layered: false,
@@ -436,7 +434,7 @@ fn full_density() -> u8 {
 }
 
 /// One `[[place]]` entry.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Place {
     /// Tick to place on.
@@ -448,9 +446,13 @@ pub struct Place {
     pub y: i64,
     /// Device: a [`Placeable`] name.
     pub device: String,
-    /// Size option for sizeable filters. Defaults to Medium.
+    /// Size option for a sizeable filter or heater. Defaults to Medium.
     #[serde(default)]
     pub size: FilterSize,
+    /// A heater's thermostat target in °C, within [`HEATER_TARGET_RANGE`];
+    /// `None` keeps the default.
+    #[serde(default)]
+    pub target: Option<f32>,
 }
 
 /// One `[[water_change]]` entry.
@@ -545,12 +547,14 @@ impl Script {
         if script.world.starter && script.world.preset.is_some() {
             return Err(ScriptError::StarterWithPreset);
         }
-        if script
-            .world
-            .heater_target
-            .is_some_and(|t| !HEATER_TARGET_RANGE.contains(&t))
-        {
-            return Err(ScriptError::BadHeaterTarget);
+        for p in &script.places {
+            let Some(target) = p.target else { continue };
+            if Placeable::from_name(&p.device) != Some(Placeable::Heater) {
+                return Err(ScriptError::TargetWithoutHeater(p.device.clone()));
+            }
+            if !HEATER_TARGET_RANGE.contains(&target) {
+                return Err(ScriptError::BadHeaterTarget);
+            }
         }
         if let Some(p) = script
             .places
@@ -660,12 +664,6 @@ impl Script {
             World::new(self.world_config(seed), materials)?
         };
         world.set_ecosystem_mode(self.world.ecosystem_mode);
-        if let Some(on) = self.world.heater {
-            world.set_heater_on(on);
-        }
-        if let Some(target) = self.world.heater_target {
-            world.set_heater_target(target);
-        }
         Ok(world)
     }
 
@@ -695,6 +693,21 @@ impl Script {
 pub struct Player<'a> {
     script: &'a Script,
     bodies: Vec<Option<BodyId>>,
+}
+
+/// Places a `[[place]]`'s device; a heater takes its target too.
+fn place_device(world: &mut World, p: &Place, device: Placeable) -> Result<(), ScriptError> {
+    match (p.target, device.device()) {
+        (Some(target), Some(kind)) => {
+            if let Some(id) = world.add_device_sized(kind, p.size, p.x, p.y, false)? {
+                world.set_heater_target(id, target);
+            }
+        }
+        _ => {
+            world.place_sized(device, p.size, p.x, p.y, false)?;
+        }
+    }
+    Ok(())
 }
 
 /// Sets a `[[film]]` on every eligible cell or block of its rectangle.
@@ -743,7 +756,7 @@ impl Player<'_> {
         for p in self.script.places.iter().filter(|p| p.tick == tick) {
             let device = Placeable::from_name(&p.device)
                 .ok_or_else(|| ScriptError::UnknownDevice(p.device.clone()))?;
-            world.place_sized(device, p.size, p.x, p.y, false)?;
+            place_device(world, p, device)?;
         }
         for (p, body) in self.script.pours.iter().zip(&mut self.bodies) {
             let Some(i) = tick.checked_sub(p.tick).filter(|&i| i < p.repeat) else {

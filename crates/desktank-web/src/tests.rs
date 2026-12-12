@@ -1958,33 +1958,29 @@ fn ecosystem_mode_bindings_apply_to_scripts_and_saves() {
 }
 
 #[test]
-fn heater_bindings_apply_to_scripts_and_saves() {
-    let mut t = paused();
-    assert!(t.heater_on());
-    assert!((t.heater_target() - 25.0).abs() < f32::EPSILON);
-    // Unchanged settings aren't edits.
-    t.set_heater_on(true);
-    t.set_heater_target(25.0);
-    t.set_heater_target(f32::NAN);
-    assert!(!t.save_needed());
-    t.set_heater_on(false);
-    assert!(t.save_needed());
-    t.set_heater_target(99.0);
-    assert!((t.heater_target() - desktank_sim::HEATER_TARGET_RANGE.end()).abs() < f32::EPSILON);
-    t.set_heater_target(27.5);
+fn a_scripted_heater_keeps_its_size_and_target_through_a_save() {
+    let source = "ticks = 1\n[world]\necosystem_mode = 'full'\n[[place]]\ndevice = 'heater'\nx = 2\ny = 40\n\
+                  size = 'large'\ntarget = 27.5";
+    let t = WebTank::from_script(source, 1, 512, 288).unwrap();
+    let heater = |t: &WebTank| {
+        let d = *t
+            .tank
+            .world()
+            .devices()
+            .find(|d| d.kind == desktank_sim::DeviceKind::Heater)
+            .unwrap();
+        (d.size, d.target)
+    };
+    assert_eq!(
+        heater(&t),
+        (desktank_sim::FilterSize::Large, 27.5),
+        "the script places it"
+    );
     let loaded = WebTank::from_save(&t.export_save(), 512, 288).unwrap();
-    assert!(!loaded.heater_on());
-    assert!((loaded.heater_target() - 27.5).abs() < f32::EPSILON);
-    let scripted = WebTank::from_script(
-        "[world]\necosystem_mode = 'full'\nheater = false\nheater_target = 26.0",
-        1,
-        512,
-        288,
-    )
-    .unwrap();
-    assert!(!scripted.heater_on());
-    assert!((scripted.heater_target() - 26.0).abs() < f32::EPSILON);
-    assert!(WebTank::from_script("[world]\nheater_target = 50", 1, 512, 288).is_err());
+    assert_eq!(heater(&loaded), heater(&t));
+    // The tank-level keys no longer exist.
+    assert!(WebTank::from_script("[world]\nheater_target = 26", 1, 512, 288).is_err());
+    assert!(WebTank::from_script("[world]\nheater = false", 1, 512, 288).is_err());
 }
 
 #[test]

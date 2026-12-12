@@ -1,7 +1,7 @@
 # Submersible glass aquarium heater (docs/spec/devices.md, D27, #662): an
 # upright clear glass tube with a visible white coiled element, a black
 # ribbed top cap with a red thermostat knob, and a black rounded bottom cap.
-# This is the 100 W size; it does nothing yet (heating and sizes follow).
+# This is the 100 W size; the others lengthen or shorten the coil.
 name = "heater"
 label = "Heater"
 # Upright against the side glass like the internal filter (suction-cupped
@@ -9,6 +9,22 @@ label = "Heater"
 mount = "side_glass"
 # No current, no intakes, no bubbles.
 flow_scale = 0.0
+
+# Four wattages, longer tube for more power. A real heater's tube grows with
+# its power: about 20, 25, 30 and 35 cm for 50, 100, 200 and 300 W, which is
+# 40, 50, 60 and 70 cells at two cells per cm. The coil is the only part that
+# grows: whole cells of its band repeat (or are cut out of its middle), and
+# its turns repeat every 3 cells, so every change is a whole number of turns
+# and the coil stays even. That puts the tubes at 41, 50, 59 and 71 cells,
+# the closest multiples of three to true scale. (The glass's light and dark
+# edge glints alternate every 2 cells, so a size can shift their phase by
+# one cell where the repeat joins.)
+[sizes]
+stretch_rows = [29, 43]
+small = [0, -9]
+large = [0, 9]
+extra_large = [0, 21]
+watts = [50.0, 100.0, 200.0, 300.0]
 
 [sprite]
 # Mounted on the left glass (mirrored on the right); two texels per cell

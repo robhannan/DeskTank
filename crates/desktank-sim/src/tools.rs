@@ -33,7 +33,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::FilterSize;
+use crate::{DeviceKind, FilterSize};
 
 pub use crate::CreatureId;
 pub use crate::palette::{Holds, PalettePath};
@@ -392,9 +392,20 @@ impl Tools {
         self.device_size = size;
     }
 
-    /// Steps through the available filter sizes, stopping at either end.
-    pub fn step_device_size(&mut self, delta: i32) -> FilterSize {
-        self.device_size = self.device_size.step(delta);
+    /// Steps through the sizes of the selected device (a filter's by
+    /// default, or the heater's four), stopping at either end.
+    pub fn step_device_size(&mut self, delta: i32, world: &World) -> FilterSize {
+        let kind = match self.tool {
+            Tool::Place(p) => p
+                .device()
+                .filter(|&k| world.device_kinds().get(k).sizeable()),
+            _ => None,
+        };
+        self.device_size = world.device_kinds().step_size(
+            kind.unwrap_or(DeviceKind::InternalFilter),
+            self.device_size,
+            delta,
+        );
         self.device_size
     }
 
@@ -2024,11 +2035,23 @@ mod tests {
         assert!(!t.can_size(&w));
         t.select(PaletteItem::Tool(Tool::Place(Placeable::InternalFilter)));
         assert!(t.can_size(&w));
-        assert_eq!(t.step_device_size(-1), FilterSize::Small);
-        assert_eq!(t.step_device_size(-1), FilterSize::Small);
+        assert_eq!(t.step_device_size(-1, &w), FilterSize::Small);
+        assert_eq!(t.step_device_size(-1, &w), FilterSize::Small);
         t.set_device_size(FilterSize::Medium);
-        assert_eq!(t.step_device_size(1), FilterSize::Large);
-        assert_eq!(t.step_device_size(1), FilterSize::Large);
+        assert_eq!(t.step_device_size(1, &w), FilterSize::Large);
+        // A filter has no Extra large; the heater's four sizes go on to it.
+        assert_eq!(t.step_device_size(1, &w), FilterSize::Large);
+        t.select(PaletteItem::Tool(Tool::Place(Placeable::Heater)));
+        assert!(t.can_size(&w));
+        assert_eq!(t.step_device_size(1, &w), FilterSize::ExtraLarge);
+        assert_eq!(t.step_device_size(1, &w), FilterSize::ExtraLarge);
+        assert_eq!(t.step_device_size(-3, &w), FilterSize::Small);
+        // With no sizeable device selected it steps through a filter's three.
+        t.select(PaletteItem::Tool(Tool::Place(Placeable::Bubbler)));
+        t.set_device_size(FilterSize::Large);
+        assert_eq!(t.step_device_size(1, &w), FilterSize::Large);
+        t.select(PaletteItem::Tool(Tool::Place(Placeable::InternalFilter)));
+        t.set_device_size(FilterSize::Large);
 
         t.moved(&mut w, (20, 40));
         let (ghost, fits) = t.ghost(&w).unwrap();

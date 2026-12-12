@@ -33,7 +33,7 @@ fn larger_filters_drive_a_stronger_jet_and_support_more_bacteria() {
         DeviceKind::SpongeFilter,
         DeviceKind::HobFilter,
     ] {
-        let flows = FilterSize::ALL.map(|size| {
+        let flows = [FilterSize::Small, FilterSize::Medium, FilterSize::Large].map(|size| {
             let mut w = world();
             let id = add(&mut w, kind, size, 52, false);
             assert!(w.set_device_maturity(id, 0.3));

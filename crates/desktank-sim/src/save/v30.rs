@@ -1,5 +1,6 @@
-//! Format version 30 adds the heater setting. Earlier saves load with the
-//! ecology's default heater.
+//! Format version 30 adds a tank-level heater setting. Version 31 removed it
+//! (a heater is a device now), so a version 30 save loads and the setting is
+//! ignored.
 
 use serde::{Deserialize, Serialize};
 

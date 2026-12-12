@@ -161,10 +161,10 @@ impl Atlas {
             }
         }
         let device_arts = device_kinds.iter().flat_map(|medium| {
-            FilterSize::ALL
-                .into_iter()
-                .filter(|&size| medium.sizeable() || size == FilterSize::Medium)
-                .map(|size| device_kinds.art(medium.kind, size))
+            device_kinds
+                .sizes(medium.kind)
+                .iter()
+                .map(|&size| device_kinds.art(medium.kind, size))
         });
         arts.extend(device_arts.map(|art| {
             (
@@ -1562,7 +1562,7 @@ mod tests {
         let atlas = Atlas::build(w.species(), w.device_kinds());
         let mut sprites = Vec::new();
         for medium in w.device_kinds().iter().filter(|art| art.sizeable()) {
-            for size in FilterSize::ALL {
+            for &size in w.device_kinds().sizes(medium.kind) {
                 let (ghost, fits) = w.device_placement_sized(medium.kind, size, 32, 40, false);
                 let art = w.device_kinds().for_device(&ghost);
                 sprites.clear();

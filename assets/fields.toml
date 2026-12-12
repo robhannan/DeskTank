@@ -66,12 +66,14 @@ bubble_exchange = 0.05
 # Full-mode temperature. The water exchanges heat with the room through the
 # surface row and the side and bottom walls: each second it closes the given
 # fraction of the gap to `ambient_temperature` above (interior cells follow by
-# diffusion). A heater, a tank-level setting saved with the tank, warms every
-# water cell by `heater_rate` degrees per world second until it reaches the
-# target, and never cools. It is on at `heater_target` °C in a new tank.
+# diffusion), so a tank with no heater rests at that room temperature. Only a
+# heater device warms it above that (D27, #662): while the field cell at the
+# middle of its tube is below its own target, it adds `heater_rate_per_watt`
+# degrees per world second per watt, summed over the field cells it covers
+# (shared out by footprint cells), to each cell still below that target, and
+# it never cools.
 [ecosystem.temperature]
-heater_target = 25.0
-heater_rate = 0.02
+heater_rate_per_watt = 0.02
 surface_exchange = 0.002
 wall_exchange = 0.001
 bottom_exchange = 0.0005

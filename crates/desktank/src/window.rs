@@ -932,7 +932,9 @@ impl Running {
         let Some(status) = world.device_status(id).filter(|s| s.sizeable) else {
             return;
         };
-        let size = status.size.step(steps);
+        let size = world
+            .device_kinds()
+            .step_size(status.kind, status.size, steps);
         if size == status.size {
             return;
         }
@@ -1312,8 +1314,7 @@ fn building_of(table: config::Building) -> Option<Building> {
     })
 }
 
-/// Applies the life settings and reports whether the ecosystem mode or
-/// heater changed.
+/// Applies the life settings and reports whether the ecosystem mode changed.
 fn apply_life(world: &mut World, life: Life, previous: Life) -> bool {
     if let Some(ratio) = life.time_ratio
         && life.time_ratio != previous.time_ratio
@@ -1337,7 +1338,7 @@ fn apply_life(world: &mut World, life: Life, previous: Life) -> bool {
             );
         }
     }
-    life.apply_ecosystem(world, previous)
+    life.apply_ecosystem_mode(world, previous)
 }
 
 /// Bounds a wall-clock gap and skips short absences or a clock that went back.
@@ -1764,7 +1765,7 @@ impl ApplicationHandler<Wake> for App {
                                     s.tools.resize(steps);
                                 }
                                 Some(SizeKey::Placement(steps)) => {
-                                    s.tools.step_device_size(steps);
+                                    s.tools.step_device_size(steps, s.tank.world());
                                     s.show_device_size();
                                 }
                                 Some(SizeKey::Inspected(steps)) => {

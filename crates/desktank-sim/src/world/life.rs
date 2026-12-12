@@ -26,11 +26,9 @@ use rand_pcg::Pcg32;
 
 use super::{World, WorldConfig, WorldError};
 use crate::daylight::{darkness, tint_with_schedule};
+use crate::device::HEATER_BAND;
 use crate::ecology::{DIRS, Ecology, Gate, Gates, Release, powu};
-use crate::field::{
-    EcosystemMode, FIELD_DT, FIELD_EVERY, FIELD_SCALE, Field, FieldKind, HEATER_TARGET_RANGE,
-    Heater,
-};
+use crate::field::{EcosystemMode, FIELD_DT, FIELD_EVERY, FIELD_SCALE, Field, FieldKind};
 use crate::grid::{Cell, Rect};
 use crate::hash::Fnv64;
 use crate::material::{MaterialId, MaterialTable, MovementClass};
@@ -185,8 +183,6 @@ pub(super) struct Life {
     pub(super) co2: Field,
     light: Field,
     full_fields: Option<Box<[Field; FieldKind::FULL.len()]>>,
-    /// The tank's heater setting, kept (and inert) in Simple mode.
-    heater: Heater,
     /// Per material: how much light a cell blocks, in 1/255.
     opacity_of: Vec<u8>,
     /// Per field cell: mean opacity and fraction of watery cells.
@@ -336,7 +332,6 @@ impl Life {
         let side_blocks = if eco.light.side > 0.0 { blocks } else { 0 };
         Self {
             state_in_use: ecology_cell_state(&eco),
-            heater: Heater::on_at(eco.full.temperature.heater_target),
             eco,
             flags,
             living: Registry::new(LIVING, chunks),
@@ -476,7 +471,11 @@ impl World {
     /// fresh water values. Returning to Simple discards those fields.
     pub fn set_ecosystem_mode(&mut self, mode: EcosystemMode) {
         match mode {
-            EcosystemMode::Simple => self.life.full_fields = None,
+            EcosystemMode::Simple => {
+                self.life.full_fields = None;
+                // Heaters do nothing without the temperature field.
+                self.devices.stop_heating();
+            }
             EcosystemMode::Full => {
                 let replacement = self.life.eco.full.replacement;
                 self.life.full_fields.get_or_insert_with(|| {
@@ -490,29 +489,6 @@ impl World {
                 });
             }
         }
-    }
-
-    /// The heater setting. It acts in Full mode only; Simple mode keeps it
-    /// for when Full mode is turned on.
-    #[must_use]
-    pub fn heater(&self) -> Heater {
-        self.life.heater
-    }
-
-    /// Turns the heater on or off.
-    pub fn set_heater_on(&mut self, on: bool) {
-        self.life.heater.on = on;
-    }
-
-    /// Sets the heater's target in °C, clamped to
-    /// [`HEATER_TARGET_RANGE`] (a NaN keeps the current target), and returns
-    /// the target now in use.
-    pub fn set_heater_target(&mut self, target: f32) -> f32 {
-        if !target.is_nan() {
-            self.life.heater.target =
-                target.clamp(*HEATER_TARGET_RANGE.start(), *HEATER_TARGET_RANGE.end());
-        }
-        self.life.heater.target
     }
 
     /// A field, or `None` when the field requires Full mode and is disabled.
@@ -845,8 +821,6 @@ impl World {
         }
         if let Some(fields) = &self.life.full_fields {
             h.write(b"full ecosystem");
-            h.write(&[u8::from(self.life.heater.on)]);
-            h.write(&self.life.heater.target.to_bits().to_le_bytes());
             for field in fields {
                 h.write(&[u8::from(field.is_active())]);
                 for v in field.values() {
@@ -2147,25 +2121,22 @@ impl World {
         }
     }
 
-    /// Exchanges heat with the room and runs the heater, on live ticks only
+    /// Exchanges heat with the room and runs the heaters, on live ticks only
     /// (away-time catch-up applies diffusion and the current alone, as for
     /// gases). The water closes a fraction of its gap to ambient through
-    /// the surface row and the side and bottom walls. A heater that is on
-    /// then warms every field cell still below its target by `heater_rate`,
-    /// stopping at the target, so a thermostat-held tank rests exactly at
-    /// it and the heater never cools. It also warms the cells over the air
-    /// above the water: nothing reads them, and a gap left there would
-    /// keep the water's top row stepping by rounding alone. Each cell is
-    /// updated once from its previous value and written only when its bits
-    /// change, so the field rests when nothing moves it.
+    /// the surface row and the side and bottom walls, so a tank with no
+    /// heater settles at room temperature; each heater then warms it
+    /// ([`Self::run_heaters`]). Each cell is updated once from its previous
+    /// value and written only when its bits change, so the field rests when
+    /// nothing moves it.
     ///
     /// Unlike the gas exchange this runs on every field step in Full mode,
     /// resting field or not: a resting tank away from ambient must still
     /// drain through its walls, and a pass that changes no bits allocates
     /// nothing and wakes no chunks. Only water exchanges, in proportion to
     /// the cell's wet fraction; cells above the waterline and solid cells
-    /// are heated to the target but never exchange with the room, so with
-    /// the heater off they cool only by diffusion into the water.
+    /// never exchange with the room, so they cool only by diffusion into the
+    /// water.
     fn exchange_heat(&mut self) {
         let Some(index) = FieldKind::Temperature.full_index() else {
             return;
@@ -2175,12 +2146,6 @@ impl World {
         let cfg = life.eco.full;
         let t = cfg.temperature;
         let ambient = cfg.replacement[index];
-        let heater = life.heater;
-        let heat = if heater.on {
-            t.heater_rate * FIELD_DT
-        } else {
-            0.0
-        };
         let (opacity, Some(fields)) = (&life.opacity, life.full_fields.as_mut()) else {
             return;
         };
@@ -2205,10 +2170,7 @@ impl World {
                 ((edge + wall) * wet * FIELD_DT).min(1.0)
             };
             let previous = field.values()[at];
-            let mut next = previous + (ambient - previous) * fraction;
-            if next < heater.target {
-                next = (next + heat).min(heater.target);
-            }
+            let next = previous + (ambient - previous) * fraction;
             if next.to_bits() != previous.to_bits() {
                 field.set(at, next);
                 field.wake();
@@ -2222,7 +2184,7 @@ impl World {
             if fy + 1 == fh {
                 edge += t.bottom_exchange;
             }
-            if heat > 0.0 || edge > 0.0 {
+            if edge > 0.0 {
                 for fx in 0..fw {
                     visit(field, fx, fy, edge);
                 }
@@ -2231,6 +2193,51 @@ impl World {
                 visit(field, 0, fy, edge);
                 if fw > 1 {
                     visit(field, fw - 1, fy, edge);
+                }
+            }
+        }
+        self.run_heaters(index);
+    }
+
+    /// Runs each heater's thermostat on the temperature field (`index` in the
+    /// Full fields). A heater whose sensing cell, the field cell at the middle
+    /// of its tube, is more than [`HEATER_BAND`] below its target adds
+    /// `heater_rate_per_watt × watts × FIELD_DT` degrees, shared among its
+    /// footprint cells, to the cells it covers, never taking one above the
+    /// target; its `heating` flag is set for that step. It never cools. A
+    /// value is written, and the field woken, only when its bits change, so
+    /// this adds no allocation, no `fields_version` bump and no chunk wakeup.
+    fn run_heaters(&mut self, index: usize) {
+        let rate = self.life.eco.full.temperature.heater_rate_per_watt * FIELD_DT;
+        let Some(fields) = self.life.full_fields.as_mut() else {
+            return;
+        };
+        let field = &mut fields[index];
+        let fw = field.width();
+        let (kinds, table) = (&self.devices.kinds, &mut self.devices.table);
+        for d in table.values_mut() {
+            let art = kinds.for_device(d);
+            if !art.is_heater() {
+                continue;
+            }
+            // The middle of its tube, in its box (a heater doesn't stretch).
+            let sense =
+                (d.y + art.size.1 / 2) / FIELD_SCALE * fw + (d.x + art.size.0 / 2) / FIELD_SCALE;
+            d.heating = field.values()[sense] < d.target - HEATER_BAND;
+            if !d.heating {
+                continue;
+            }
+            #[allow(clippy::cast_precision_loss)] // a device has at most a few thousand cells
+            let heat = rate * art.watts / art.cells as f32;
+            for (x, y) in d.cells(art) {
+                let at = y / FIELD_SCALE * fw + x / FIELD_SCALE;
+                let previous = field.values()[at];
+                if previous < d.target {
+                    let next = (previous + heat).min(d.target);
+                    if next.to_bits() != previous.to_bits() {
+                        field.set(at, next);
+                        field.wake();
+                    }
                 }
             }
         }
@@ -2886,7 +2893,7 @@ mod tests {
         assert!(active(&w));
     }
 
-    fn heated_world() -> World {
+    fn full_world() -> World {
         let config = WorldConfig {
             width: 160,
             height: 96,
@@ -2899,35 +2906,70 @@ mod tests {
     }
 
     #[test]
-    fn the_heater_leaves_a_held_tank_asleep() {
-        let mut w = heated_world();
+    fn a_heater_at_its_target_adds_nothing_and_wakes_nothing() {
+        let mut w = full_world();
+        let id = w
+            .add_device(crate::DeviceKind::Heater, 4, 60, false)
+            .unwrap()
+            .unwrap();
         let index = crate::FieldKind::Temperature.full_index().unwrap();
         let active = |w: &World| w.life.full_fields.as_ref().unwrap()[index].is_active();
-        let target = w.heater().target;
-        // Ten minutes at the default rate warms the water from the room's
-        // 20 °C to 25 °C and leaves the field at rest.
-        for _ in 0..12_000 {
-            w.tick();
+        let target = w.device(id).unwrap().target;
+        // The whole tank at the target, and the field at rest.
+        let cells = w.field(crate::FieldKind::Temperature).values().len();
+        for at in 0..cells {
+            w.life.full_fields.as_mut().unwrap()[index].set(at, target);
         }
-        let field = w.field(crate::FieldKind::Temperature);
-        assert!(
-            field
-                .values()
-                .iter()
-                .all(|v| v.to_bits() == target.to_bits())
-        );
-        assert!(!active(&w), "a tank held at its target is at rest");
-        // The wall exchange and the heater cancel, and the pass changes no bits.
-        w.exchange_heat();
+        // A step over an even field puts it to rest.
+        w.life.full_fields.as_mut().unwrap()[index].wake();
+        w.life.full_fields.as_mut().unwrap()[index].step(16.0, 0.0, &[]);
         assert!(!active(&w));
-        // A real shortfall wakes it again.
-        w.life.full_fields.as_mut().unwrap()[index].set(0, target - 1.0);
-        w.exchange_heat();
+        let before = w.field(crate::FieldKind::Temperature).values().to_vec();
+        w.run_heaters(index);
+        assert!(!w.device(id).unwrap().heating);
+        assert_eq!(w.field(crate::FieldKind::Temperature).values(), before);
+        assert!(
+            !active(&w),
+            "a heater at its target leaves the field asleep"
+        );
+        // A real shortfall at its sensing cell lights it and wakes the field.
+        let art = w.device_kinds().for_device(w.device(id).unwrap());
+        let d = w.device(id).unwrap();
+        let sense = (d.y + art.size.1 / 2) / crate::field::FIELD_SCALE
+            * w.field(crate::FieldKind::Temperature).width()
+            + (d.x + art.size.0 / 2) / crate::field::FIELD_SCALE;
+        w.life.full_fields.as_mut().unwrap()[index].set(sense, target - 1.0);
+        w.run_heaters(index);
+        assert!(w.device(id).unwrap().heating);
         assert!(active(&w));
+        let warmed = w.field(crate::FieldKind::Temperature).values()[sense];
+        assert!(warmed > target - 1.0 && warmed <= target, "{warmed}");
+        // A step's heat can be more than the shortfall that switches it on
+        // (just over the dead band); it never takes the water past the target.
+        let big = w
+            .add_device_sized(
+                crate::DeviceKind::Heater,
+                crate::FilterSize::ExtraLarge,
+                154,
+                60,
+                false,
+            )
+            .unwrap()
+            .unwrap();
+        let d = w.device(big).unwrap();
+        let art = w.device_kinds().for_device(d);
+        let sense = (d.y + art.size.1 / 2) / crate::field::FIELD_SCALE
+            * w.field(crate::FieldKind::Temperature).width()
+            + (d.x + art.size.0 / 2) / crate::field::FIELD_SCALE;
+        w.life.full_fields.as_mut().unwrap()[index].set(sense, target - 0.11);
+        w.run_heaters(index);
+        assert!(w.device(big).unwrap().heating);
+        let capped = w.field(crate::FieldKind::Temperature).values()[sense];
+        assert_eq!(capped.to_bits(), target.to_bits());
     }
 
     /// A heated world whose waterline falls on row `surface`.
-    fn heated_world_at(surface: usize) -> World {
+    fn full_world_at(surface: usize) -> World {
         #[allow(clippy::cast_precision_loss)] // ≤ 96
         let water_level = 1.0 - surface as f32 / 96.0;
         let config = WorldConfig {
@@ -2938,7 +2980,6 @@ mod tests {
         };
         let mut w = World::new(config, MaterialTable::builtin().unwrap()).unwrap();
         w.set_ecosystem_mode(crate::EcosystemMode::Full);
-        w.set_heater_on(false);
         for _ in 0..40 {
             w.tick();
         }
@@ -2952,7 +2993,7 @@ mod tests {
         let index = temperature.full_index().unwrap();
         // One field cell warmed by 10 K at the surface, then one exchange.
         let drop = |surface: usize| {
-            let mut w = heated_world_at(surface);
+            let mut w = full_world_at(surface);
             let width = w.field(temperature).width();
             let cell = surface / crate::field::FIELD_SCALE * width + 3;
             let ambient = w.life.eco.full.replacement[index];
@@ -2972,8 +3013,7 @@ mod tests {
 
     #[test]
     fn heat_exchange_rounding_to_nothing_leaves_a_resting_field_asleep() {
-        let mut w = heated_world();
-        w.set_heater_on(false);
+        let mut w = full_world();
         let temperature = crate::FieldKind::Temperature;
         let index = temperature.full_index().unwrap();
         let active = |w: &World| w.life.full_fields.as_ref().unwrap()[index].is_active();
