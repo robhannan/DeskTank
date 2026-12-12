@@ -19,7 +19,7 @@ decay = 0.01
 oxygen_equilibrium = 1.0
 # Room temperature in °C: the baseline the tank exchanges heat with, and the
 # temperature of replacement water.
-ambient_temperature = 22.0
+ambient_temperature = 20.0
 
 [ecosystem.diffusion]
 ammonia = 16.0

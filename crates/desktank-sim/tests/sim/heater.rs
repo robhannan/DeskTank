@@ -18,7 +18,7 @@ const SURFACE: usize = 16;
 type OnBoundary<'a> = &'a dyn Fn(usize, usize) -> bool;
 
 const TEMPERATURE: FieldKind = FieldKind::Temperature;
-const AMBIENT: f32 = 22.0;
+const AMBIENT: f32 = 20.0;
 const RATES: [&str; 4] = [
     "heater_rate",
     "surface_exchange",

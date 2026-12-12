@@ -2895,7 +2895,7 @@ mod tests {
         let active = |w: &World| w.life.full_fields.as_ref().unwrap()[index].is_active();
         let target = w.heater().target;
         // Ten minutes at the default rate warms the water from the room's
-        // 22 °C to 25 °C and leaves the field at rest.
+        // 20 °C to 25 °C and leaves the field at rest.
         for _ in 0..12_000 {
             w.tick();
         }
