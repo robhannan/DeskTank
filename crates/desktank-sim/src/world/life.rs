@@ -2158,6 +2158,14 @@ impl World {
     /// keep the water's top row stepping by rounding alone. Each cell is
     /// updated once from its previous value and written only when its bits
     /// change, so the field rests when nothing moves it.
+    ///
+    /// Unlike the gas exchange this runs on every field step in Full mode,
+    /// resting field or not: a resting tank away from ambient must still
+    /// drain through its walls, and a pass that changes no bits allocates
+    /// nothing and wakes no chunks. Only water exchanges, in proportion to
+    /// the cell's wet fraction; cells above the waterline and solid cells
+    /// are heated to the target but never exchange with the room, so with
+    /// the heater off they cool only by diffusion into the water.
     fn exchange_heat(&mut self) {
         let Some(index) = FieldKind::Temperature.full_index() else {
             return;
@@ -2188,11 +2196,13 @@ impl World {
             } else {
                 0.0
             };
-            // Only water exchanges heat with the room.
-            let fraction = if opacity[at].1 == 0.0 {
+            // Only water exchanges heat with the room: a cell the waterline
+            // splits exchanges in proportion to its wet fraction.
+            let wet = opacity[at].1;
+            let fraction = if wet == 0.0 {
                 0.0
             } else {
-                ((edge + wall) * FIELD_DT).min(1.0)
+                ((edge + wall) * wet * FIELD_DT).min(1.0)
             };
             let previous = field.values()[at];
             let mut next = previous + (ambient - previous) * fraction;
@@ -2914,6 +2924,50 @@ mod tests {
         w.life.full_fields.as_mut().unwrap()[index].set(0, target - 1.0);
         w.exchange_heat();
         assert!(active(&w));
+    }
+
+    /// A heated world whose waterline falls on row `surface`.
+    fn heated_world_at(surface: usize) -> World {
+        #[allow(clippy::cast_precision_loss)] // ≤ 96
+        let water_level = 1.0 - surface as f32 / 96.0;
+        let config = WorldConfig {
+            width: 160,
+            height: 96,
+            seed: 4,
+            water_level,
+        };
+        let mut w = World::new(config, MaterialTable::builtin().unwrap()).unwrap();
+        w.set_ecosystem_mode(crate::EcosystemMode::Full);
+        w.set_heater_on(false);
+        for _ in 0..40 {
+            w.tick();
+        }
+        assert_eq!(w.surface_row(), surface);
+        w
+    }
+
+    #[test]
+    fn a_half_wet_surface_cell_exchanges_heat_at_half_the_rate() {
+        let temperature = crate::FieldKind::Temperature;
+        let index = temperature.full_index().unwrap();
+        // One field cell warmed by 10 K at the surface, then one exchange.
+        let drop = |surface: usize| {
+            let mut w = heated_world_at(surface);
+            let width = w.field(temperature).width();
+            let cell = surface / crate::field::FIELD_SCALE * width + 3;
+            let ambient = w.life.eco.full.replacement[index];
+            w.life.full_fields.as_mut().unwrap()[index].set(cell, ambient + 10.0);
+            w.exchange_heat();
+            ambient + 10.0 - w.field(temperature).values()[cell]
+        };
+        // Row 24 starts a field row: the surface cell is fully wet. Row 20
+        // splits one: four of its eight rows hold water.
+        let (whole, half) = (drop(24), drop(20));
+        assert!(whole > 0.0);
+        assert!(
+            (half / whole - 0.5).abs() < 1e-3,
+            "half-wet {half} vs fully wet {whole}"
+        );
     }
 
     #[test]
