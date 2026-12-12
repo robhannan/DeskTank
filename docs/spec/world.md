@@ -439,13 +439,20 @@ target computes the same bits.
     stores its on/off state and its target (10 to 35 °C). While on, it
     warms every field cell still below the target by `heater_rate` degrees
     per second and stops exactly at the target, like a thermostat. It
-    never cools, so a target below the room does nothing, and a tank with
-    the heater off drifts to the room. It is tank-wide rather than at one
-    spot (the cells over the air above the water too, which nothing
+    never cools, so a target below the room does nothing, and with the
+    heater off the water drifts to the room. Only water exchanges with
+    the room, in proportion to a cell's wet fraction (a cell the waterline
+    splits exchanges at that share of the rate); cells above the waterline
+    and solid cells are heated to the target but never exchange, so with
+    the heater off they cool only by diffusion into the water. The
+    exchange runs on every field step in Full mode even when the field
+    rests, so a resting tank away from the room still drains through its
+    walls; it allocates nothing and wakes no chunks when nothing changes.
+    The heater is tank-wide rather than at one spot (the cells over the air above the water too, which nothing
     reads), so a held tank is uniform and the field rests instead of
     chasing a gradient. A heater too weak for the room gap sits below its
-    target at the cold edges. Version 30 saves store the heater; older
-    saves load with the ecology's default (on). The heater setting is kept
+    target at the cold edges. Version 30 saves store the heater, Simple
+    saves too, so a mode switch keeps it; older saves load with the ecology's default (on). The heater setting is kept
     but inert in Simple mode, and is hashed in Full mode only. Like the
     gases, heat exchange and the heater run on live ticks only: away-time
     catch-up applies diffusion and the current alone. The rates are in

@@ -77,8 +77,11 @@
 //! Version 28 stores each device's size. Devices in earlier saves are Medium.
 //! Version 29 stores Full ecosystem fields when enabled. Earlier saves load
 //! in Simple mode. A Simple save is the version 28 payload plus one byte
-//! for the absent Full fields. Version 30 stores the heater setting. Earlier
-//! saves load with the default heater (on, at the ecology's target).
+//! for the absent Full fields. Version 30 stores the heater setting (five
+//! bytes: on/off and the target), in Simple saves too, so a Simple save is
+//! the version 29 payload plus the heater and a mode switch keeps the
+//! setting. Earlier saves load with the default heater (on, at the
+//! ecology's target).
 //! Random streams are derived from `(seed, tick, stream)` (SPEC
 //! §2.1), so no generator state is stored. Lookups built from the material,
 //! species and reaction tables are rebuilt on load; the tables come from
