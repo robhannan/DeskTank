@@ -63,9 +63,9 @@ Use `--catch-up` or set `catch_up = true` in `[life]` to advance the tank
 when it reopens or resumes after a power or visibility pause.
 Use `--ecosystem-mode full` or set `ecosystem_mode = "full"` in `[life]` to
 enable the Full ecosystem fields. The mode is saved with the tank. In Full
-mode a tank-level heater is on at 25 °C by default: set it with
-`--heater=false` and `--heater-target 26` (or `heater` and `heater_target`
-in `[life]`).
+mode a tank rests at room temperature (20 °C); place a heater from the device
+palette to warm it (50, 100, 200 or 300 W, each with its own target, 25 °C by
+default).
 
 With `desktank window` running, use `desktank status` to see its state,
 `desktank feed [FOOD]` to drop food (flake food by default), and

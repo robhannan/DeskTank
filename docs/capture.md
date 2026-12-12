@@ -37,8 +37,6 @@ width = 160        # grid size in cells (default 160×90)
 height = 90
 water_level = 0.96 # fraction of the height, from the floor (default 0.96)
 ecosystem_mode = "full" # "simple" by default
-heater = false     # Full mode only (default on)
-heater_target = 26 # °C, 10 to 35 (default 25)
 starter = true     # lay out the seeded starter scene first (default false)
 preset = "nature"  # or build a New Tank preset: "nature", "iwagumi", "dutch", "artificial" or
                    # "empty" (default: none; an unknown id is an error, as is `starter` too).
@@ -68,6 +66,10 @@ device = "bubbler" # "bubbler" (drops onto what is below) or "internal_filter" (
                    # nearer side glass at this height, D27; "filter_outlet" names it too);
                    # "heater" stands on the nearer side glass like the internal filter (#662)
                    # "volcano_bubbler", "stone_castle" and "pastel_castle" place loose rigid ornaments
+# size = "medium"  # a sizeable filter or heater: "small", "medium" (default) or "large"; the
+                   # heater also has "extra_large" (50, 100, 200 and 300 W, longest at 300)
+# target = 26      # a heater's thermostat, °C, 18 to 32 (default 25): it warms a Full tank
+                   # to it and never cools
 
 [[water_change]]   # any number of these
 tick = 36000       # tick to change the water on (`World::water_change`)

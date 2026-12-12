@@ -32,7 +32,9 @@ cells. Filters come first (four kinds); the bubbler follows (DV7).
   cell of an intake, and Large captures within two. The bubbler, under-gravel
   filter and panel have a fixed Medium size. Connected panels extend the
   under-gravel filter's working area. Saves before version 28 load every
-  device as Medium.
+  device as Medium. The heater has four sizes, Small to Extra large as 50,
+  100, 200 and 300 W (below), chosen and resized the same way; a size a kind
+  doesn't offer counts as the nearest smaller one it does.
 - **Art.** Each kind is a sprite in the house style (D19, [creatures](creatures.md) §2.4): its
   silhouette traced from a reference photo of the real device, then
   shaded (an outline in a dark shade of the local colour, never black,
@@ -92,6 +94,46 @@ cells. Filters come first (four kinds); the bubbler follows (DV7).
   of rising air bubbles across its diffuser top while conserving the tank
   water level, drives no water-current jet of its own, and has no filtration
   intakes (intrinsically fry-safe; zero intake or bio-maturity work per tick).
+- **The heater** (#662): a submersible glass aquarium heater, drawn from
+  the owner's photo of four of them: a clear glass tube with a white coil,
+  a black ribbed top cap with a red thermostat knob and a black rounded
+  base. It stands upright on the side glass like the internal filter
+  (`Mount::SideGlass`, wholly under the water line) and makes no current
+  and filters nothing. It is placed in **50, 100, 200 and 300 W** sizes
+  (default 100 W). The tube grows with the power, by whole turns of the
+  coil only: three cells repeat (or are cut from the middle of) the coil
+  band at a time, so the tubes are 41, 50, 59 and 71 cells long (about
+  20.5, 25, 29.5 and 35.5 cm at two cells per cm, the closest whole-turn
+  lengths to the real 20, 25, 30 and 35 cm). Each heater has its own
+  **thermostat target** (18 to 32 °C, 25 °C by default), set with
+  `World::set_heater_target` and saved with the device.
+
+  In **Full** ecosystem mode the heater warms the water: on each field
+  step, if the temperature at its sensing cell (the field cell at the
+  middle of its tube) is more than 0.1 °C below its target, it adds
+  `heater_rate_per_watt` × watts × the step's time (in `[ecosystem.temperature]`,
+  `assets/fields.toml`) degrees, shared among its footprint cells, to the
+  field cells it covers, never taking one above the target. It never cools;
+  with no heater a tank rests at the room's 20 °C. In **Simple** mode it is
+  placeable but does nothing. The shipped rate makes a 100 W heater in the
+  default 160 × 90 tank warm the whole tank's mean by 1 °C in about two
+  minutes and 2 °C in five, a 50 W heater take about 1.7 times as long for
+  2 °C, and a 300 W heater about a third less (the water beside the heater
+  reaches the target within seconds; the rest follows by diffusion, so the
+  last degrees take much longer, and the room draws the far end a little
+  under the target). A heater too small for the room gap, such as a 50 W one
+  in a wide tank with a high target, can't even bring its own tube to the
+  target and the tank settles below it. `Device::heating` is true for a
+  field step on which the heater added heat (its lamp lights while it is
+  actually warming, and flickers as it cycles at the target); it is runtime
+  state derived from the temperature field, so it isn't saved or hashed, and
+  is always false in Simple mode. Heating writes the field only where bits
+  change, bumps no field version, wakes no chunk and runs on live ticks only
+  (away-time catch-up never heats). The device's size and target are in the
+  state hash, so a heater in a Simple tank changes the hash as any device
+  does and nothing more. Saves from version 31 store each heater's target
+  (earlier saves have no heaters, or ones at the default); version 30's
+  tank-level setting is ignored on load.
 - **Flow** (DV2). The current is a static 2D vector field (`[vx, vy]` in
   cells per second) at 1/8 resolution ([world](world.md) §2.1 *Devices*),
   rebuilt when a filter changes size or crosses a clog threshold, a device
