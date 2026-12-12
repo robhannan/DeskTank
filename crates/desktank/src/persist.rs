@@ -291,6 +291,39 @@ mod tests {
     }
 
     #[test]
+    fn saves_heater_and_filter_edits_while_paused() {
+        use desktank_sim::{DeviceKind, RinseKind};
+
+        let dir = temp("device-edits");
+        let mut p = Persistence::open(Some(dir.clone())).unwrap();
+        let mut tank = world(1);
+        let heater = tank
+            .add_device(DeviceKind::Heater, 4, 20, false)
+            .unwrap()
+            .unwrap();
+        let filter = tank
+            .add_device(DeviceKind::InternalFilter, 100, 20, false)
+            .unwrap()
+            .unwrap();
+        tank.set_device_media_load(filter, 0.8);
+        p.save(&tank, "test");
+
+        // The edits the window's keys make move no tick.
+        let (mut tank, original) = p.load().unwrap();
+        tank.step_heater_target(heater, 5).unwrap();
+        tank.rinse_device(filter, RinseKind::Gentle);
+        p.mark_changed();
+        p.save(&tank, "test");
+
+        let (loaded, latest) = p.load().unwrap();
+        assert_ne!(latest, original);
+        assert_eq!(loaded.device(heater).unwrap().target, 27.5);
+        assert_eq!(loaded.device(filter).unwrap().media_load, 0.0);
+        assert_eq!(loaded.state_hash(), tank.state_hash());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_damaged_save_is_moved_aside_for_a_fresh_tank() {
         let dir = temp("damaged");
         let mut p = Persistence::open(Some(dir.clone())).unwrap();

@@ -898,11 +898,12 @@ impl Running {
     }
 
     /// Rinses the device inspect last showed (`R` gentle, `Shift+R` hard).
-    fn rinse_inspected_device(&mut self, kind: RinseKind) {
+    /// Returns whether it changed the tank, for the save.
+    fn rinse_inspected_device(&mut self, kind: RinseKind) -> bool {
         let Some(id) = self.inspected_device else {
-            return;
+            return false;
         };
-        self.tank.world_mut().rinse_device(id, kind);
+        let rinsed = self.tank.world_mut().rinse_device(id, kind);
         // Redraw so the card shows it, even while paused.
         self.tank.invalidate();
         if self.tank.world().device(id).is_none() {
@@ -910,14 +911,21 @@ impl Running {
             self.window
                 .set_title("DeskTank — that device is no longer in the tank");
         }
+        rinsed
     }
 
     /// Toggles the intake guard on the device inspect last showed (`I`).
-    fn toggle_inspected_device_guard(&mut self) {
+    /// Returns whether it changed the tank, for the save.
+    fn toggle_inspected_device_guard(&mut self) -> bool {
         let Some(id) = self.inspected_device else {
-            return;
+            return false;
         };
         self.tank.invalidate();
+        let filter = self
+            .tank
+            .world()
+            .device_status(id)
+            .is_some_and(|status| status.is_filter);
         if self
             .tank
             .world_mut()
@@ -927,26 +935,30 @@ impl Running {
             self.inspected_device = None;
             self.window
                 .set_title("DeskTank — that device is no longer in the tank");
+            return false;
         }
+        filter
     }
 
     /// Steps the inspected filter's size while keeping it at its mount.
-    fn resize_inspected_device(&mut self, steps: i32) {
+    /// Returns whether it resized the device, for the save.
+    fn resize_inspected_device(&mut self, steps: i32) -> bool {
         let Some(id) = self.inspected_device else {
-            return;
+            return false;
         };
         let world = self.tank.world_mut();
         let Some(status) = world.device_status(id).filter(|s| s.sizeable) else {
-            return;
+            return false;
         };
         let size = world
             .device_kinds()
             .step_size(status.kind, status.size, steps);
         if size == status.size {
-            return;
+            return false;
         }
         let name = world.device_kinds().size_name(status.kind, size);
-        let message = if world.set_device_size(id, size) {
+        let resized = world.set_device_size(id, size);
+        let message = if resized {
             self.tank.cells_edited();
             name
         } else {
@@ -955,6 +967,7 @@ impl Running {
         let hint = device_hint(self.tank.world(), id).unwrap_or_default();
         self.window
             .set_title(&format!("DeskTank — {message} · {hint}"));
+        resized
     }
 
     /// Whether the device inspect last showed is a heater.
@@ -966,19 +979,21 @@ impl Running {
     }
 
     /// Steps the inspected heater's thermostat target by `steps` half
-    /// degrees (`-` and `+`) and says what it is now.
-    fn step_inspected_heater(&mut self, steps: i32) {
+    /// degrees (`-` and `+`) and says what it is now. Returns whether the
+    /// target moved, for the save.
+    fn step_inspected_heater(&mut self, steps: i32) -> bool {
         let Some(id) = self.inspected_device else {
-            return;
+            return false;
         };
-        let Some(target) = self.tank.world_mut().step_heater_target(id, steps) else {
-            return;
+        let Some((target, moved)) = step_heater(self.tank.world_mut(), id, steps) else {
+            return false;
         };
         // Redraw so the card shows it, even while paused.
         self.tank.invalidate();
         let hint = device_hint(self.tank.world(), id).unwrap_or_default();
         self.window
             .set_title(&format!("DeskTank — heater target {target:.1} °C · {hint}"));
+        moved
     }
 
     /// Starts editing the name of the creature inspect last showed (`N`,
@@ -1620,6 +1635,9 @@ impl ApplicationHandler<Wake> for App {
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed && s.field_input(&event) => {}
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                // Set by a key that edits the tank, which has to be saved
+                // even when no tick moves on (a paused tank).
+                let mut edited = false;
                 match event.logical_key {
                     Key::Named(NamedKey::Escape) => event_loop.exit(),
                     Key::Character(c) if c.eq_ignore_ascii_case("a") && !event.repeat => {
@@ -1760,17 +1778,17 @@ impl ApplicationHandler<Wake> for App {
                         } else {
                             RinseKind::Gentle
                         };
-                        s.rinse_inspected_device(kind);
+                        edited = s.rinse_inspected_device(kind);
                     }
                     Key::Character(c)
                         if c.eq_ignore_ascii_case("m") && !event.repeat && !s.command() =>
                     {
-                        s.rinse_inspected_device(RinseKind::Replace);
+                        edited = s.rinse_inspected_device(RinseKind::Replace);
                     }
                     Key::Character(c)
                         if c.eq_ignore_ascii_case("i") && !event.repeat && !s.command() =>
                     {
-                        s.toggle_inspected_device_guard();
+                        edited = s.toggle_inspected_device_guard();
                     }
                     // - and + (or =) step the inspected heater's target
                     // down and up by half a degree; with the Magnify tool
@@ -1781,7 +1799,7 @@ impl ApplicationHandler<Wake> for App {
                             && s.inspected_heater() =>
                     {
                         if let Some(steps) = target_key(c.as_str(), s.modifiers) {
-                            s.step_inspected_heater(steps);
+                            edited = s.step_inspected_heater(steps);
                         }
                     }
                     // C picks the selected creature's next colour morph.
@@ -1813,7 +1831,7 @@ impl ApplicationHandler<Wake> for App {
                                     s.show_device_size();
                                 }
                                 Some(SizeKey::Inspected(steps)) => {
-                                    s.resize_inspected_device(steps);
+                                    edited = s.resize_inspected_device(steps);
                                 }
                                 Some(SizeKey::Zoom(steps)) if s.tools.step_zoom(steps) => {
                                     s.show_magnify();
@@ -1823,6 +1841,9 @@ impl ApplicationHandler<Wake> for App {
                         }
                     }
                     _ => {}
+                }
+                if edited && let Some(persist) = &mut self.persist {
+                    persist.mark_changed();
                 }
             }
             _ => return,
@@ -1960,6 +1981,15 @@ fn size_key(tool: Tool, can_size: bool, key: &str, modifiers: ModifiersState) ->
         (_, ".") if !modifiers.control_key() => Some(SizeKey::Inspected(1)),
         _ => None,
     }
+}
+
+/// Steps heater `id`'s thermostat target `steps` half degrees, returning the
+/// target now and whether it moved (a step at an end of the range changes
+/// nothing), or `None` if `id` isn't a heater.
+fn step_heater(world: &mut World, id: DeviceId, steps: i32) -> Option<(f32, bool)> {
+    let before = world.device(id).map(|d| d.target)?;
+    let after = world.step_heater_target(id, steps)?;
+    Some((after, after.to_bits() != before.to_bits()))
 }
 
 /// Maps `-` and `+` (or `=`, its unshifted key) to a step of an inspected
@@ -2281,6 +2311,37 @@ mod tests {
             device_hint(&w, hid).as_deref(),
             Some("- / + target · , / . resize")
         );
+    }
+
+    #[test]
+    fn stepping_a_heater_target_reports_whether_it_moved() {
+        let mut w = World::new(
+            WorldConfig {
+                width: 160,
+                height: 80,
+                seed: 1,
+                water_level: 0.9,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        let id = w
+            .add_device(DeviceKind::Heater, 118, 20, false)
+            .unwrap()
+            .unwrap();
+        // Half a degree up from the default, then to the top of the range,
+        // where one more step changes nothing (so there is nothing to save).
+        assert_eq!(step_heater(&mut w, id, 1), Some((25.5, true)));
+        assert_eq!(step_heater(&mut w, id, 1000), Some((32.0, true)));
+        assert_eq!(step_heater(&mut w, id, 1), Some((32.0, false)));
+        assert_eq!(step_heater(&mut w, id, 0), Some((32.0, false)));
+        // Only a heater has a target.
+        let filter = w
+            .add_device(DeviceKind::InternalFilter, 4, 40, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(step_heater(&mut w, filter, 1), None);
+        assert_eq!(step_heater(&mut w, DeviceId(99), 1), None);
     }
 
     #[test]
