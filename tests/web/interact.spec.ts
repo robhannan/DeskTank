@@ -1023,7 +1023,7 @@ test("the palette follows the sim's category tree and navigates with the keyboar
     } else if (kind === "plant") expect(path(i), e).toMatch(/^plants\//);
     // The prefab bubbler and four filters are listed by device kind (D27).
     else if (kind === "device")
-      expect(["bubbler", "internal_filter", "sponge_filter", "hob_filter", "under_gravel_filter", "under_gravel_panel"], e).toContain(name);
+      expect(["bubbler", "internal_filter", "sponge_filter", "hob_filter", "under_gravel_filter", "under_gravel_panel", "heater"], e).toContain(name);
     else if (kind !== "tool") expect(materials, e).toContain(name);
   }
   expect(entries.filter((e) => e.startsWith("creature ")).length).toBe(species.length);
