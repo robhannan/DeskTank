@@ -59,6 +59,10 @@ pub const HEATER_TARGET_RANGE: RangeInclusive<f32> = 18.0..=32.0;
 /// The target of a new heater, in °C.
 pub const DEFAULT_HEATER_TARGET: f32 = 25.0;
 
+/// How far one step of a heater's target control moves it, in °C: targets
+/// the controls set are whole multiples of this.
+pub const HEATER_TARGET_STEP: f32 = 0.5;
+
 /// How far below its target a heater's sensing cell must fall, in °C, before
 /// the thermostat switches it on. Without the dead band, a tank held at its
 /// target would keep the heater (and its lamp) on for the rounding left by
@@ -756,6 +760,18 @@ impl DeviceKinds {
         &self.arts[kind.index()].options
     }
 
+    /// What to call `size` of `kind` on a card, a button or a toast: a
+    /// heater's power (`"100 W"`), a filter's `Small`, `Medium` or `Large`.
+    #[must_use]
+    pub fn size_label(&self, kind: DeviceKind, size: FilterSize) -> String {
+        let art = self.art(kind, size);
+        if art.is_heater() {
+            format!("{:.0} W", art.watts)
+        } else {
+            art.filter_size.label().to_owned()
+        }
+    }
+
     /// `size` stepped by `delta` through the sizes `kind` offers, stopping at
     /// either end (a size it doesn't offer counts as the nearest smaller one).
     #[must_use]
@@ -1038,6 +1054,9 @@ pub struct HeaterStatus {
     /// Whether it is warming the water now (its LED is lit); always false in
     /// Simple mode.
     pub heating: bool,
+    /// The water's temperature in °C at its sensing cell (the middle of its
+    /// tube); `None` in Simple mode, which has no temperature.
+    pub water: Option<f32>,
 }
 
 #[cfg(test)]

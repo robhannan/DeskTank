@@ -30,8 +30,8 @@ mod world;
 pub use daylight::{DaylightClock, DaylightSchedule, PolarDaylight};
 pub use device::{
     CLOG_FLOW_FLOOR, DEFAULT_HEATER_TARGET, Device, DeviceArt, DeviceError, DeviceId, DeviceKind,
-    DeviceKinds, DeviceStatus, FilterSize, HEATER_TARGET_RANGE, HeaterStatus, MAX_DEVICES, Mount,
-    RinseKind,
+    DeviceKinds, DeviceStatus, FilterSize, HEATER_TARGET_RANGE, HEATER_TARGET_STEP, HeaterStatus,
+    MAX_DEVICES, Mount, RinseKind,
 };
 pub use ecology::{AlgaeLook, AlgaeStyle, Ecology, EcologyError};
 pub use field::{EcosystemMode, Field, FieldKind};

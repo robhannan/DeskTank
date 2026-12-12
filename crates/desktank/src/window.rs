@@ -94,7 +94,8 @@ use desktank_sim::tools::{
     AddRefused, Button, Inspection, Outcome, PaletteItem, PaletteSub, PaletteTab, Tool, Tools,
 };
 use desktank_sim::{
-    CreatureId, DeviceId, FieldKind, MAX_NAME_CHARS, MaterialTable, RinseKind, World, WorldConfig,
+    CreatureId, DeviceId, DeviceKind, FieldKind, MAX_NAME_CHARS, MaterialTable, RinseKind, World,
+    WorldConfig,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
@@ -657,9 +658,20 @@ impl Running {
         }
     }
 
-    /// Shows the next filter's placement size and mount controls.
+    /// Shows the next filter's or heater's placement size and mount controls.
     fn show_device_size(&mut self) {
-        let size = self.tools.device_size().label();
+        let world = self.tank.world();
+        let kind = self
+            .tools
+            .sizeable_device(world)
+            .unwrap_or(DeviceKind::InternalFilter);
+        let size = format!(
+            "{} {}",
+            world
+                .device_kinds()
+                .size_label(kind, self.tools.device_size()),
+            sizeable_noun(kind)
+        );
         let flip_hint = if self.tools.can_flip(self.tank.world()) {
             if self.tools.flipped() {
                 " · mirrored (X flips)"
@@ -670,9 +682,8 @@ impl Running {
             ""
         };
         self.sync_overlay();
-        self.window.set_title(&format!(
-            "DeskTank — {size} filter · [ / ] change size{flip_hint}"
-        ));
+        self.window
+            .set_title(&format!("DeskTank — {size} · [ / ] change size{flip_hint}"));
     }
 
     /// Shows the active magnification factor in the title bar.
@@ -938,15 +949,44 @@ impl Running {
         if size == status.size {
             return;
         }
+        let name = format!(
+            "{} {}",
+            world.device_kinds().size_label(status.kind, size),
+            sizeable_noun(status.kind)
+        );
         let message = if world.set_device_size(id, size) {
             self.tank.cells_edited();
-            format!("{} filter", size.label())
+            name
         } else {
-            format!("{} filter doesn't fit here", size.label())
+            format!("{name} doesn't fit here")
         };
         let hint = device_hint(self.tank.world(), id).unwrap_or_default();
         self.window
             .set_title(&format!("DeskTank — {message} · {hint}"));
+    }
+
+    /// Whether the device inspect last showed is a heater.
+    fn inspected_heater(&self) -> bool {
+        let world = self.tank.world();
+        self.inspected_device
+            .and_then(|id| world.device_status(id))
+            .is_some_and(|status| status.heater.is_some())
+    }
+
+    /// Steps the inspected heater's thermostat target by `steps` half
+    /// degrees (`-` and `+`) and says what it is now.
+    fn step_inspected_heater(&mut self, steps: i32) {
+        let Some(id) = self.inspected_device else {
+            return;
+        };
+        let Some(target) = self.tank.world_mut().step_heater_target(id, steps) else {
+            return;
+        };
+        // Redraw so the card shows it, even while paused.
+        self.tank.invalidate();
+        let hint = device_hint(self.tank.world(), id).unwrap_or_default();
+        self.window
+            .set_title(&format!("DeskTank — heater target {target:.1} °C · {hint}"));
     }
 
     /// Starts editing the name of the creature inspect last showed (`N`,
@@ -1740,6 +1780,18 @@ impl ApplicationHandler<Wake> for App {
                     {
                         s.toggle_inspected_device_guard();
                     }
+                    // - and + (or =) step the inspected heater's target
+                    // down and up by half a degree; with the Magnify tool
+                    // they still zoom.
+                    Key::Character(c)
+                        if target_key(c.as_str(), s.modifiers).is_some()
+                            && s.tools.tool() != Tool::Magnify
+                            && s.inspected_heater() =>
+                    {
+                        if let Some(steps) = target_key(c.as_str(), s.modifiers) {
+                            s.step_inspected_heater(steps);
+                        }
+                    }
                     // C picks the selected creature's next colour morph.
                     Key::Character(c)
                         if c.eq_ignore_ascii_case("c")
@@ -1918,6 +1970,30 @@ fn size_key(tool: Tool, can_size: bool, key: &str, modifiers: ModifiersState) ->
     }
 }
 
+/// Maps `-` and `+` (or `=`, its unshifted key) to a step of an inspected
+/// heater's thermostat target, in [`desktank_sim::HEATER_TARGET_STEP`]s.
+/// Ignores the same `Super` and bare `Ctrl` shortcuts as [`size_key`].
+fn target_key(key: &str, modifiers: ModifiersState) -> Option<i32> {
+    if modifiers.super_key() || (modifiers.control_key() && !modifiers.alt_key()) {
+        return None;
+    }
+    match key {
+        "-" => Some(-1),
+        "+" | "=" => Some(1),
+        _ => None,
+    }
+}
+
+/// What a sizeable device of `kind` is called in a title: a heater, or a
+/// filter.
+fn sizeable_noun(kind: DeviceKind) -> &'static str {
+    if kind == DeviceKind::Heater {
+        "heater"
+    } else {
+        "filter"
+    }
+}
+
 /// The Konami detector's view of a key; `None` for a modifier on its own
 /// (Shift for a capital B doesn't break the code).
 fn konami_key(key: &Key) -> Option<CheatKey> {
@@ -1953,6 +2029,9 @@ fn wrap(at: usize, steps: i32, n: usize) -> usize {
 /// The filter controls for the device inspect last showed.
 fn device_hint(world: &World, id: DeviceId) -> Option<String> {
     let status = world.device_status(id)?;
+    if status.heater.is_some() {
+        return Some("- / + target · , / . resize".to_owned());
+    }
     if !status.is_filter {
         return None;
     }
@@ -1970,7 +2049,7 @@ fn device_hint(world: &World, id: DeviceId) -> Option<String> {
 mod tests {
     use super::*;
     use desktank_sim::tools::{MAX_RADIUS, MIN_RADIUS, ZOOM_LEVELS};
-    use desktank_sim::{DeviceKind, MaterialId, MaterialTable, WorldConfig};
+    use desktank_sim::{MaterialId, MaterialTable, WorldConfig};
 
     #[test]
     fn bracket_keys_resize_and_clamp_the_brush() {
@@ -2211,5 +2290,61 @@ mod tests {
         assert!(hint.starts_with("R rinse"));
         assert!(hint.ends_with(", / . resize"));
         assert_eq!(device_hint(&w, DeviceId(99)), None);
+        // A heater has its own two: no rinse, guard or media, but a target.
+        let hid = w
+            .add_device(DeviceKind::Heater, 118, 20, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            device_hint(&w, hid).as_deref(),
+            Some("- / + target · , / . resize")
+        );
+    }
+
+    #[test]
+    fn minus_and_plus_step_a_heater_target_and_never_the_brush() {
+        let plain = ModifiersState::empty();
+        for (key, steps) in [("-", -1), ("+", 1), ("=", 1)] {
+            assert_eq!(target_key(key, plain), Some(steps), "{key}");
+            // Option and AltGr still type them on other layouts.
+            assert_eq!(target_key(key, ModifiersState::ALT), Some(steps), "{key}");
+            // Command and Control shortcuts are left alone.
+            assert_eq!(target_key(key, ModifiersState::SUPER), None, "{key}");
+            assert_eq!(target_key(key, ModifiersState::CONTROL), None, "{key}");
+            // And no other tool's size key takes them: the brush is [ and ].
+            for tool in [Tool::Pour, Tool::Inspect] {
+                assert_eq!(size_key(tool, false, key, plain), None, "{key} {tool:?}");
+            }
+        }
+        for key in ["[", "]", ",", ".", "0", "a"] {
+            assert_eq!(target_key(key, plain), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn titles_call_a_sized_heater_by_its_watts_and_a_filter_by_its_size() {
+        let kinds = desktank_sim::DeviceKinds::builtin().unwrap();
+        let title =
+            |kind, size| format!("{} {}", kinds.size_label(kind, size), sizeable_noun(kind));
+        assert_eq!(
+            title(DeviceKind::Heater, desktank_sim::FilterSize::ExtraLarge),
+            "300 W heater"
+        );
+        assert_eq!(
+            title(DeviceKind::Heater, desktank_sim::FilterSize::Medium),
+            "100 W heater"
+        );
+        assert_eq!(
+            title(DeviceKind::SpongeFilter, desktank_sim::FilterSize::Large),
+            "Large filter"
+        );
+        // A filter has no Extra large: it is its Large.
+        assert_eq!(
+            title(
+                DeviceKind::InternalFilter,
+                desktank_sim::FilterSize::ExtraLarge
+            ),
+            "Large filter"
+        );
     }
 }

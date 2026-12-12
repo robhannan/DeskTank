@@ -395,29 +395,30 @@ impl Tools {
     /// Steps through the sizes of the selected device (a filter's by
     /// default, or the heater's four), stopping at either end.
     pub fn step_device_size(&mut self, delta: i32, world: &World) -> FilterSize {
-        let kind = match self.tool {
-            Tool::Place(p) => p
-                .device()
-                .filter(|&k| world.device_kinds().get(k).sizeable()),
-            _ => None,
-        };
         self.device_size = world.device_kinds().step_size(
-            kind.unwrap_or(DeviceKind::InternalFilter),
+            self.sizeable_device(world)
+                .unwrap_or(DeviceKind::InternalFilter),
             self.device_size,
             delta,
         );
         self.device_size
     }
 
-    /// Whether the selected placeable offers a choice of sizes.
+    /// The kind of the selected placeable if it offers a choice of sizes.
     #[must_use]
-    pub fn can_size(&self, world: &World) -> bool {
+    pub fn sizeable_device(&self, world: &World) -> Option<DeviceKind> {
         let Tool::Place(placeable) = self.tool else {
-            return false;
+            return None;
         };
         placeable
             .device()
-            .is_some_and(|kind| world.device_kinds().get(kind).sizeable())
+            .filter(|&kind| world.device_kinds().get(kind).sizeable())
+    }
+
+    /// Whether the selected placeable offers a choice of sizes.
+    #[must_use]
+    pub fn can_size(&self, world: &World) -> bool {
+        self.sizeable_device(world).is_some()
     }
 
     /// Whether the selected tool places something that supports flipping: a

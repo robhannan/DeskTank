@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{DEPTH_BANDS, LIFE_DAY_SECONDS, TICKS_PER_SECOND, World, WorldError};
 use crate::device::{
     DEFAULT_HEATER_TARGET, Device, DeviceId, DeviceKind, DeviceKinds, DeviceStatus, FilterSize,
-    HEATER_TARGET_RANGE, HeaterStatus, MAX_DEVICES, Mount, RinseKind,
+    HEATER_TARGET_RANGE, HEATER_TARGET_STEP, HeaterStatus, MAX_DEVICES, Mount, RinseKind,
 };
 use crate::hash::Fnv64;
 use crate::material::{MaterialId, MaterialTable, MovementClass};
@@ -747,6 +747,21 @@ impl World {
         Some(d.target)
     }
 
+    /// Moves heater `id`'s target `steps` of [`HEATER_TARGET_STEP`] °C up (or
+    /// down, if negative), snapping it to a multiple of the step first and
+    /// stopping at [`HEATER_TARGET_RANGE`]. Returns the target now in use, or
+    /// `None` if `id` isn't a heater.
+    pub fn step_heater_target(&mut self, id: DeviceId, steps: i32) -> Option<f32> {
+        let now = self
+            .devices
+            .table
+            .get(&id.0)
+            .filter(|d| d.kind == DeviceKind::Heater)?;
+        #[allow(clippy::cast_precision_loss)] // a few steps
+        let snapped = (now.target / HEATER_TARGET_STEP).round() + steps as f32;
+        self.set_heater_target(id, snapped * HEATER_TARGET_STEP)
+    }
+
     /// Resizes a placed device (a filter or a heater) at its mount,
     /// preserving its facing, depth bands, filter state and heater target. A
     /// size the kind doesn't offer is the nearest smaller one it does.
@@ -910,10 +925,13 @@ impl World {
             intake_guard: d.intake_guard,
             fry_safe: art.fry_safe,
             connected: self.devices.is_connected(d),
-            heater: art.is_heater().then_some(HeaterStatus {
+            heater: art.is_heater().then(|| HeaterStatus {
                 watts: art.watts,
                 target: d.target,
                 heating: d.heating,
+                water: self
+                    .try_field(crate::FieldKind::Temperature)
+                    .map(|f| f.at_cell(d.x + art.size.0 / 2, d.y + art.size.1 / 2)),
             }),
         })
     }

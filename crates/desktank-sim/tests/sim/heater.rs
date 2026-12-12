@@ -7,8 +7,8 @@
 use desktank_sim::field::{FIELD_EVERY, FIELD_SCALE};
 use desktank_sim::{
     Brush, DEFAULT_HEATER_TARGET, DaylightSchedule, DeviceId, DeviceKind, Ecology, EcosystemMode,
-    FieldKind, FilterSize, HEATER_TARGET_RANGE, MaterialTable, Rect, Script, ScriptError,
-    TICKS_PER_SECOND, Traits, World, WorldConfig, save,
+    FieldKind, FilterSize, HEATER_TARGET_RANGE, HEATER_TARGET_STEP, MaterialTable, Rect, Script,
+    ScriptError, TICKS_PER_SECOND, Traits, World, WorldConfig, save,
 };
 
 const FIELDS: &str = include_str!("../../../../assets/fields.toml");
@@ -496,6 +496,75 @@ fn a_heaters_lamp_is_lit_only_while_it_adds_heat() {
     run(&mut warm_tank, 5);
     assert!(!warm_tank.device(other).unwrap().heating);
     assert!(sensing(&warm_tank, other) > 25.0);
+}
+
+#[test]
+fn target_steps_snap_to_half_degrees_and_stop_at_the_range() {
+    let mut world = tank(FIELDS, EcosystemMode::Full);
+    let id = heater(&mut world, FilterSize::Medium, 25.0);
+    assert_eq!(HEATER_TARGET_STEP, 0.5);
+    assert_eq!(world.step_heater_target(id, 1), Some(25.5));
+    assert_eq!(world.step_heater_target(id, 3), Some(27.0));
+    assert_eq!(world.step_heater_target(id, -4), Some(25.0));
+    // A script's odd target snaps to the nearest half degree on a step.
+    world.set_heater_target(id, 24.3).unwrap();
+    assert_eq!(world.step_heater_target(id, 0), Some(24.5));
+    world.set_heater_target(id, 24.2).unwrap();
+    assert_eq!(world.step_heater_target(id, 1), Some(24.5));
+    // It stops at either end of the range.
+    assert_eq!(world.step_heater_target(id, 1000), Some(32.0));
+    assert_eq!(world.step_heater_target(id, -1000), Some(18.0));
+    assert_eq!(world.step_heater_target(id, i32::MAX), Some(32.0));
+    // Only a heater has a target.
+    let filter = world
+        .add_device(DeviceKind::InternalFilter, RIGHT_EDGE, 40, false)
+        .unwrap()
+        .expect("the filter fits");
+    assert_eq!(world.step_heater_target(filter, 1), None);
+    assert_eq!(world.step_heater_target(DeviceId(999), 1), None);
+}
+
+#[test]
+fn a_heaters_status_reads_the_water_at_its_sensing_cell_in_full_mode_only() {
+    let mut world = tank(FIELDS, EcosystemMode::Full);
+    let id = heater(&mut world, FilterSize::Large, 26.0);
+    let status = world.device_status(id).unwrap().heater.unwrap();
+    assert_eq!(
+        (status.watts, status.target, status.heating),
+        (200.0, 26.0, false)
+    );
+    assert_eq!(status.water, Some(sensing(&world, id)));
+    assert!((status.water.unwrap() - AMBIENT).abs() < f32::EPSILON);
+    // Warm water at the sensing cell shows, and the heater is at target.
+    let d = *world.device(id).unwrap();
+    let (w, h) = world.device_kinds().for_device(&d).size;
+    world.add_to_field(TEMPERATURE, d.x + w / 2, d.y + h / 2, 7.0);
+    let status = world.device_status(id).unwrap().heater.unwrap();
+    assert!((status.water.unwrap() - 27.0).abs() < 0.01, "{status:?}");
+    // Simple mode has no temperature to read.
+    world.set_ecosystem_mode(EcosystemMode::Simple);
+    let status = world.device_status(id).unwrap().heater.unwrap();
+    assert_eq!((status.water, status.heating), (None, false));
+    // Other devices have no heater status.
+    let filter = world
+        .add_device(DeviceKind::InternalFilter, RIGHT_EDGE, 40, false)
+        .unwrap()
+        .expect("the filter fits");
+    assert!(world.device_status(filter).unwrap().heater.is_none());
+}
+
+#[test]
+fn heaters_are_labelled_by_their_watts() {
+    let kinds = desktank_sim::DeviceKinds::builtin().unwrap();
+    let labels = FilterSize::ALL.map(|s| kinds.size_label(DeviceKind::Heater, s));
+    assert_eq!(labels, ["50 W", "100 W", "200 W", "300 W"]);
+    let filter = FilterSize::ALL.map(|s| kinds.size_label(DeviceKind::InternalFilter, s));
+    // A size a filter doesn't offer is its nearest smaller one.
+    assert_eq!(filter, ["Small", "Medium", "Large", "Large"]);
+    assert_eq!(
+        kinds.size_label(DeviceKind::Bubbler, FilterSize::Small),
+        "Medium"
+    );
 }
 
 #[test]
