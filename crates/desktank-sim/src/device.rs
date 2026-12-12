@@ -1289,7 +1289,8 @@ mod tests {
 
     #[test]
     fn heater_sizes_must_be_four_ascending_wattages_with_a_longer_extra_large() {
-        let heater = BUILTIN[DeviceKind::Heater.index()];
+        // Windows checkouts may have CRLF line endings.
+        let heater = &BUILTIN[DeviceKind::Heater.index()].replace("\r\n", "\n");
         assert!(DeviceKinds::parse_art(heater).is_ok());
         for (original, invalid) in [
             (
@@ -1309,6 +1310,7 @@ mod tests {
             ("stretch_rows = [29, 43]", "stretch_rows = [29, 60]"),
             ("small = [0, -9]", "small = [0, -15]"),
         ] {
+            assert!(heater.contains(original), "{original}");
             assert!(
                 matches!(
                     DeviceKinds::parse_art(&heater.replace(original, invalid)),
