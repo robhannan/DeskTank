@@ -1003,3 +1003,22 @@ fn a_fields_file_without_the_temperature_table_inherits_the_builtin_rates() {
     };
     assert_eq!(run_tank(&fields), run_tank(&without));
 }
+
+#[test]
+fn the_intake_guard_key_does_nothing_to_a_heater() {
+    for mode in [EcosystemMode::Simple, EcosystemMode::Full] {
+        let mut world = tank(FIELDS, mode);
+        let id = heater(&mut world, FilterSize::Medium, 25.0);
+        let before = world.state_hash();
+        assert_eq!(world.toggle_device_intake_guard(id), Some(false));
+        assert_eq!(world.toggle_device_intake_guard(id), Some(false));
+        assert_eq!(world.state_hash(), before, "{mode:?}");
+    }
+    // A filter's guard still toggles.
+    let mut world = tank(FIELDS, EcosystemMode::Simple);
+    let filter = world
+        .add_device(DeviceKind::InternalFilter, RIGHT_EDGE, 40, false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(world.toggle_device_intake_guard(filter), Some(true));
+}

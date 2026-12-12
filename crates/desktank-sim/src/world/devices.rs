@@ -1064,10 +1064,11 @@ impl World {
     }
 
     /// Toggles device `id`'s intake guard, returning its new state
-    /// (intrinsically fry-safe devices always stay `false`).
+    /// (intrinsically fry-safe devices, and devices that take no water in
+    /// like a heater, always stay `false`).
     pub fn toggle_device_intake_guard(&mut self, id: DeviceId) -> Option<bool> {
-        let kind = self.devices.table.get(&id.0)?.kind;
-        if self.devices.kinds.get(kind).fry_safe {
+        let kind = self.devices.kinds.get(self.devices.table.get(&id.0)?.kind);
+        if kind.fry_safe || !kind.is_filter() {
             return Some(false);
         }
         let d = self.devices.table.get_mut(&id.0)?;
