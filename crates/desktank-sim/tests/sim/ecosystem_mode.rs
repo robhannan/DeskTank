@@ -86,6 +86,9 @@ fn full_fields_round_trip_and_continue_stepping() {
 fn full_fields_diffuse_on_schedule_without_waking_chunks() {
     let mut world = world(24, 24);
     world.set_ecosystem_mode(EcosystemMode::Full);
+    // The default heater would keep warming the fresh water towards its
+    // target; this test is about diffusion from an even start.
+    world.set_heater_on(false);
     tick(&mut world, 24);
     assert_eq!(world.awake_chunks(), 0);
     let before = FieldKind::FULL.map(|kind| world.field(kind).get(1, 1));
@@ -108,8 +111,24 @@ fn full_fields_diffuse_on_schedule_without_waking_chunks() {
     let settled = FieldKind::FULL.map(|kind| world.field(kind).values().to_vec());
     tick(&mut world, 4 * FIELD_EVERY);
     for (kind, values) in FieldKind::FULL.into_iter().zip(settled) {
-        assert_eq!(world.field(kind).values(), values);
+        // The extra warmth keeps draining to the room through the walls.
+        if kind != FieldKind::Temperature {
+            assert_eq!(world.field(kind).values(), values);
+        }
     }
+    // The added warmth drains to the room (20 °C over the nine field cells)
+    // ever more slowly, but never reaches it in this time.
+    let warmth = |world: &World| world.field(FieldKind::Temperature).total() - 20.0 * 9.0;
+    let early = warmth(&world);
+    tick(&mut world, 400 * FIELD_EVERY);
+    let middle = warmth(&world);
+    tick(&mut world, 400 * FIELD_EVERY);
+    let late = warmth(&world);
+    assert!(
+        early > middle && middle > late && late > 0.0,
+        "{early} {middle} {late}"
+    );
+    assert!(early < 1.0, "{early}");
     assert_eq!(world.awake_chunks(), 0);
 }
 
@@ -157,10 +176,17 @@ fn full_fields_advect_with_the_filter_current() {
 #[test]
 fn water_change_uses_the_configured_replacement_water() {
     let materials = MaterialTable::builtin().unwrap();
+    for edit in [
+        "fraction = 0.5",
+        "oxygen_equilibrium = 1.0",
+        "ambient_temperature = 20.0",
+    ] {
+        assert!(FIELDS.contains(edit), "{edit}");
+    }
     let fields = FIELDS
         .replace("fraction = 0.5", "fraction = 0.25")
         .replace("oxygen_equilibrium = 1.0", "oxygen_equilibrium = 0.8")
-        .replace("ambient_temperature = 24.0", "ambient_temperature = 20.0");
+        .replace("ambient_temperature = 20.0", "ambient_temperature = 18.0");
     let ecology = Ecology::from_toml("", &fields, &materials, true).unwrap();
     let mut world = World::with_ecology(config(16, 16), materials, ecology).unwrap();
     world.set_ecosystem_mode(EcosystemMode::Full);
@@ -186,8 +212,8 @@ fn water_change_uses_the_configured_replacement_water() {
     }
     close(world.field(FieldKind::O2).get(0, 0), 0.2);
     close(world.field(FieldKind::O2).get(1, 1), 0.8);
-    close(world.field(FieldKind::Temperature).get(0, 0), 23.0);
-    close(world.field(FieldKind::Temperature).get(1, 1), 20.0);
+    close(world.field(FieldKind::Temperature).get(0, 0), 21.0);
+    close(world.field(FieldKind::Temperature).get(1, 1), 18.0);
 }
 
 #[test]

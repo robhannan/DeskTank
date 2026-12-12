@@ -10,7 +10,7 @@ use std::time::Duration;
 use desktank_platform::{Coordinates, LocalDateTime, PowerPolicy};
 use desktank_render::UiSize;
 use desktank_sim::daylight::DaylightSchedule;
-use desktank_sim::{EcosystemMode, MAX_TIME_RATIO, MIN_TIME_RATIO, World};
+use desktank_sim::{EcosystemMode, HEATER_TARGET_RANGE, MAX_TIME_RATIO, MIN_TIME_RATIO, World};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Deserialize;
 
@@ -79,9 +79,41 @@ pub struct Life {
     pub time_ratio: Option<f32>,
     /// Ecosystem mode override. When absent, keep the tank's mode.
     pub ecosystem_mode: Option<EcosystemMode>,
+    /// Heater on or off override (Full mode). When absent, keep the tank's.
+    pub heater: Option<bool>,
+    /// Heater target override in °C. When absent, keep the tank's.
+    pub heater_target: Option<f32>,
 }
 
 impl Life {
+    /// Applies the changed ecosystem mode and heater overrides and reports
+    /// whether either edited the tank.
+    pub fn apply_ecosystem(self, world: &mut World, previous: Self) -> bool {
+        let mode = self.apply_ecosystem_mode(world, previous);
+        let heater = self.apply_heater(world, previous);
+        mode || heater
+    }
+
+    /// Applies a changed heater override and reports whether it edited the tank.
+    pub fn apply_heater(self, world: &mut World, previous: Self) -> bool {
+        let mut edited = false;
+        if let Some(on) = self.heater
+            && self.heater != previous.heater
+            && world.heater().on != on
+        {
+            world.set_heater_on(on);
+            edited = true;
+        }
+        if let Some(target) = self.heater_target
+            && self.heater_target != previous.heater_target
+            && world.heater().target.to_bits() != target.to_bits()
+        {
+            world.set_heater_target(target);
+            edited = true;
+        }
+        edited
+    }
+
     /// Applies a changed override and reports whether it edited the tank.
     pub fn apply_ecosystem_mode(self, world: &mut World, previous: Self) -> bool {
         if let Some(mode) = self.ecosystem_mode
@@ -250,6 +282,8 @@ pub struct CliOverrides {
     pub catch_up: Option<bool>,
     pub time_ratio: Option<f32>,
     pub ecosystem_mode: Option<EcosystemMode>,
+    pub heater: Option<bool>,
+    pub heater_target: Option<f32>,
     pub daylight_schedule: Option<DaylightMode>,
     pub latitude: Option<f64>,
     pub longitude: Option<f64>,
@@ -264,6 +298,8 @@ pub fn merge(mut config: Config, cli: CliOverrides) -> Config {
     config.life.catch_up = cli.catch_up.unwrap_or(config.life.catch_up);
     config.life.time_ratio = cli.time_ratio.or(config.life.time_ratio);
     config.life.ecosystem_mode = cli.ecosystem_mode.or(config.life.ecosystem_mode);
+    config.life.heater = cli.heater.or(config.life.heater);
+    config.life.heater_target = cli.heater_target.or(config.life.heater_target);
     config.daylight.schedule = cli.daylight_schedule.unwrap_or(config.daylight.schedule);
     config.daylight.latitude = cli.latitude.or(config.daylight.latitude);
     config.daylight.longitude = cli.longitude.or(config.daylight.longitude);
@@ -315,6 +351,15 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         .is_some_and(|r| !(r.is_finite() && (MIN_TIME_RATIO..=MAX_TIME_RATIO).contains(&r)))
     {
         return Err(ConfigError::Value("life.time_ratio must be in 0.1..=100.0"));
+    }
+    if config
+        .life
+        .heater_target
+        .is_some_and(|t| !HEATER_TARGET_RANGE.contains(&t))
+    {
+        return Err(ConfigError::Value(
+            "life.heater_target must be in 10.0..=35.0",
+        ));
     }
     if !(config.overlay.tint.is_finite() && (0.0..=1.0).contains(&config.overlay.tint)) {
         return Err(ConfigError::Value("overlay.tint must be in 0.0..=1.0"));
@@ -516,6 +561,8 @@ mod tests {
                 catch_up: true,
                 time_ratio: Some(12.5),
                 ecosystem_mode: None,
+                heater: None,
+                heater_target: None,
             }
         );
         assert_eq!(
@@ -612,6 +659,80 @@ mod tests {
     }
 
     #[test]
+    fn parses_the_heater_settings() {
+        let life = parse("[life]\nheater = false\nheater_target = 26.5")
+            .unwrap()
+            .life;
+        assert_eq!(life.heater, Some(false));
+        assert_eq!(life.heater_target, Some(26.5));
+        let none = parse("[life]\ncatch_up = true").unwrap().life;
+        assert_eq!((none.heater, none.heater_target), (None, None));
+        for target in ["10.0", "35"] {
+            parse(&format!("[life]\nheater_target = {target}")).unwrap();
+        }
+        for bad in ["9.9", "35.1", "-5", "nan", "inf"] {
+            assert!(
+                matches!(
+                    parse(&format!("[life]\nheater_target = {bad}")),
+                    Err(ConfigError::Value(
+                        "life.heater_target must be in 10.0..=35.0"
+                    ))
+                ),
+                "{bad}"
+            );
+        }
+        assert!(parse("[life]\nheater = 'warm'").is_err());
+    }
+
+    #[test]
+    fn cli_heater_settings_override_the_file_and_apply_only_when_changed() {
+        let mut world = World::new(
+            desktank_sim::WorldConfig::default(),
+            desktank_sim::MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        let config = parse("[life]\nheater = false\nheater_target = 28.0").unwrap();
+        let merged = merge(config, CliOverrides::default());
+        assert_eq!(
+            (merged.life.heater, merged.life.heater_target),
+            (Some(false), Some(28.0))
+        );
+        let cli = merge(
+            config,
+            CliOverrides {
+                heater: Some(true),
+                heater_target: Some(24.0),
+                ..CliOverrides::default()
+            },
+        );
+        assert_eq!(
+            (cli.life.heater, cli.life.heater_target),
+            (Some(true), Some(24.0))
+        );
+
+        assert!(merged.life.apply_ecosystem(&mut world, Life::default()));
+        assert_eq!(
+            world.heater(),
+            desktank_sim::Heater {
+                on: false,
+                target: 28.0
+            }
+        );
+        // Unchanged since the last config: a reload leaves the saved setting.
+        world.set_heater_on(true);
+        world.set_heater_target(30.0);
+        assert!(!merged.life.apply_ecosystem(&mut world, merged.life));
+        assert!(world.heater().on);
+        // Absent from the config: the saved setting stands.
+        assert!(!Life::default().apply_ecosystem(&mut world, merged.life));
+        assert!((world.heater().target - 30.0).abs() < f32::EPSILON);
+        // A changed target edits the tank. One that already matches doesn't.
+        assert!(cli.life.apply_ecosystem(&mut world, merged.life));
+        assert!((world.heater().target - 24.0).abs() < f32::EPSILON);
+        assert!(!cli.life.apply_ecosystem(&mut world, merged.life));
+    }
+
+    #[test]
     fn rejects_invalid_time_ratio() {
         for ratio in ["0.0", "0.09", "-1.0", "100.1", "nan", "inf", "-inf"] {
             assert!(
@@ -699,6 +820,8 @@ mod tests {
                 catch_up: true,
                 time_ratio: None,
                 ecosystem_mode: None,
+                heater: None,
+                heater_target: None,
             }
         );
         assert!(

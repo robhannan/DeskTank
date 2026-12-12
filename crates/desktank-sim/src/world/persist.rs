@@ -9,7 +9,7 @@ use crate::material::{MaterialId, MaterialTable};
 use crate::plants::PlantSpeciesId;
 use crate::save::{
     SaveError, runs, unrun, v1, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21,
-    v22, v23, v24, v25, v26, v28, v29,
+    v22, v23, v24, v25, v26, v28, v29, v30,
 };
 use crate::species::SpeciesId;
 
@@ -453,6 +453,31 @@ impl World {
         if let Some(fields) = s.ecosystem {
             world.load_full_fields(fields)?;
         }
+        Ok(world)
+    }
+
+    pub(crate) fn to_v30(&self) -> v30::Save {
+        let heater = self.heater();
+        v30::Save {
+            base: self.to_v29(),
+            heater: v30::Heater {
+                on: heater.on,
+                target: heater.target,
+            },
+        }
+    }
+
+    pub(crate) fn from_v30(s: v30::Save, materials: MaterialTable) -> Result<Self, SaveError> {
+        let heater = s.heater;
+        if !crate::field::HEATER_TARGET_RANGE.contains(&heater.target) {
+            return Err(SaveError::Invalid(format!(
+                "heater target {} is out of range",
+                heater.target
+            )));
+        }
+        let mut world = Self::from_v29(s.base, materials)?;
+        world.set_heater_on(heater.on);
+        world.set_heater_target(heater.target);
         Ok(world)
     }
 

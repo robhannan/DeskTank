@@ -291,6 +291,25 @@ mod tests {
     }
 
     #[test]
+    fn saves_heater_edits_while_paused() {
+        let dir = temp("heater");
+        let mut p = Persistence::open(Some(dir.clone())).unwrap();
+        let tank = world(1);
+        p.save(&tank, "test");
+        let (mut tank_again, original) = p.load().unwrap();
+        assert!(tank_again.heater().on);
+        tank_again.set_heater_on(false);
+        tank_again.set_heater_target(27.5);
+        p.mark_changed();
+        p.save(&tank_again, "test");
+        let (loaded, latest) = p.load().unwrap();
+        assert_ne!(latest, original);
+        assert_eq!(loaded.heater(), tank_again.heater());
+        assert!(!loaded.heater().on);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_damaged_save_is_moved_aside_for_a_fresh_tank() {
         let dir = temp("damaged");
         let mut p = Persistence::open(Some(dir.clone())).unwrap();

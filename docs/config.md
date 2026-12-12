@@ -14,8 +14,9 @@ A missing file or omitted key uses its default. Saves apply within a second
 while the window is running. An invalid file logs an error to stderr and
 keeps the last good settings, or uses defaults at startup. Explicit
 `--sway`, `--sway-on-battery`, `--easy-mode`, `--creature-cap` and
-`--catch-up`, `--oled` and `--ecosystem-mode` flags take precedence. Use
-`--catch-up=false` or `--oled=false` to turn one off when the file enables it.
+`--catch-up`, `--oled`, `--ecosystem-mode`, `--heater` and `--heater-target`
+flags take precedence. Use `--catch-up=false`, `--oled=false` or
+`--heater=false` to turn one off when the file enables it.
 
 ```toml
 version = 1
@@ -42,6 +43,11 @@ sway_on_battery = false
 # "simple" by default. "full" adds ammonia, nitrite, nitrate, dissolved
 # oxygen and temperature. Returning to "simple" drops those fields.
 # ecosystem_mode = "full"
+# The heater (Full mode only, saved with the tank) is on at 25 °C in a new
+# tank. It only warms, so a target below the room does nothing. Target:
+# 10–35 °C.
+# heater = true
+# heater_target = 25.0
 # Advance the tank when it reopens or resumes after a power or visibility pause.
 catch_up = false
 
