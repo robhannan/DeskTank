@@ -600,9 +600,12 @@ fn device_live(world: &World, id: DeviceId) -> Option<Live> {
 /// the water temperature at its sensing cell. The keys and buttons that
 /// change the size and target are the host's (`docs/spec/devices.md`).
 fn heater_fields(h: &HeaterStatus) -> Vec<(&'static str, String)> {
+    // The card shows both to a tenth, so "above" means the tenths differ.
+    let tenths = |c: f32| (c * 10.0).round();
     let state = match (h.water, h.heating) {
         (None, _) => "off (Simple mode)",
         (Some(_), true) => "heating",
+        (Some(water), false) if tenths(water) > tenths(h.target) => "above target",
         (Some(_), false) => "at target",
     };
     let mut fields = vec![
@@ -1551,14 +1554,35 @@ mod tests {
         let water = rows[4].strip_prefix("Water: ").unwrap();
         let degrees: f32 = water.strip_suffix(" °C").unwrap().parse().unwrap();
         assert!((20.0..25.0).contains(&degrees), "{water}");
-        // A target at or below the water: not heating.
+        // A target below the water: not heating, and the water is above it.
         w.set_heater_target(id, 18.0).unwrap();
         for _ in 0..40 {
             w.tick();
         }
         let rows = fields(&w);
         assert_eq!(rows[2], "Target: 18.0 °C");
+        assert_eq!(rows[3], "Status: above target");
+        // Water brought to a target all round is at it, to the tenth.
+        w.set_heater_target(id, 25.0).unwrap();
+        let field = w.field(desktank_sim::FieldKind::Temperature);
+        let (fw, fh) = (field.width(), field.height());
+        for fy in 0..fh {
+            for fx in 0..fw {
+                let (x, y) = (
+                    fx * desktank_sim::field::FIELD_SCALE,
+                    fy * desktank_sim::field::FIELD_SCALE,
+                );
+                let here = w.field(desktank_sim::FieldKind::Temperature).get(fx, fy);
+                w.add_to_field(desktank_sim::FieldKind::Temperature, x, y, 25.0 - here);
+            }
+        }
+        for _ in 0..40 {
+            w.tick();
+        }
+        let rows = fields(&w);
+        assert_eq!(rows[2], "Target: 25.0 °C");
         assert_eq!(rows[3], "Status: at target");
+        assert_eq!(rows[4], "Water: 25.0 °C");
         // The size is its watts after a resize, not Small, Medium or Large.
         assert!(w.set_device_size(id, FilterSize::Small));
         assert_eq!(fields(&w)[1], "Size: 50 W");

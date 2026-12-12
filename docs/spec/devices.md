@@ -207,8 +207,9 @@ cells. Filters come first (four kinds); the bubbler follows (DV7).
   and Large buttons. The placement ghost shows the selected size. A
   resize that would not fit leaves the filter unchanged and reports why.
   **A heater's card** shows its power (`Size: 100 W`), its thermostat
-  `Target:` in °C, its `Status:` (`heating` while its LED is lit, `at
-  target` otherwise, or `off (Simple mode)`) and, in a Full tank, the
+  `Target:` in °C, its `Status:` (`heating` while its LED is lit, `above
+  target` when the water is warmer than a lowered target, `at target`
+  otherwise, or `off (Simple mode)`) and, in a Full tank, the
   `Water:` temperature at its sensing cell. Its sizes are named by their
   watts everywhere (50, 100, 200 and 300 W: the toasts on desktop, the
   buttons on the web, the spoken line), never Small to Extra large, and a

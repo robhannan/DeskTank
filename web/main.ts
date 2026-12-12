@@ -1745,7 +1745,9 @@ function showHeaterLine(rest: string[], placeText: string, preserveCell: boolean
   const [name, id, , , rawX, rawY, size, watts, target, state, water] = rest;
   const [x, y] = preserveCell && inspectedDeviceCell ? inspectedDeviceCell : [rawX, rawY];
   inspectedDeviceCell = [x, y];
-  const lamp = state === "heating" ? "heating" : state === "idle" ? "at target" : "off in a Simple tank";
+  // Both are printed to a tenth, so "above" means the printed values differ.
+  const above = state === "idle" && Number(water) > Number(target);
+  const lamp = state === "heating" ? "heating" : above ? "above target" : state === "idle" ? "at target" : "off in a Simple tank";
   const waterText = water === "-" ? "" : ` · water ${water} °C`;
   inspected = null;
   closeName();
