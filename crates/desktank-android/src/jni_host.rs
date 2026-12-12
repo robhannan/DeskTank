@@ -7,7 +7,8 @@
 //! [`DESTROY_WAIT`]); `tankIsTall` reads the last published shape.
 //! The render thread blocks on its channel while idle
 //! and wakes on the tank's existing frame schedule while drawing (20 Hz
-//! simulation, frames capped at 30 fps). Autosave uses those same wakeups.
+//! simulation, frames capped at 30 fps). Autosave and local-time updates use
+//! those same wakeups.
 
 use std::collections::HashMap;
 use std::ffi::CString;
@@ -17,6 +18,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use desktank_platform::local_minute;
 use desktank_render::{
     Card, Gpu, GpuOptions, HudInsets, PaletteLayout, PaletteOrientation, SettingsContent,
     SettingsEvent, SettingsKey, SettingsWindow, Tank, TankConfig, TankSurface, TourSettings,
@@ -335,6 +337,10 @@ struct Host {
     surfaces: HashMap<HostId, HostSurface>,
     /// The shared tank, initialized on the first drawable surface and kept across hosts.
     tank: Option<Tank>,
+    /// The active surface host and its last applied local minute.
+    last_local_minute: Option<(HostId, u16)>,
+    /// The active host whose first draw has been logged.
+    first_frame_logged_for: Option<HostId>,
     /// A save can determine the orientation before a drawable surface exists.
     saved_world: Option<World>,
     shape: TankShape,
@@ -431,6 +437,8 @@ impl Host {
             gpu: None,
             surfaces: HashMap::new(),
             tank: None,
+            last_local_minute: None,
+            first_frame_logged_for: None,
             saved_world,
             shape,
             persistence,
@@ -728,6 +736,8 @@ impl Host {
         }
         let active = self.active(now);
         if previous.map(|h| h.id) != active.map(|h| h.id) {
+            self.last_local_minute = None;
+            self.first_frame_logged_for = None;
             self.drawn = None;
             if let Some(old) = previous.filter(|h| h.kind == HostKind::App) {
                 self.cancel_touch(old.size);
@@ -1454,6 +1464,7 @@ impl Host {
             tank.take_gpu(old);
         }
         self.tank = Some(tank);
+        self.last_local_minute = None;
         self.touch = Touch::default();
         self.drawn = None;
         self.selected = self.selected.or_else(|| self.starting_tool());
@@ -1561,6 +1572,8 @@ impl Host {
             .filter(|&deadline| deadline > now)
             .min();
         let Some(active) = self.active(now) else {
+            self.last_local_minute = None;
+            self.first_frame_logged_for = None;
             return rotation_wake;
         };
         self.prepare_active(active);
@@ -1664,6 +1677,12 @@ impl Host {
         let tank = self.tank.as_mut()?;
         let (_, gpu) = self.gpu.as_ref()?;
         let s = self.surfaces.get_mut(&active.id)?;
+        if let Some(minute) = local_minute()
+            && self.last_local_minute != Some((active.id, minute))
+        {
+            tank.update_local_time(minute);
+            self.last_local_minute = Some((active.id, minute));
+        }
         let request = tank.tick(now);
         if active.kind == HostKind::App
             && let Some(brush) = &mut self.brush
@@ -1683,17 +1702,24 @@ impl Host {
             }
             match drawn {
                 Ok(true) => {
-                    if let Some(created) = s.created_at.take() {
+                    if s.created_at.is_some() || self.first_frame_logged_for != Some(active.id) {
+                        self.first_frame_logged_for = Some(active.id);
+                        let surface_age = s.created_at.take().map_or_else(String::new, |created| {
+                            format!(
+                                ", {} ms after surfaceCreated",
+                                created.elapsed().as_millis()
+                            )
+                        });
                         let (w, h) = s.surface.size();
                         let camera = if tank.camera().is_some() { "on" } else { "off" };
                         log::info!(
-                            "first frame {w}x{h} {:?} at {}x, {} ms after surfaceCreated \
-                             (the draw took {} ms, host {:?}, camera {camera})",
+                            "first frame {w}x{h} {:?} at {}x{surface_age} \
+                             (the draw took {} ms, host {:?}, camera {camera}, tank minute {})",
                             s.surface.format(),
                             tank.layout((w, h)).scale,
-                            created.elapsed().as_millis(),
-                            started.elapsed().as_millis(),
+                            took.as_millis(),
                             active.kind,
+                            tank.time_of_day(),
                         );
                     }
                 }

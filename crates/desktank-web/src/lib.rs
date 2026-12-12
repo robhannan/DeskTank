@@ -1433,6 +1433,19 @@ impl WebTank {
         self.tank.pause();
     }
 
+    /// Updates lighting and creature rest from the browser's local minute.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = updateLocalTime))]
+    pub fn update_local_time(&mut self, minute: u16) {
+        self.tank.update_local_time(minute);
+    }
+
+    /// The minute after midnight the tank is lit for.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = timeOfDay))]
+    #[must_use]
+    pub fn time_of_day(&self) -> u16 {
+        self.tank.time_of_day()
+    }
+
     /// Runs one simulation tick now (single-stepping while paused).
     pub fn step(&mut self) {
         self.tank.step();

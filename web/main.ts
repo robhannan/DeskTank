@@ -209,6 +209,7 @@ let rafId = 0;
 let timerId = 0;
 let hidden = document.hidden;
 let hiddenAt: number | null = null; // when the current owned tank went hidden
+let nextLocalTimeCheck = 0; // performance.now() deadline, checked on the existing loop
 let batteryFps = FPS_AC;
 let onBattery = false;
 let restoring = false; // a graphics open is in flight
@@ -533,6 +534,7 @@ async function showTank(next: WebTank, preview = false) {
   // The new tank takes the old one's graphics; reopen them only if it
   // couldn't (none yet, or a lost context).
   replaceTank(next, tank !== stashedTank);
+  syncLocalTime();
   if (!owner) setRunning(false);
   // During a loss or recovery, the recovery attaches to the new tank.
   if (!tank.backend() && !restoring) await recover(false);
@@ -1085,6 +1087,7 @@ async function loadScene(toml: string, sceneSeed: number, width: number, height:
   canvas.width = width;
   canvas.height = height;
   await cancelNewTank();
+  // Skip local-time sync so scripted scenes match the render references lit at noon.
   replaceTank(WebTank.fromScript(toml, sceneSeed, width, height));
   tank.setFieldOverlay("");
   if (!tank.backend()) await attachGraphics();
@@ -1162,6 +1165,12 @@ function startDiagnostics() {
 
 // --- Loop --------------------------------------------------------------------
 
+function syncLocalTime() {
+  const local = new Date();
+  tank.updateLocalTime(local.getHours() * 60 + local.getMinutes());
+  nextLocalTimeCheck = performance.now() + 60_000 - local.getSeconds() * 1000 - local.getMilliseconds();
+}
+
 // One callback: the tank decides whether a tick or a frame is due, and when
 // it next needs us.
 function loop(now: number) {
@@ -1179,6 +1188,7 @@ function loop(now: number) {
   if (now >= nextAutosave) persist("autosave");
   if (bench) hooks.rafTimes.push(now);
   const t0 = performance.now();
+  if (t0 >= nextLocalTimeCheck && tank.running()) syncLocalTime();
   const flags = tank.frame(now);
   if (flags >> TICKS_SHIFT) tickMs = performance.now() - t0;
   // The card follows its creature, and the name input follows the card
@@ -1265,6 +1275,7 @@ async function recover(lost = true) {
 function setRunning(on: boolean) {
   // Only the owner simulates.
   on &&= owner;
+  if (on && !tank.running()) nextLocalTimeCheck = 0;
   tank.setRunning(on);
   playBtn.textContent = on ? "Pause" : "Play";
   stepBtn.disabled = on;
@@ -2712,6 +2723,7 @@ function wireLifecycle() {
       persist("hidden");
       if (!drewFirst) startStep("hidden: waiting for the page to be shown", debug);
     } else {
+      nextLocalTimeCheck = 0;
       const since = hiddenAt;
       hiddenAt = null;
       if (since !== null && tank) catchUp(stashedTank ?? tank, since);
@@ -2800,6 +2812,7 @@ async function main() {
     startStep("creating the tank");
     hidden = document.hidden;
     replaceTank(saved ?? newTank());
+    syncLocalTime();
     if (!owner) setRunning(false);
     const look = `${splitGrid ? ", split grid" : ""}${srgbCanvas ? "" : ", non-sRGB"}`;
     startStep(`opening graphics (${wantBackend}${look}, canvas ${canvas.width}×${canvas.height} px)`);

@@ -85,6 +85,45 @@ export async function logcatTime(): Promise<string> {
   return (await shell("date", "+%s.%N")).trim();
 }
 
+export async function saveTimeZone(): Promise<() => Promise<void>> {
+  const originalZone = (await shell("getprop", "persist.sys.timezone")).trim();
+  const automatic = (await shell("settings", "get", "global", "auto_time_zone")).trim();
+  return async () => {
+    try {
+      await shell("cmd", "alarm", "set-timezone", originalZone);
+    } finally {
+      if (automatic === "null") await shell("settings", "delete", "global", "auto_time_zone");
+      else await shell("settings", "put", "global", "auto_time_zone", automatic);
+    }
+  };
+}
+
+export async function pinDaytimeZone(): Promise<number> {
+  await shell("settings", "put", "global", "auto_time_zone", "0");
+  // Aim for 13:00, an hour after the tank's default noon. Use UTC+1 at 13:00 UTC.
+  const offsetHours = (13 - new Date().getUTCHours()) || 1;
+  await setTimeZoneOffset(offsetHours);
+  return offsetHours;
+}
+
+export async function setTimeZoneOffset(offsetHours: number): Promise<void> {
+  // IANA's Etc/GMT names use the POSIX sign convention.
+  const zone = `Etc/GMT${offsetHours > 0 ? "-" : "+"}${Math.abs(offsetHours)}`;
+  await shell("cmd", "alarm", "set-timezone", zone);
+  const actual = (await shell("date", "+%z")).trim();
+  if (Number(actual) !== offsetHours * 100) {
+    throw new Error(`expected device time zone ${zone}, got UTC offset ${actual}`);
+  }
+}
+
+// Use the test host's UTC clock. Allow one minute of skew at either end of
+// the launch-to-frame interval, including when the interval crosses midnight.
+export function expectedLocalMinutes(offsetHours: number, since: number): number[] {
+  const first = Math.floor(since / 60_000) + offsetHours * 60 - 1;
+  const last = Math.floor(Date.now() / 60_000) + offsetHours * 60 + 1;
+  return Array.from({ length: last - first + 1 }, (_, i) => (first + i) % 1440);
+}
+
 export async function logcat(since: string): Promise<{ crash: string; main: string }> {
   return {
     crash: await adb("logcat", "-d", "-T", since, "-b", "crash", "-v", "threadtime"),
@@ -96,15 +135,17 @@ export async function waitForFirstFrame(
   host: "App" | "Dream",
   since: string,
   timeoutMs: number,
-): Promise<{ width: number; height: number; camera: boolean }> {
-  const frame = new RegExp(` I DeskTank\\s*: first frame (\\d+)x(\\d+)[^\\n]*, host ${host}, camera (on|off)\\)`);
+): Promise<{ width: number; height: number; camera: boolean; minute: number }> {
+  const frame = new RegExp(` I DeskTank\\s*: first frame (\\d+)x(\\d+)[^\\n]*, host ${host}, camera (on|off), tank minute (\\d+)\\)`);
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const { crash, main } = await logcat(since);
     const fatals = appFatals(crash, main);
     if (fatals.length > 0) throw new Error(`the app crashed before its first frame:\n${fatals.join("\n")}`);
     const match = frame.exec(main);
-    if (match) return { width: Number(match[1]), height: Number(match[2]), camera: match[3] === "on" };
+    if (match) {
+      return { width: Number(match[1]), height: Number(match[2]), camera: match[3] === "on", minute: Number(match[4]) };
+    }
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
   throw new Error(`no ${host} first frame within ${timeoutMs / 1000} s`);

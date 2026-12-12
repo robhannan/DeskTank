@@ -411,10 +411,11 @@ and bubblers rest on the bed.
   time from the save's modification time and the web uses its IndexedDB
   save timestamp (`savedAt`).
 - **Day and night** follow local time. The host injects the local minute
-  (once a minute while the tank runs); hidden or paused tanks never tick
-  the clock. The schedule says when the sun rises and sets, and so when
-  the light ramps and the creatures sleep and wake. It is a host input,
-  like the time of day: it isn't saved.
+  on startup and resume, and once a minute while the tank runs. Hidden
+  or paused tanks never tick the clock. The web and the Android Activity
+  and Dream use the fixed schedule. The schedule says when the sun rises
+  and sets, and so when the light ramps and the creatures sleep and wake.
+  It is a host input, like the time of day: it isn't saved.
   - **Fixed** (`daylight.schedule = "fixed"`, the default): sunrise at 06:30 and sunset at 20:30 every day, with the
     lamp ramping through dawn 05:30 to 07:30 and dusk 19:30 to 21:30, and
     creatures resting from 21:00 to 06:00. No location is ever read.

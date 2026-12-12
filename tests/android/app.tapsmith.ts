@@ -7,6 +7,7 @@ import {
   SETTINGS_ACTIVITY,
   adb,
   decodePng,
+  expectedLocalMinutes,
   inOrder,
   logcat,
   lastPaletteLayout,
@@ -14,8 +15,11 @@ import {
   paletteSize,
   paletteSlot,
   type PaletteLayout,
+  pinDaytimeZone,
   readPrefs,
   recordedFatals,
+  saveTimeZone,
+  setTimeZoneOffset,
   settingsLine,
   settingsWindow,
   shell,
@@ -27,6 +31,8 @@ import {
 
 const OUT = "tapsmith-results/app";
 let logStart: string;
+let offsetHours: number;
+let restoreTimeZone: (() => Promise<void>) | undefined;
 
 const key = (...names: string[]) => shell("input", "keyevent", ...names);
 
@@ -57,25 +63,33 @@ const windowHeight = ({ top, bottom }: SettingsWindow) => bottom - top;
 beforeAll(async () => {
   await mkdir(OUT, { recursive: true });
   logStart = await logcatTime();
+  restoreTimeZone = await saveTimeZone();
+  offsetHours = await pinDaytimeZone();
   // Start with a fresh tank, since this test paints into the shared save.
   expect(await shell("pm", "clear", PACKAGE)).toContain("Success");
 });
 
 afterAll(async () => {
-  // Leave no changed preferences or replaced tank for later tests.
-  expect(await shell("pm", "clear", PACKAGE)).toContain("Success");
-  const { crash, main } = await logcat(logStart);
-  await writeFile(`${OUT}/logcat.txt`, main);
-  await writeFile(`${OUT}/logcat-crash.txt`, crash);
+  try {
+    // Leave no changed preferences or replaced tank for later tests.
+    expect(await shell("pm", "clear", PACKAGE)).toContain("Success");
+    const { crash, main } = await logcat(logStart);
+    await writeFile(`${OUT}/logcat.txt`, main);
+    await writeFile(`${OUT}/logcat-crash.txt`, crash);
+  } finally {
+    await restoreTimeZone?.();
+  }
 });
 
 test("the Activity draws, pours with touch and saves on Back", async ({ device }) => {
-  const start = await shell(
+  const launch = () => shell(
     "am", "start", "-W", "-a", "android.intent.action.MAIN",
     "-c", "android.intent.category.LAUNCHER", "-n", ACTIVITY,
   );
-  expect(start).toContain("Status: ok");
-  const { width, height } = await waitForFirstFrame("App", logStart, 120_000);
+  const localStart = Date.now();
+  expect(await launch()).toContain("Status: ok");
+  const { width, height, minute } = await waitForFirstFrame("App", logStart, 120_000);
+  expect(expectedLocalMinutes(offsetHours, localStart)).toContain(minute);
 
   try {
     await expect
@@ -103,6 +117,22 @@ test("the Activity draws, pours with touch and saves on Back", async ({ device }
     ]);
     throw error;
   }
+
+  const pid = await shell("pidof", PACKAGE);
+  const backgrounded = await logcatTime();
+  await key("HOME");
+  await waitForLog(backgrounded, / I DeskTank\s*: host: Stopped/, 15_000, "Activity stop after HOME");
+  // Change the clock while the same process is idle, staying in full daylight.
+  const resumeOffset = offsetHours === 1 ? 2 : offsetHours - 1;
+  await setTimeZoneOffset(resumeOffset);
+  const resumed = await logcatTime();
+  const resumeStart = Date.now();
+  expect(await launch()).toContain("Status: ok");
+  const resumedFrame = await waitForFirstFrame("App", resumed, 30_000);
+  expect(await shell("pidof", PACKAGE)).toBe(pid);
+  expect(expectedLocalMinutes(resumeOffset, resumeStart)).toContain(resumedFrame.minute);
+  // A retained surface can present before the launcher transition accepts touch.
+  await device.waitForIdle();
 
   // Use the surface size for input, since screencap can be at panel resolution.
   const x = (fraction: number) => String(Math.round(width * fraction));
