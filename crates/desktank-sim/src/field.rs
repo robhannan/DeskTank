@@ -78,7 +78,8 @@ pub enum FieldKind {
     Nitrite,
     /// Nitrate (Full mode).
     Nitrate,
-    /// Dissolved oxygen, relative to surface equilibrium (Full mode).
+    /// Dissolved oxygen as an absolute concentration, saturated at
+    /// `oxygen_equilibrium` (Full mode).
     O2,
     /// Temperature in degrees Celsius (Full mode).
     Temperature,
