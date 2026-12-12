@@ -463,6 +463,7 @@ impl World {
             bands,
             target: DEFAULT_HEATER_TARGET,
             heating: false,
+            calling: false,
         }
     }
 
@@ -1490,6 +1491,7 @@ impl World {
                 bands,
                 target: DEFAULT_HEATER_TARGET,
                 heating: false,
+                calling: false,
             };
             if s.id == 0
                 || d.x.saturating_add(art.size.0) > self.width

@@ -446,7 +446,8 @@ target computes the same bits.
     above the room. Each has its own target (18 to 32 °C, 25 °C by
     default) and power (50, 100, 200 or 300 W). On each field step a heater
     whose sensing cell (the field cell at the middle of its tube) is more
-    than 0.1 °C below its target adds `heater_rate_per_watt` × watts ×
+    than 0.1 °C below its target switches on, and stays on until its heat
+    brings that cell up to the target, adding `heater_rate_per_watt` × watts ×
     `FIELD_DT` degrees to the field cells over its footprint, shared among
     its footprint cells, and never takes a cell above the target. It never
     cools, so a target below the room does nothing and a tank drifts back

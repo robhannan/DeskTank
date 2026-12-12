@@ -64,9 +64,12 @@ pub const DEFAULT_HEATER_TARGET: f32 = 25.0;
 pub const HEATER_TARGET_STEP: f32 = 0.5;
 
 /// How far below its target a heater's sensing cell must fall, in °C, before
-/// the thermostat switches it on. Without the dead band, a tank held at its
-/// target would keep the heater (and its lamp) on for the rounding left by
-/// each step of diffusion; with it the heater cycles like a real one.
+/// the thermostat switches it on; once on, it stays on until a step's heat
+/// brings the cell up to the target. That latch is the thermostat's
+/// hysteresis: without it a tank held at its target would toggle the heater
+/// (and flicker its lamp) every step as diffusion nudges the cell across one
+/// threshold, where a real heater cycles: on below the band, off at the
+/// target.
 pub(crate) const HEATER_BAND: f32 = 0.1;
 
 /// How a filter's media is cleaned (D27, DV3).
@@ -832,12 +835,15 @@ pub struct Device {
     /// A heater's thermostat target in °C (kept at the default by every
     /// other kind, which ignores it).
     pub target: f32,
-    /// Whether a heater added heat on the last field step, with its sensing
-    /// cell more than `HEATER_BAND` below its target: it is working, so its
-    /// LED is lit. Runtime state
-    /// derived from the temperature field: neither saved nor hashed, and
-    /// always false in Simple mode.
+    /// Whether a heater added heat on the last field step, so its LED is
+    /// lit. Runtime state derived from the temperature field: neither saved
+    /// nor hashed, and always false in Simple mode.
     pub heating: bool,
+    /// Whether a heater's thermostat is calling for heat: its sensing cell
+    /// fell more than `HEATER_BAND` below its target and the heat added
+    /// since has not yet brought it up to the target. The thermostat's
+    /// latch, runtime state like `heating` (a loaded heater starts idle).
+    pub calling: bool,
 }
 
 impl Device {
@@ -1341,6 +1347,7 @@ mod tests {
             bands: (0, 7),
             target: DEFAULT_HEATER_TARGET,
             heating: false,
+            calling: false,
         };
         assert_eq!(d(false).nozzle(art), Some((113, 58)));
         assert_eq!(d(true).nozzle(art), Some((100, 58)));
@@ -1427,6 +1434,7 @@ mod tests {
             bands: (0, 7),
             target: DEFAULT_HEATER_TARGET,
             heating: false,
+            calling: false,
         };
         let flipped = Device {
             facing_left: true,
@@ -1489,6 +1497,7 @@ mod tests {
             bands: (0, 7),
             target: DEFAULT_HEATER_TARGET,
             heating: false,
+            calling: false,
         };
         // At the art's own height nothing stretches.
         assert_eq!(d(false, 28).span(art), 28);
@@ -1562,6 +1571,7 @@ mod tests {
             bands: (0, 7),
             target: DEFAULT_HEATER_TARGET,
             heating: false,
+            calling: false,
         };
         assert!(d.intakes(art).all(|(_, y)| y == 77));
         assert_eq!(d.intake_outward(art, 43, 77), [0.0, -1.0]);

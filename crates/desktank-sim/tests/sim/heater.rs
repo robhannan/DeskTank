@@ -1005,6 +1005,30 @@ fn a_fields_file_without_the_temperature_table_inherits_the_builtin_rates() {
 }
 
 #[test]
+fn a_heaters_lamp_holds_steady_while_the_tank_sits_near_its_target() {
+    // A thermostat latches: it switches on below the band and stays on until
+    // the target, so near the target the lamp doesn't flip every step on the
+    // rounding left by diffusion.
+    let mut world = tank(FIELDS, EcosystemMode::Full);
+    let id = heater(&mut world, FilterSize::Medium, 25.0);
+    run(&mut world, 600);
+    let mut lamp = Vec::new();
+    for _ in 0..300 {
+        one_field_step(&mut world);
+        lamp.push(world.device(id).unwrap().heating);
+    }
+    // It still cycles ...
+    assert!(lamp.iter().any(|&on| on) && lamp.iter().any(|&on| !on));
+    // ... but the lamp never goes out for a single step between two lit
+    // ones, which is what a heater with no hysteresis does as the water
+    // sits just under its threshold.
+    assert!(
+        !lamp.windows(3).any(|w| w == [true, false, true]),
+        "{lamp:?}"
+    );
+}
+
+#[test]
 fn the_intake_guard_key_does_nothing_to_a_heater() {
     for mode in [EcosystemMode::Simple, EcosystemMode::Full] {
         let mut world = tank(FIELDS, mode);

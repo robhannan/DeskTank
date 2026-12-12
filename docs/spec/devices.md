@@ -110,8 +110,10 @@ cells. Filters come first (four kinds); the bubbler follows (DV7).
 
   In **Full** ecosystem mode the heater warms the water: on each field
   step, if the temperature at its sensing cell (the field cell at the
-  middle of its tube) is more than 0.1 °C below its target, it adds
-  `heater_rate_per_watt` × watts × the step's time (in `[ecosystem.temperature]`,
+  middle of its tube) is more than 0.1 °C below its target, it switches on
+  and stays on until the heat it adds brings that cell up to the target (a
+  thermostat's hysteresis, so near the target it cycles, on for a few steps
+  and then off for several, instead of toggling every step); while on it adds `heater_rate_per_watt` × watts × the step's time (in `[ecosystem.temperature]`,
   `assets/fields.toml`) degrees, shared among its footprint cells, to the
   field cells it covers, never taking one above the target. It never cools;
   with no heater a tank rests at the room's 20 °C. In **Simple** mode it is
@@ -125,7 +127,8 @@ cells. Filters come first (four kinds); the bubbler follows (DV7).
   in a wide tank with a high target, can't even bring its own tube to the
   target and the tank settles below it. `Device::heating` is true for a
   field step on which the heater added heat (its lamp lights while it is
-  actually warming, and flickers as it cycles at the target); it is runtime
+  actually warming, and goes on and off as the thermostat cycles at the
+  target); it is runtime
   state derived from the temperature field, so it isn't saved or hashed, and
   is always false in Simple mode. Heating writes the field only where bits
   change, bumps no field version, wakes no chunk and runs on live ticks only

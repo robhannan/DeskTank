@@ -2200,13 +2200,18 @@ impl World {
     }
 
     /// Runs each heater's thermostat on the temperature field (`index` in the
-    /// Full fields). A heater whose sensing cell, the field cell at the middle
-    /// of its tube, is more than [`HEATER_BAND`] below its target adds
+    /// Full fields). A heater switches on when its sensing cell, the field
+    /// cell at the middle of its tube, is more than [`HEATER_BAND`] below its
+    /// target, and stays on until a step's heat brings that cell up to the
+    /// target (a thermostat's hysteresis: each step's diffusion and room
+    /// exchange leave the cell a little short of it, so the check is made
+    /// once the heat is added). While on it adds
     /// `heater_rate_per_watt × watts × FIELD_DT` degrees, shared among its
     /// footprint cells, to the cells it covers, never taking one above the
-    /// target; its `heating` flag is set for that step. It never cools. A
-    /// value is written, and the field woken, only when its bits change, so
-    /// this adds no allocation, no `fields_version` bump and no chunk wakeup.
+    /// target; its `heating` flag, the lamp, is set for each step it adds
+    /// heat. It never cools. A value is written, and the field woken, only
+    /// when its bits change, so this adds no allocation, no `fields_version`
+    /// bump and no chunk wakeup.
     fn run_heaters(&mut self, index: usize) {
         let rate = self.life.eco.full.temperature.heater_rate_per_watt * FIELD_DT;
         let Some(fields) = self.life.full_fields.as_mut() else {
@@ -2225,9 +2230,17 @@ impl World {
             // The middle of its tube, in its box (a heater doesn't stretch).
             let sense =
                 (d.y + art.size.1 / 2) / FIELD_SCALE * fw + (d.x + art.size.0 / 2) / FIELD_SCALE;
-            d.heating = field.values()[sense] < d.target - HEATER_BAND;
+            // A heater that is calling for heat goes on until the target; an
+            // idle one waits for the water to fall below the band.
+            let limit = if d.calling {
+                d.target
+            } else {
+                d.target - HEATER_BAND
+            };
+            d.heating = field.values()[sense] < limit;
             devices.lamp_changes += u64::from(lit != d.heating);
             if !d.heating {
+                d.calling = false;
                 continue;
             }
             #[allow(clippy::cast_precision_loss)] // a device has at most a few thousand cells
@@ -2243,6 +2256,10 @@ impl World {
                     }
                 }
             }
+            // Heat is added last, so the cell reads the target exactly once
+            // the heater has caught up (the next step's diffusion and room
+            // exchange pull it a little below again): the cycle ends there.
+            d.calling = field.values()[sense] < d.target;
         }
     }
 
