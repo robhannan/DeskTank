@@ -258,6 +258,37 @@ fn a_target_below_ambient_never_cools_the_tank() {
 }
 
 #[test]
+fn lowering_the_target_lets_the_tank_drift_down_and_hold_it() {
+    let mut world = tank(&fast(FIELDS), EcosystemMode::Full);
+    world.set_heater_target(28.0);
+    run(&mut world, 600);
+    assert!(water(&world).iter().all(|&v| (v - 28.0).abs() < 1e-6));
+    world.set_heater_target(25.0);
+    // The heater never cools: the water drifts down through the walls, and
+    // is still above the new target a while later.
+    let mut last = mean(&water(&world));
+    for _ in 0..3 {
+        run(&mut world, 5);
+        let now = mean(&water(&world));
+        assert!(now < last, "{last} -> {now}");
+        assert!(now > 25.0, "{now}");
+        last = now;
+    }
+    // The water settles on the new target and the heater holds it there:
+    // nothing is cooled below it, and the room (20 °C) never pulls it lower.
+    run(&mut world, 3600);
+    let settled = water(&world);
+    assert!(
+        settled.iter().all(|&v| (25.0 - 1e-6..25.001).contains(&v)),
+        "{settled:?}"
+    );
+    run(&mut world, 600);
+    assert!(water(&world).iter().all(|&v| v >= 25.0 - 1e-6));
+    assert!(mean(&water(&world)) < mean(&settled) + 1e-6);
+    assert_eq!(world.awake_chunks(), 0);
+}
+
+#[test]
 fn each_boundary_exchanges_heat_with_the_room_through_its_own_rate() {
     // No diffusion, so only the cells on a boundary can change.
     let base = with_temperature_diffusion(&fast(FIELDS), "0.0");
