@@ -40,6 +40,13 @@ fn run(w: &mut World, ticks: u32) {
 /// A tank with a dense stand of `plant` grown for ten minutes on aquasoil
 /// (from cuttings, or the species' default).
 fn thicket(seed: u64, plant: &str) -> World {
+    thicket_spaced(seed, plant, 4)
+}
+
+/// [`thicket`] with a plant every `spacing` columns. The default light
+/// (#647) is brighter than the hygrophila likes, so it grows thinner than
+/// before: a test that needs the stand tight plants it closer.
+fn thicket_spaced(seed: u64, plant: &str, spacing: usize) -> World {
     let mut w = world(120, 80, seed);
     let soil = id(&w, "aquasoil");
     w.fill_rect(
@@ -54,7 +61,7 @@ fn thicket(seed: u64, plant: &str) -> World {
     )
     .unwrap();
     let kind = w.plant_species().id(plant).unwrap();
-    for x in (44..=76).step_by(4) {
+    for x in (44..=76).step_by(spacing) {
         let s = w.plant_species().get(kind).unwrap();
         let from = if s.grows_from(Propagule::Cuttings) {
             Propagule::Cuttings
@@ -154,11 +161,13 @@ fn lodged_food_eaten(seed: u64, plant: &str, limit: u32) -> Result<f64, String> 
 
 #[test]
 fn food_lodged_in_a_dense_plant_is_eaten() {
+    // Whether any food lodges in a stand is chance (most seeds lodge none),
+    // so these are seeds that do in the default light.
     for (seed, plant) in [
-        (1, "hygrophila"),
-        (2, "rotala"),
-        (3, "hygrophila"),
+        (2, "hygrophila"),
         (4, "rotala"),
+        (7, "hygrophila"),
+        (10, "rotala"),
     ] {
         match lodged_food_eaten(seed, plant, 20 * TICKS_PER_SECOND) {
             Ok(s) => eprintln!("seed {seed}: food lodged in {plant} eaten after {s:.1} s"),
@@ -189,10 +198,14 @@ fn longest_stalls(seed: u64, minutes: u32) -> Vec<(String, u32)> {
         (20, "hygrophila"),
         (26, "rotala"),
         (40, "vallisneria"),
+        (50, "rotala"),
         (60, "ludwigia"),
         (66, "hygrophila"),
+        (76, "bacopa"),
         (90, "cabomba"),
+        (100, "ludwigia"),
         (110, "amazon_sword"),
+        (120, "bacopa"),
         (130, "rotala"),
         (136, "bacopa"),
     ] {
@@ -201,6 +214,14 @@ fn longest_stalls(seed: u64, minutes: u32) -> Vec<(String, u32)> {
         w.paint_plant(x, 85, 0, kind, from).unwrap();
     }
     run(&mut w, 10 * 60 * TICKS_PER_SECOND);
+    // The stand is dense in the default light, which (#647) is brighter than
+    // the hygrophila likes: grown 1700 cells here, the top-lit tank's 1250.
+    let counts = w.material_counts();
+    let stand: usize = ["stem", "leaf", "root"]
+        .iter()
+        .map(|n| counts[usize::from(id(&w, n).0)])
+        .sum();
+    assert!(stand >= 1400, "seed {seed}: the stand grew {stand} cells");
     let swimmers: Vec<_> = w
         .species()
         .iter()
@@ -403,7 +424,7 @@ fn a_tank_saved_mid_shift_carries_on_exactly() {
 fn a_change_of_depth_alone_asks_for_a_frame() {
     let mut still_shifts = 0;
     for x in (40..=80).step_by(8) {
-        let mut w = thicket(3, "hygrophila");
+        let mut w = thicket_spaced(3, "hygrophila", 2);
         let tetra = species(&w, "neon_tetra");
         w.add_creature(tetra, x, 50).unwrap();
         for _ in 0..2000 {

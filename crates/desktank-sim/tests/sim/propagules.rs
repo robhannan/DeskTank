@@ -190,9 +190,11 @@ fn stem_cuttings_and_fragments_have_distinct_starter_shapes() {
 
 #[test]
 fn a_placed_cutting_sinks_roots_and_grows_like_any_plant() {
-    let mut w = bedded(64, 8, 5);
+    // Deep enough that the hygrophila grows on in the default light (#647),
+    // which in a shallow tank is brighter than it likes.
+    let mut w = bedded(120, 8, 5);
     let hyg = species(&w, "hygrophila");
-    let plant = place(&mut w, 80, 20, "hygrophila", Propagule::Cuttings);
+    let plant = place(&mut w, 80, 76, "hygrophila", Propagule::Cuttings);
     assert!(w.plant_unrooted(plant));
     let top = cells_of(&w, plant)[0].1;
     run(&mut w, 20);
@@ -200,7 +202,7 @@ fn a_placed_cutting_sinks_roots_and_grows_like_any_plant() {
         cells_of(&w, plant).iter().all(|c| c.1 >= top),
         "it sinks, it doesn't rise"
     );
-    // The aquasoil starts at row 56: it falls about 36 rows, gently.
+    // The aquasoil starts at row 112: it falls about 36 rows, gently.
     for _ in 0..3 * MINUTE {
         w.tick();
         if !w.plant_unrooted(plant) {
@@ -325,7 +327,9 @@ fn epiphyte_and_moss_pieces_sink_onto_rock_and_cling() {
 
 #[test]
 fn a_piece_cut_off_by_the_scoop_is_loose_sinks_and_roots_or_rots() {
-    let mut w = bedded(64, 8, 12);
+    // Deep enough that the hygrophila grows in the default light (#647),
+    // which in a shallow tank is brighter than it likes.
+    let mut w = bedded(120, 8, 12);
     let hyg = species(&w, "hygrophila");
     w.paint_plant(80, 30, 0, hyg, Propagule::Cuttings).unwrap();
     run(&mut w, 12 * MINUTE);

@@ -6,21 +6,26 @@
     clippy::cast_sign_loss
 )]
 
+use super::top_lit;
 use desktank_sim::{
     Brush, FieldKind, LIFE_DAY_SECONDS, LIFE_DAY_TICKS, MaterialId, MaterialTable, Propagule,
     RANDOM_TICK_BUDGET, Rect, World, WorldConfig, save,
 };
 
 /// Plant cells a fed and lit cutting grows in 10 simulated minutes, at
-/// least. Measured (PR for T6) on seeds 0–5 in [`planted`]: 185–235 cells
-/// (stem 42–48, leaves 100–132, roots 43–61); N leaves a margin below the
-/// smallest.
+/// least. Measured on seeds 0–5 in [`planted_in`] a [`DEEP`] tank, in the
+/// default light: 210–217 cells; N leaves a margin below the smallest.
 const N: usize = 150;
+/// Rows of a tank deep enough that the light at the bed, side light and all
+/// (#647), is near what the hygrophila likes. In the 120-row tank the
+/// default light is brighter than its optimum (0.35, falling to nothing at
+/// 1.0) and it grows a third less.
+const DEEP: usize = 200;
 /// Ticks in a simulated minute.
 const MINUTE: u32 = 1200;
 
 fn world(width: usize, height: usize, seed: u64) -> World {
-    World::new(
+    top_lit::world(
         WorldConfig {
             width,
             height,
@@ -29,7 +34,6 @@ fn world(width: usize, height: usize, seed: u64) -> World {
         },
         MaterialTable::builtin().unwrap(),
     )
-    .unwrap()
 }
 
 fn id(w: &World, name: &str) -> MaterialId {
@@ -56,9 +60,14 @@ const PLANT: &[&str] = &["stem", "leaf", "root"];
 /// A tank with a substrate bed `bed` rows deep and one cutting dropped at
 /// `x`.
 fn planted(seed: u64, substrate: &str, bed: usize, x: i64) -> World {
-    let mut w = world(160, 120, seed);
+    planted_in(120, seed, substrate, bed, x)
+}
+
+/// [`planted`] in a tank `height` rows tall.
+fn planted_in(height: usize, seed: u64, substrate: &str, bed: usize, x: i64) -> World {
+    let mut w = world(160, height, seed);
     let s = id(&w, substrate);
-    w.fill_rect(rect(0, 120 - bed, 160, 120), s, Brush::Replace)
+    w.fill_rect(rect(0, height - bed, 160, height), s, Brush::Replace)
         .unwrap();
     let cutting = id(&w, "cutting");
     w.paint(x, 20, 0, cutting, Brush::Pour).unwrap();
@@ -68,7 +77,7 @@ fn planted(seed: u64, substrate: &str, bed: usize, x: i64) -> World {
 #[test]
 fn a_fed_and_lit_plant_grows_at_least_n_cells_in_10_minutes() {
     for seed in 0..3 {
-        let mut w = planted(seed, "aquasoil", 12, 80);
+        let mut w = planted_in(DEEP, seed, "aquasoil", 12, 80);
         run(&mut w, 10 * MINUTE);
         let cells = count(&w, PLANT);
         assert!(cells >= N, "seed {seed}: grew {cells} cells, want >= {N}");
@@ -89,6 +98,9 @@ fn unsuitable_cuttings_rot_within_one_day() {
         ("vallisneria", Propagule::Runners, "sand", false),
         ("duckweed", Propagule::Buds, "sand", true),
     ] {
+        // A lid shades the water under it only where no light comes in
+        // through the side panes (#647), so a shaded case has none.
+        let _top = shaded.then(top_lit::guard);
         let mut w = world(48, 48, 1);
         let bed = id(&w, substrate);
         w.fill_rect(rect(0, 40, 48, 48), bed, Brush::Replace)
@@ -130,22 +142,25 @@ fn unsuitable_cuttings_rot_within_one_day() {
 
 #[test]
 fn suitable_unrooted_cuttings_do_not_age() {
-    let mut w = world(48, 48, 3);
+    // A tank of ordinary size: in a 48-cell one the side light (#647) fills
+    // the water to the surface light, 1.0, past what the stand-in stem
+    // (hygrophila) takes, so it dies and frees the cap for the cutting.
+    let mut w = world(160, 120, 3);
     let aquasoil = id(&w, "aquasoil");
-    w.fill_rect(rect(0, 40, 48, 48), aquasoil, Brush::Replace)
+    w.fill_rect(rect(0, 112, 160, 120), aquasoil, Brush::Replace)
         .unwrap();
     // Fill the plant cap of 1 with a separate plant so the cutting stays
     // unrooted despite suitable light, nutrients and substrate.
     w.set_plant_cap(1);
     let stem = id(&w, "stem");
-    w.set_cell(4, 39, stem).unwrap();
+    w.set_cell(4, 111, stem).unwrap();
     run(&mut w, MINUTE);
     assert_eq!(w.plant_count(), 1);
     let rotala = w.plant_species().id("rotala").unwrap();
-    w.paint_plant(24, 39, 0, rotala, Propagule::Cuttings)
+    w.paint_plant(80, 111, 0, rotala, Propagule::Cuttings)
         .unwrap();
     run(&mut w, LIFE_DAY_TICKS);
-    let cell = w.cell(24, 39).unwrap();
+    let cell = w.cell(80, 111).unwrap();
     assert_eq!(cell.material, id(&w, "cutting"));
     assert_eq!(cell.state, u16::from(rotala.0));
 }
@@ -237,6 +252,9 @@ fn lid(w: &mut World) {
 
 #[test]
 fn plants_wilt_without_light() {
+    // The lid shuts out the light from the top only: with side light the
+    // water under it stays lit (#647), so the dark needs none.
+    let _top = top_lit::guard();
     let mut w = planted(2, "aquasoil", 12, 80);
     run(&mut w, 10 * MINUTE);
     let grown = count(&w, &["stem", "leaf"]);
@@ -255,12 +273,12 @@ fn plants_wilt_without_light() {
 
 #[test]
 fn plants_wilt_without_nutrients() {
-    let mut w = planted(3, "aquasoil", 12, 80);
+    let mut w = planted_in(DEEP, 3, "aquasoil", 12, 80);
     run(&mut w, 10 * MINUTE);
     let grown = count(&w, PLANT);
     // Starve it: take the aquasoil away and drain the field every tick.
     let water = id(&w, "water");
-    w.fill_rect(rect(0, 108, 160, 120), water, Brush::Replace)
+    w.fill_rect(rect(0, DEEP - 12, 160, DEEP), water, Brush::Replace)
         .unwrap();
     let before_count = count(&w, PLANT);
     for _ in 0..10 * MINUTE {

@@ -885,10 +885,11 @@ test.describe("New tank with a preset", () => {
     await waitForLog(replaced, / I DeskTank\s*: new tank: .*\/main-\d+\.dtank/,
       SLOW, "the Empty tank saved");
     const { main } = await logcat(replaced);
-    // A stocked tank saves at tens of KiB; nothing but water, a few.
+    // A stocked tank saves at tens of KiB; nothing but water, a few (the
+    // saved light field varies along each row with the side light, #647).
     const size = / I DeskTank\s*: new tank: .*\/main-\d+\.dtank \((\d+) KiB/.exec(main);
     expect(size).not.toBeNull();
-    expect(Number(size![1])).toBeLessThan(8);
+    expect(Number(size![1])).toBeLessThan(12);
     expect(await shell("run-as", PACKAGE, "find", "files/tanks", "-name", "*.dtank"))
       .toMatch(/before-preset-change-\d+\.dtank/);
 

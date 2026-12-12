@@ -192,29 +192,33 @@ fn epiphytes_grow_on_rock_and_driftwood_and_never_on_substrate() {
 
 #[test]
 fn epiphyte_falls_off_when_support_is_removed_or_body_moves_away() {
-    let mut w = tank(160, 100, 21, 0.9);
+    // A tall tank, so the anubias (which wants dim light) on the high rock
+    // is not drowned in the light that side light (#647) adds.
+    let (height, bed) = (160, 148);
+    let mut w = tank(160, height, 21, 0.9);
     let soil = id(&w, "aquasoil");
     let rock = id(&w, "rock");
     let water = id(&w, "water");
 
-    w.fill_rect(rect(0, 88, 160, 100), soil, Brush::Replace)
+    w.fill_rect(rect(0, bed, 160, height), soil, Brush::Replace)
         .unwrap();
     // Glued rock on the left (we will scoop it away), and a suspended glued
     // rock on the right (we will unglue it so it drops to the bed, D24).
-    w.fill_rect(rect(24, 66, 56, 74), rock, Brush::Replace)
+    w.fill_rect(rect(24, bed - 22, 56, bed - 14), rock, Brush::Replace)
         .unwrap();
-    let r_left = w.body_at(24, 66).unwrap();
+    let r_left = w.body_at(24, bed - 22).unwrap();
     assert!(w.set_anchored(r_left, true));
 
-    w.fill_rect(rect(96, 46, 128, 54), rock, Brush::Replace)
+    w.fill_rect(rect(96, bed - 42, 128, bed - 34), rock, Brush::Replace)
         .unwrap();
-    let r_right = w.body_at(96, 46).unwrap();
+    let r_right = w.body_at(96, bed - 42).unwrap();
     assert!(w.set_anchored(r_right, true));
 
+    // Four rows above each rock.
     let anubias = species(&w, "anubias");
-    w.paint_plant(40, 62, 0, anubias, Propagule::Fragments)
+    w.paint_plant(40, 122, 0, anubias, Propagule::Fragments)
         .unwrap();
-    w.paint_plant(112, 42, 0, anubias, Propagule::Fragments)
+    w.paint_plant(112, 102, 0, anubias, Propagule::Fragments)
         .unwrap();
 
     run(&mut w, 12 * MINUTE);
@@ -223,7 +227,7 @@ fn epiphyte_falls_off_when_support_is_removed_or_body_moves_away() {
     assert_eq!(orig.len(), 2, "both epiphytes established");
 
     // 1. Remove the rock on the left.
-    w.fill_rect(rect(24, 66, 56, 74), water, Brush::Replace)
+    w.fill_rect(rect(24, bed - 22, 56, bed - 14), water, Brush::Replace)
         .unwrap();
     // 2. Unglue the suspended rock on the right so it falls away to the bed (D24).
     assert!(w.set_anchored(r_right, false));
@@ -231,9 +235,9 @@ fn epiphyte_falls_off_when_support_is_removed_or_body_moves_away() {
     run(&mut w, 6 * MINUTE);
     check_table(&w);
 
-    // The unglued rock sank to the bed, leaving y=46..54 behind.
+    // The unglued rock sank to the bed, leaving the rock's first rows behind.
     assert!(
-        w.body(r_right).unwrap().bounds.y0 > 70,
+        w.body(r_right).unwrap().bounds.y0 > bed - 18,
         "unglued rock sank to the bed: {:?}",
         w.body(r_right).unwrap().bounds
     );
@@ -447,10 +451,13 @@ fn branching_stem_grows_side_shoots_and_trails_along_the_surface() {
 
 #[test]
 fn mature_seeding_plant_drops_seeds_that_can_germinate() {
-    let mut w = tank(120, 90, 51, 0.9);
+    // Deep enough that the hygrophila grows full-sized in the default light
+    // (#647), which is brighter than it likes in a shallow tank.
+    let height = 150;
+    let mut w = tank(120, height, 51, 0.9);
     let soil = id(&w, "aquasoil");
     let seed_mat = id(&w, "seed");
-    w.fill_rect(rect(0, 78, 120, 90), soil, Brush::Replace)
+    w.fill_rect(rect(0, height - 12, 120, height), soil, Brush::Replace)
         .unwrap();
     let hyg = species(&w, "hygrophila");
     // Plant a single cutting and grow it until topped out.

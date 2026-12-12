@@ -20,6 +20,9 @@ const WIDTH: usize = 160;
 const HEIGHT: usize = 64;
 const BED: usize = 10;
 const SURFACE: usize = HEIGHT - BED;
+/// A tank deep enough that the light at the bed, side light and all (#647),
+/// is not so bright that it holds a plant back more than its nutrients do.
+const TALL: usize = 120;
 
 fn table() -> MaterialTable {
     MaterialTable::builtin().unwrap()
@@ -27,10 +30,15 @@ fn table() -> MaterialTable {
 
 /// A tank with a flat aquasoil bed.
 fn bedded(seed: u64) -> World {
+    bedded_in(HEIGHT, seed)
+}
+
+/// [`bedded`] in a tank `height` rows tall.
+fn bedded_in(height: usize, seed: u64) -> World {
     let mut w = World::new(
         WorldConfig {
             width: WIDTH,
-            height: HEIGHT,
+            height,
             seed,
             water_level: 0.95,
         },
@@ -38,7 +46,7 @@ fn bedded(seed: u64) -> World {
     )
     .unwrap();
     let soil = id(&w, "aquasoil");
-    w.fill_rect(rect(0, SURFACE, WIDTH, HEIGHT), soil, Brush::Replace)
+    w.fill_rect(rect(0, height - BED, WIDTH, height), soil, Brush::Replace)
         .unwrap();
     w
 }
@@ -255,10 +263,10 @@ fn a_carpet_stays_low_and_spreads_sideways_by_runners() {
 #[test]
 fn a_root_feeder_grows_more_over_a_buried_root_tab() {
     let grow = |tab: bool, seed: u64| {
-        let mut w = bedded(seed);
+        let mut w = bedded_in(TALL, seed);
         if tab {
             let t = id(&w, "root_tab");
-            w.paint(82, (SURFACE + 4) as i64, 1, t, Brush::Replace)
+            w.paint(82, (TALL - BED + 4) as i64, 1, t, Brush::Replace)
                 .unwrap();
         }
         plant(&mut w, "amazon_sword", 80);

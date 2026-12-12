@@ -919,7 +919,7 @@ impl CardLayout {
 mod tests {
     use super::*;
     use crate::font;
-    use desktank_sim::{MaterialTable, WorldConfig};
+    use desktank_sim::{Ecology, MaterialTable, WorldConfig};
 
     fn world() -> World {
         World::new(
@@ -930,6 +930,27 @@ mod tests {
                 water_level: 0.9,
             },
             MaterialTable::builtin().unwrap(),
+        )
+        .unwrap()
+    }
+
+    /// [`world`] with no light through the side panes (#647), for the plant
+    /// need tests whose lids must shade what is under them.
+    fn top_lit_world() -> World {
+        let materials = MaterialTable::builtin().unwrap();
+        let fields =
+            include_str!("../../../assets/fields.toml").replace("side = 0.15", "side = 0.0");
+        let reactions = include_str!("../../../assets/reactions.toml");
+        let ecology = Ecology::from_toml(reactions, &fields, &materials, false).unwrap();
+        World::with_ecology(
+            WorldConfig {
+                width: 160,
+                height: 90,
+                seed: 3,
+                water_level: 0.9,
+            },
+            materials,
+            ecology,
         )
         .unwrap()
     }
@@ -2178,7 +2199,7 @@ mod tests {
     /// minute and left at their own conditions: `[open, shaded, ...]`, left
     /// to right. Nothing is dosed, so CO₂ holds each back.
     fn garden() -> (World, [PlantId; 4]) {
-        let mut w = world();
+        let mut w = top_lit_world();
         let soil = w.materials().id("aquasoil").unwrap();
         w.fill_rect(
             desktank_sim::Rect {

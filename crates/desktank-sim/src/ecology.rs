@@ -247,6 +247,10 @@ struct DiffusingDef {
 #[serde(deny_unknown_fields)]
 struct LightDef {
     surface: f32,
+    /// Absent in a fields file from before side light: no light from the
+    /// sides, the top light alone.
+    #[serde(default)]
+    side: f32,
     water: f32,
     opaque: f32,
 }
@@ -590,11 +594,30 @@ pub struct Diffusing {
 pub struct LightConfig {
     /// Light entering at the top.
     pub surface: f32,
+    /// The light level entering each row of field cells at the left and at
+    /// the right pane, absolute like `surface` (from 0 to `surface`; 0 is no
+    /// side light).
+    pub side: f32,
     /// Fraction a field cell of water absorbs.
     pub water: f32,
     /// Fraction a field cell full of opaque cells blocks.
     pub opaque: f32,
 }
+
+impl LightConfig {
+    /// The fraction of the light that gets through a field cell whose cells
+    /// are `opaque` (the mean of their opacities, 0..=1), `watery` (the
+    /// fraction that are watery liquid) and carry a `film` of algae (the
+    /// mean coat density, 0..=1). The one rule for light going through a
+    /// field cell, whichever way it goes.
+    #[must_use]
+    pub fn clear(&self, opaque: f32, watery: f32, film: f32) -> f32 {
+        (1.0 - self.opaque * opaque) * (1.0 - self.water * watery) * (1.0 - FILM_ABSORBS * film)
+    }
+}
+
+/// The fraction of light a field cell fully coated with algae absorbs.
+const FILM_ABSORBS: f32 = 0.5;
 
 /// The filter's 2D current field (directed outlets and intake sinks).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1344,14 +1367,21 @@ fn stable(diffusion: f32, speed: f32) -> bool {
 
 fn light(d: LightDef) -> Result<LightConfig, EcologyError> {
     let unit = |v: f32| v.is_finite() && (0.0..=1.0).contains(&v);
-    if !(unit(d.surface) && unit(d.water) && unit(d.opaque)) {
+    if !(unit(d.surface) && unit(d.side) && unit(d.water) && unit(d.opaque)) {
         return Err(invalid(
             &|| "field light".to_owned(),
             "values must be within 0..=1",
         ));
     }
+    if d.side > d.surface {
+        return Err(invalid(
+            &|| "field light".to_owned(),
+            "side light can't exceed the surface light",
+        ));
+    }
     Ok(LightConfig {
         surface: d.surface,
+        side: d.side,
         water: d.water,
         opaque: d.opaque,
     })

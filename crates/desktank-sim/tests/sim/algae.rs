@@ -1,5 +1,6 @@
 //! Surface film growth, light, plant competition and persistence.
 
+use super::top_lit;
 use desktank_sim::field::FIELD_SCALE;
 use desktank_sim::{
     Brush, DeviceKind, FieldKind, MaterialTable, Propagule, Rect, TICKS_PER_SECOND, World,
@@ -7,7 +8,7 @@ use desktank_sim::{
 };
 
 fn tank(seed: u64) -> World {
-    let mut w = World::new(
+    let mut w = top_lit::world(
         WorldConfig {
             width: 64,
             height: 48,
@@ -15,8 +16,7 @@ fn tank(seed: u64) -> World {
             water_level: 1.0,
         },
         MaterialTable::builtin().unwrap(),
-    )
-    .unwrap();
+    );
     fill(&mut w, "sand", (0, 42, 64, 48));
     w
 }
@@ -67,7 +67,7 @@ fn mean(w: &World, kind: FieldKind) -> f32 {
 /// A tall tank (light falls from 1.0 at the top to about 0.45 at the floor)
 /// on a sand bed with a rock and a driftwood log standing on it.
 fn deep_tank(seed: u64) -> World {
-    let mut w = World::new(
+    let mut w = top_lit::world(
         WorldConfig {
             width: 64,
             height: 160,
@@ -75,8 +75,7 @@ fn deep_tank(seed: u64) -> World {
             water_level: 1.0,
         },
         MaterialTable::builtin().unwrap(),
-    )
-    .unwrap();
+    );
     fill(&mut w, "sand", (0, 154, 64, 160));
     for (name, x) in [("rock", 12), ("driftwood", 40)] {
         fill(&mut w, name, (x, 100, x + 10, 154));
@@ -170,6 +169,9 @@ fn green_film_grows_on_substrate_rigid_faces_and_all_glass_where_nothing_special
 
 #[test]
 fn diatoms_take_a_young_dim_tank_and_recede_as_the_filter_matures() {
+    // Diatoms take the dim water, light of 0.65 or less: side light (#647) would
+    // lift the lower rows of this narrow tank out of that band.
+    let _top = top_lit::guard();
     let mut w = deep_tank(5);
     enrich(&mut w, 1.3);
     // Block rows 14.. have light of 0.65 or less at the front.
@@ -213,6 +215,9 @@ fn diatoms_take_a_young_dim_tank_and_recede_as_the_filter_matures() {
 
 #[test]
 fn green_spot_forms_on_glass_and_stone_in_strong_light_and_low_co2_only() {
+    // Asserts light bands down the pane (0.7 or more at the top, dim below),
+    // which side light (#647) fills in.
+    let _top = top_lit::guard();
     let mut w = deep_tank(6);
     fill(&mut w, "rock", (28, 24, 38, 44));
     w.set_anchored(w.body_at(28, 24).unwrap(), true);
@@ -248,6 +253,9 @@ fn green_spot_forms_on_glass_and_stone_in_strong_light_and_low_co2_only() {
 
 #[test]
 fn green_dust_dusts_glass_and_stone_but_never_substrate_in_lean_low_co2_water() {
+    // Asserts light of 0.3 to 0.68 over the rows it counts, which side light
+    // (#647) lifts in this narrow tank.
+    let _top = top_lit::guard();
     let mut w = deep_tank(7);
     enrich(&mut w, 0.8);
     run(&mut w, 900);
@@ -397,6 +405,9 @@ fn film_is_deterministic_and_round_trips_during_growth_and_catch_up() {
 
 #[test]
 fn coat_is_cleared_on_overwrite_and_reduces_light_below_it() {
+    // Reads the light below a coat; side light (#647) fills this small tank to
+    // the surface light, where a coat on top changes nothing.
+    let _top = top_lit::guard();
     let mut w = tank(12);
     fill(&mut w, "rock", (16, 16, 24, 17));
     w.set_anchored(w.body_at(16, 16).unwrap(), true);

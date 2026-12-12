@@ -140,32 +140,29 @@ impl Site {
 
     /// The light that reaches the top of the bed in column `x`, worked out
     /// like the light field from the water, hardscape and plants painted
-    /// above it so far (not what grows later). A deep portrait tank is dim
+    /// above it so far (not what grows later): the light from the top, down
+    /// the column, plus the light from each side pane, along the row of the
+    /// bed's top grain, up to the surface light. A deep portrait tank is dim
     /// at the bottom, so its presets plant what that light can keep alive.
     fn bed_light(&self, world: &World, x: usize) -> f32 {
         let cfg = world.ecology().light;
-        let water = world.materials().id("water");
-        let x0 = x - x % FIELD_SCALE;
-        let x1 = (x0 + FIELD_SCALE).min(self.w);
+        let fx = x / FIELD_SCALE;
         // The field cell holding the bed's top grain sees the light left by
         // the whole field cells above it.
-        let above = self.bed_top(x).saturating_sub(1) / FIELD_SCALE * FIELD_SCALE;
-        let mut light = cfg.surface;
-        for y0 in (0..above).step_by(FIELD_SCALE) {
-            let (mut opaque, mut watery, mut area) = (0.0, 0.0, 0.0);
-            for cell in
-                (y0..y0 + FIELD_SCALE).flat_map(|y| (x0..x1).filter_map(move |x| world.cell(x, y)))
-            {
-                area += 1.0;
-                watery += f32::from(u8::from(Some(cell.material) == water));
-                opaque += world
-                    .materials()
-                    .get(cell.material)
-                    .map_or(1.0, |m| m.opacity);
-            }
-            light *= (1.0 - cfg.opaque * opaque / area) * (1.0 - cfg.water * watery / area);
+        let fy = self.bed_top(x).saturating_sub(1) / FIELD_SCALE;
+        let mut top = cfg.surface;
+        for above in 0..fy {
+            top *= world.light_clear(fx, above);
         }
-        light
+        let columns = self.w.div_ceil(FIELD_SCALE);
+        let (mut left, mut right) = (cfg.side, cfg.side);
+        for beside in 0..fx {
+            left *= world.light_clear(beside, fy);
+        }
+        for beside in (fx + 1..columns).rev() {
+            right *= world.light_clear(beside, fy);
+        }
+        (top + (left + right)).min(cfg.surface)
     }
 
     /// The first of `names` whose lowest light is a safe margin under the
@@ -1250,5 +1247,81 @@ fn terraces(site: &mut Site, low: usize, high: usize) {
             }
         }
         site.profile[x] = (v + wobble[x]).min(cap);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Brush, FieldKind, MaterialTable, Rect, WorldConfig};
+
+    /// The bed light a preset plants against is the light the field gives
+    /// the cell above the bed, side light and all, with leaves and another
+    /// watery liquid than water in the way.
+    #[test]
+    fn bed_light_matches_the_light_field() {
+        let (w, h) = (160, 128);
+        let mut world = World::new(
+            WorldConfig {
+                width: w,
+                height: h,
+                seed: 1,
+                water_level: 1.0,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        let plan = Plan {
+            seed: 1,
+            include_devices: false,
+            layered: false,
+            bed_cap: h,
+        };
+        let mut site = Site::new(&world, plan, NATURE_SALT);
+        // A low bed on the left, a high one on the right, so the row beside
+        // the left bed is shaded by the right one.
+        for (x, height) in site.profile.iter_mut().enumerate() {
+            *height = if x < w / 2 { 24 } else { 40 };
+        }
+        let soil = crate::scene::material(&world, "aquasoil").unwrap();
+        site.lay_bed(&mut world, soil).unwrap();
+        let before = site.bed_light(&world, 40);
+        // In the row of the left bed's top (rows 96..104): two field cells
+        // of leaves, whose opacity the light field counts quantized to 1/255,
+        // and one of fertiliser, a watery liquid that isn't `water`.
+        let leaf = crate::scene::material(&world, "leaf").unwrap();
+        let fertiliser = crate::scene::material(&world, "liquid_fertiliser").unwrap();
+        for (x0, x1, material) in [(8, 24, leaf), (24, 32, fertiliser)] {
+            let rect = Rect {
+                x0,
+                y0: 96,
+                x1,
+                y1: 104,
+            };
+            world.fill_rect(rect, material, Brush::Replace).unwrap();
+        }
+        for _ in 0..8 {
+            world.tick();
+        }
+        // They are still in the way.
+        let leaves = world.material_counts()[usize::from(leaf.0)];
+        assert!(leaves >= 100, "{leaves} leaf cells left");
+        assert!(site.bed_light(&world, 40) < before - 0.01);
+        let eco = world.ecology().light;
+        for x in [0, 3, 40, 60, 70, 79, 80, 100, 150, 159] {
+            let at_bed = site.bed_light(&world, x);
+            let field = world
+                .field(FieldKind::Light)
+                .at_cell(x, site.bed_top(x) - 1);
+            assert!(
+                (at_bed - field).abs() < 1e-6,
+                "column {x}: bed light {at_bed}, field {field}"
+            );
+            assert!(at_bed <= eco.surface);
+        }
+        // The side light is in play: beside the glass the bed is lit well
+        // beyond what the water above it alone leaves.
+        let top_only = eco.surface * (1.0 - eco.water).powi(12);
+        assert!(site.bed_light(&world, 3) > top_only + 0.1);
     }
 }
