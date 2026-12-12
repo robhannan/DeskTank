@@ -40,7 +40,7 @@ impl Axis {
             sources.drain(start..start + count);
             (start, start + count, 0)
         } else {
-            // The unmodified source sprite is at most 32 cells on a side.
+            // The unmodified source sprite is at most 64 cells on a side.
             if len + count > 64 {
                 return Err("sized sprite sides must be at most 64 cells");
             }
