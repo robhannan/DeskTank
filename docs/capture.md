@@ -16,11 +16,11 @@ desktank capture --seed 7 --size 640x360 --frames 60 \
 | `--script FILE` | none | Input script (below). Without one, an empty 160×90 tank. |
 | `--field F` | none | Debug overlay: tint the tank by the `nutrient`, `co2` or `light` field, or show water speed in colour with `flow`. |
 | `--lighting MODE` | `solar` | Solar sweep, a fixed angle (`fixed`), or the flat daylight tint (`off`). |
-| `--beam-ms MS` | none | Sample a 16-second daytime burst of light and dust at this age (0–16000 ms), using `--seed` for its shape. Later frames advance the burst by `frame_every` ticks. |
+| `--beam-ms MS` | none | Sample a 16-second daytime burst of light shafts, dust and surface glints at this age (0–16000 ms), using `--seed` for their shape. Later frames advance the burst by `frame_every` ticks. |
 | `--split-grid` | off | Draw with the split grid (smaller shaders in more passes), as the webOS web build does (SPEC §3.5). |
 | `--out DIR` | required | Output directory, created if missing. |
 
-Capture a burst at full brightness with `--time 12:00 --beam-ms 6500`. For a sequence of its full fade, use `--beam-ms 0` and capture 16 seconds at the script's frame interval. The same flags and seed reproduce the same burst.
+Capture a burst at full brightness with `--time 12:00 --beam-ms 6500`. For a sequence of its full fade, use `--beam-ms 0` and capture 16 seconds at the script's frame interval. The same flags and seed reproduce the same burst. Caustics on lit ground need no flag: they ripple with world time, so frames `frame_every` ticks apart show them shifting. A `--time` near 06:30 or 20:30 shows the warm low-sun grade, and 00:00 the moonlight.
 
 A GIF from a frame sequence:
 

@@ -62,3 +62,28 @@ follow-up increment.
 in water respect `water_opacity()` so dark silhouettes are not painted over
 desktop windows. In OLED mode, multiplicative lighting preserves `#000000`
 water and air.
+
+**Light flourishes (Phase 1c).** Three effects ride on the lightmap, none of
+them in OLED or the overlay and none touching `desktank-sim`:
+
+- *Grade.* The lightmap's direct and ambient colours follow the daylight tint's
+  red-blue balance in four steps each way, so lit surfaces turn amber at the
+  low sun while the sky-filled shade stays blue, and moonlight is a cool
+  blue-white over a bluer shade. A grade step re-colours the lightmap
+  like a sun bucket does and is no more frequent than the buckets.
+  At midday the grade is neutral, so lighting Off and midday are unchanged.
+- *Caustics.* A fragment-only additive pass after the ground (`fs_caustics`,
+  on the shared bind layout, built on first use) blends quantized ripple lines
+  over the top four cells of exposed substrate, hardscape and wood. Direct
+  visibility from the lightmap's alpha keeps shadowed tops plain, and the sun's
+  height and the daylight scale them. The pattern animates by world time in
+  half-second steps but **never requests a frame**: it shifts whenever another
+  redraw (creatures, a beam, a glint) happens and is otherwise frozen at the
+  last drawn phase, so a settled tank still draws zero frames. Animating them
+  alone would need continuous redraws, which the resource budget forbids.
+- *Glints.* One-texel twinkles (a run of up to three, or a small cross) on the
+  surface row, in the beam pass's instance buffer (no new binding or pipeline).
+  They share the burst scheduler of the shafts, at 6–12 s every 40–120 s, and
+  draw one frame per 150 ms step only if no other frame drew within it. They
+  need no wake of their own, since the simulation's 20 Hz tick calls in often
+  enough.
