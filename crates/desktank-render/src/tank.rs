@@ -11,7 +11,7 @@ use crate::grid::DirtyRects;
 use crate::hud::{self, BrushPreview, Magnifier, Palette, PaletteLayout};
 use crate::inspect::{InspectCard, InspectPage, Inspected, ScreenRect};
 use crate::layout::Layout;
-use crate::light_beams::{self, Beams};
+use crate::light_beams::{self, Beams, GLINT_STEP};
 use crate::pacing::{FrameRequest, Pacer};
 use crate::renderer::LightFx;
 use crate::renderer::{Building, Overlay, Renderer};
@@ -1507,7 +1507,10 @@ impl Tank {
         // and one expiring while the other still shows is cleared by that one.
         let showing = self.beams.frame().is_some() || self.glints.frame().is_some();
         self.needs_frame |= (beam_expired || glint_expired) && !showing && self.light_beams_drawn;
-        let beam_animates = beam_animates || glint_animates;
+        // A glint step draws only if nothing else did within the step: a tank
+        // that moves its fish or sways its plants already draws more often.
+        let glint_due = glint_animates && self.pacer.idle_for(now, GLINT_STEP);
+        let beam_animates = beam_animates || glint_due;
         let world_wanted = self.frame_wanted();
         let sway_on = self.sway_active();
         let sway_wanted = sway_on && self.sway.frame_due(now);
@@ -1525,10 +1528,9 @@ impl Tank {
         let mut wake_at = self
             .pacer
             .wake_at(now, (wanted && !redraw) || beam_animates);
-        for beam_wake in [self.beams.wake_at(), self.glints.wake_at()]
-            .into_iter()
-            .flatten()
-        {
+        // The glints need no wake of their own: the simulation's tick, at
+        // 20 Hz, calls in often enough for a step of 150 ms.
+        if let Some(beam_wake) = self.beams.wake_at() {
             wake_at = wake_at.min(beam_wake);
         }
         // Wake for the next sway frame if it isn't due yet; a due frame held
@@ -3848,52 +3850,99 @@ mod tests {
 
     #[test]
     fn a_settled_tank_draws_glints_a_step_at_a_time_and_then_sleeps() {
+        let tick = Duration::from_millis(50);
         let mut tank = clock_tank(1.0);
         tank.beams = Beams::quiet();
         tank.glints = Beams::seeded_glints(21);
         tank.tick(Duration::ZERO);
-        tank.tick(Duration::from_millis(50));
+        tank.tick(tick);
         let start = tank.glints.wake_at().unwrap();
         assert!(start >= Duration::from_secs(40));
+        // Nothing until the burst: the sim's own ticks draw no frame.
+        let quiet = start.as_secs() - 1;
         assert_eq!(
-            count_frames_every(&mut tank, Duration::from_millis(50), 30, 10),
+            count_frames_every(&mut tank, Duration::ZERO, u32::try_from(quiet).unwrap(), 50),
             0
         );
-        let mut now = start;
-        let first = tank.tick(now);
-        assert!(first.redraw, "the burst starts with a frame");
-        tank.mark_drawn();
-        assert!(tank.light_fx().glints.is_some());
-        let mut frames = 1;
-        let mut last = start;
+
+        let mut now = Duration::from_secs(quiet);
+        let (mut frames, mut shown) = (Vec::new(), Vec::new());
         while now < start + Duration::from_secs(14) {
-            now += Duration::from_millis(10);
+            now += tick;
             let req = tank.tick(now);
-            assert!(req.wake_at > now);
+            // The glints never ask the host to wake ahead of its ticks.
+            assert!(req.wake_at <= now + tick);
             if req.redraw {
+                let on = tank.glints.frame().is_some();
+                shown.push(on);
                 tank.mark_drawn();
-                frames += 1;
-                if tank.glints.frame().is_some() {
-                    last = now;
-                }
+                // What the renderer reports: glint instances were drawn.
+                tank.light_beams_drawn = on;
+                frames.push(now);
             }
         }
-        // One frame a step while it lasts, never at the frame cap, and one
-        // more that clears the finished burst.
-        let seconds = last.checked_sub(start).unwrap().as_secs_f64();
-        assert!((6.0..=12.5).contains(&seconds), "{seconds} s");
-        let steps = seconds * 8.0;
+        // One frame a step while it lasts (never the frame cap) and one more
+        // that clears the finished burst.
+        let (clear, steps) = frames.split_last().unwrap();
+        assert_eq!(shown.last(), Some(&false), "the last frame clears it");
+        assert!(shown[..shown.len() - 1].iter().all(|&on| on));
+        let seconds = steps
+            .last()
+            .unwrap()
+            .checked_sub(steps[0])
+            .unwrap()
+            .as_secs_f64();
+        assert!((5.0..=12.5).contains(&seconds), "{seconds} s");
         assert!(
-            f64::from(frames) <= steps + 3.0,
-            "{frames} frames over {seconds} s"
+            (f64::from(u32::try_from(steps.len()).unwrap()) - seconds / 0.15).abs() <= 3.0,
+            "{} frames in {seconds} s",
+            steps.len()
         );
         assert!(
-            f64::from(frames) >= steps - 1.0,
-            "{frames} frames over {seconds} s"
+            steps
+                .windows(2)
+                .all(|w| w[1].checked_sub(w[0]).unwrap() >= Duration::from_millis(150))
         );
+        assert!(*clear > *steps.last().unwrap());
         assert!(tank.light_fx().glints.is_none(), "the burst is over");
-        let end = now;
-        assert_eq!(count_frames_every(&mut tank, end, 20, 10), 0);
+        assert_eq!(count_frames_every(&mut tank, now, 20, 50), 0);
+    }
+
+    #[test]
+    fn glints_add_no_frames_to_a_tank_that_already_draws_every_tick() {
+        let build = |glints: Beams| {
+            let mut world = World::new(
+                WorldConfig {
+                    width: 64,
+                    height: 36,
+                    seed: 8,
+                    water_level: 0.9,
+                },
+                MaterialTable::builtin().unwrap(),
+            )
+            .unwrap();
+            let tetra = world.species().id("neon_tetra").unwrap();
+            world.add_creature(tetra, 30, 20).unwrap();
+            let mut tank = Tank::new(world, TankConfig::default());
+            tank.beams = Beams::quiet();
+            tank.glints = glints;
+            tank.set_time_of_day(720);
+            tank.tick(Duration::ZERO);
+            tank.tick(Duration::from_millis(50));
+            tank.mark_drawn();
+            tank
+        };
+        let mut plain = build(Beams::quiet());
+        let mut with = build(Beams::seeded_glints(4));
+        let start = with.glints.wake_at().unwrap();
+        let seconds = u32::try_from(start.as_secs() + 20).unwrap();
+        let base = count_frames_every(&mut plain, Duration::ZERO, seconds, 50);
+        let frames = count_frames_every(&mut with, Duration::ZERO, seconds, 50);
+        assert!(
+            base > seconds * 15,
+            "the fish keeps the tank drawing: {base}"
+        );
+        assert_eq!(frames, base);
     }
 
     #[test]

@@ -21,9 +21,10 @@ const GLINT_SLOTS: usize = 10;
 const GLINT_MAX_RUN: usize = 3;
 /// A run of up to three texels and two arms.
 const GLINT_MAX_TEXELS: usize = GLINT_MAX_RUN + 2;
-/// A twinkle grows over two steps and fades over two more. The pacer draws
-/// one frame a step (8 fps), never at the full frame cap.
-pub(crate) const GLINT_STEP: Duration = Duration::from_millis(125);
+/// A twinkle grows over two steps and fades over two more. The tank draws
+/// at most one frame a step (under 7 fps), never at the full frame cap, and
+/// none if a frame was drawn for another reason within the step.
+pub(crate) const GLINT_STEP: Duration = Duration::from_millis(150);
 const GLINT_ENVELOPE: [f32; 4] = [0.45, 1.0, 0.8, 0.3];
 const GLINT_WINDOW: u64 = GLINT_ENVELOPE.len() as u64;
 pub(super) const INSTANCE_BYTES: usize = 8 * size_of::<f32>();
@@ -37,8 +38,8 @@ struct Cadence {
     gap_choices: usize,
     min_length: u64,
     length_choices: usize,
-    /// Redraw only when this much of the burst has passed, instead of at
-    /// the frame cap.
+    /// Ask for a frame only when this much of the burst has passed, instead
+    /// of at the frame cap.
     step: Option<Duration>,
 }
 
@@ -50,7 +51,7 @@ const BEAM_CADENCE: Cadence = Cadence {
     length_choices: 11,
     step: None,
 };
-/// Glints: every 40 to 120 seconds for six to twelve, eight frames a second.
+/// Glints: every 40 to 120 seconds for six to twelve, a frame every step.
 const GLINT_CADENCE: Cadence = Cadence {
     min_gap: 40,
     gap_choices: 81,
@@ -217,19 +218,13 @@ impl Beams {
         })
     }
 
+    /// When the burst starts or ends. A stepped one (glints) is not woken
+    /// for: the simulation's own 20 Hz tick calls it often enough.
     pub(crate) fn wake_at(&self) -> Option<Duration> {
-        let Some(burst) = &self.active else {
-            return self.next_start;
-        };
-        let end = burst.start.saturating_add(burst.length);
-        // A stepped burst wakes for the start of its next step.
-        match (self.cadence.step, self.drawn_step) {
-            (Some(step), Some(index)) => {
-                let next = u32::try_from(index + 1).unwrap_or(u32::MAX);
-                Some(end.min(burst.start.saturating_add(step.saturating_mul(next))))
-            }
-            _ => Some(end),
-        }
+        self.active
+            .as_ref()
+            .map(|burst| burst.start.saturating_add(burst.length))
+            .or(self.next_start)
     }
 
     /// Drops the scheduled and running bursts but keeps a pinned preview,
@@ -752,7 +747,7 @@ mod tests {
     fn glints_are_small_runs_and_crosses_on_the_surface_row() {
         let mut seen = 0;
         for step in 0..60 {
-            let (glints, _) = glints_at(2_000 + step * 125, [0.0, 1.0], 1.0);
+            let (glints, _) = glints_at(2_000 + step * 150, [0.0, 1.0], 1.0);
             seen += glints.len();
             assert!(glints.len() <= GLINT_SLOTS * GLINT_MAX_TEXELS);
             for g in &glints {
@@ -774,9 +769,9 @@ mod tests {
     fn a_glint_pattern_is_fixed_by_its_seed_and_step() {
         let (a, _) = glints_at(3_000, [0.0, 1.0], 1.0);
         // Within one step the pattern doesn't change.
-        let (b, _) = glints_at(3_000 + 100, [0.0, 1.0], 1.0);
+        let (b, _) = glints_at(3_000 + 120, [0.0, 1.0], 1.0);
         assert_eq!(a, b);
-        let (c, _) = glints_at(3_000 + 125, [0.0, 1.0], 1.0);
+        let (c, _) = glints_at(3_000 + 150, [0.0, 1.0], 1.0);
         assert_ne!(a, c);
     }
 
@@ -784,7 +779,7 @@ mod tests {
     fn a_higher_sun_makes_more_glints_and_the_night_none() {
         let count = |direction, daylight| -> usize {
             (0..160)
-                .map(|step| glints_at(2_000 + step * 125, direction, daylight).1)
+                .map(|step| glints_at(2_000 + step * 150, direction, daylight).1)
                 .sum()
         };
         let overhead = count([0.0, 1.0], 1.0);
@@ -798,50 +793,45 @@ mod tests {
     }
 
     #[test]
-    fn a_settled_glint_burst_draws_one_frame_a_step_and_then_sleeps() {
+    fn a_glint_burst_asks_for_a_frame_a_step_and_then_nothing() {
         let mut glints = Beams::seeded_glints(5);
+        let tick = Duration::from_millis(50);
         let now = Duration::from_secs(10);
         assert_eq!(glints.advance(now, true, true), (false, false));
         let start = glints.wake_at().unwrap();
         assert!((40..=120).contains(&start.checked_sub(now).unwrap().as_secs()));
-        assert_eq!(
-            glints.advance(start, true, false),
-            (true, false),
-            "first step"
-        );
-        let end = {
-            let mut frames = 1;
-            let mut t = start;
-            let end = loop {
-                let wake = glints.wake_at().unwrap();
-                assert!(wake > t, "a step wake lies ahead");
-                t = wake;
-                match glints.advance(t, true, false) {
-                    (true, false) => frames += 1,
-                    (false, true) => break t,
-                    other => panic!("{other:?}"),
+        // Sim-tick calls before the start ask for nothing.
+        let mut t = now;
+        while t + tick < start {
+            t += tick;
+            assert_eq!(glints.advance(t, true, true), (false, false));
+        }
+        // From the start, one frame per step at 20 Hz calls, then a clearing frame.
+        let (mut frames, mut expired) = (0_u64, 0);
+        let mut first = None;
+        while expired == 0 {
+            t += tick;
+            match glints.advance(t, true, true) {
+                (true, false) => {
+                    frames += 1;
+                    first.get_or_insert(t);
                 }
-            };
-            let seconds = end.checked_sub(start).unwrap().as_secs();
-            assert!((6..=12).contains(&seconds));
-            // Eight frames a second at most, never the frame cap.
-            assert_eq!(frames, seconds * 8, "one a step");
-            end
-        };
+                (false, true) => expired += 1,
+                (false, false) => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        let seconds = t.checked_sub(first.unwrap()).unwrap().as_secs_f64();
+        assert!((6.0..=12.5).contains(&seconds), "{seconds} s");
+        // A step is three ticks, so a third of the calls ask.
+        let calls = (seconds / 0.05).round();
+        let frames_f = f64::from(u32::try_from(frames).unwrap());
         assert!(
-            (40..=120).contains(
-                &glints
-                    .wake_at()
-                    .unwrap()
-                    .checked_sub(end)
-                    .unwrap()
-                    .as_secs()
-            )
+            (frames_f - calls / 3.0).abs() <= 2.0,
+            "{frames} of {calls} calls"
         );
-        // Calls between wakes draw nothing and request nothing.
-        assert_eq!(
-            glints.advance(end + Duration::from_secs(1), true, false),
-            (false, false)
-        );
+        assert!((40..=120).contains(&glints.wake_at().unwrap().checked_sub(t).unwrap().as_secs()));
+        // Then nothing until the next start.
+        assert_eq!(glints.advance(t + tick, true, true), (false, false));
     }
 }
