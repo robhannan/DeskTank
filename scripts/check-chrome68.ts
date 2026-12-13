@@ -234,6 +234,40 @@ try {
     if (share > 0.005) throw new Error(`the ${scene} scene doesn't match the native reference`);
   }
 
+  // The beam pipeline is created on the first visible shaft. Force it
+  // over empty water and verify that SwiftShader really draws it.
+  const beamClip = { width: 320, height: 192 };
+  const beamScene = "ticks = 0\n[world]\nwidth = 80\nheight = 48\nwater_level = 1.0";
+  await cdp.eval(`window.desktank.loadScene(${JSON.stringify(beamScene)}, 7, ${beamClip.width}, ${beamClip.height})`);
+  const unlit = decodePng(await cdp.screenshot("beam-unlit", beamClip)).rgba;
+  await cdp.eval(`
+    new Promise(function (resolve) {
+      var tank = window.desktank.tank;
+      var drawn = tank.framesDrawn();
+      tank.setRunning(true);
+      tank.updateLocalTime(720);
+      tank.setLightBeamPreview(7, 6500);
+      function draw(now) {
+        if (tank.framesDrawn() === drawn) {
+          tank.updateLocalTime(720);
+          tank.frame(now);
+        }
+        if (tank.framesDrawn() !== drawn) resolve();
+        else requestAnimationFrame(draw);
+      }
+      requestAnimationFrame(draw);
+    })
+  `);
+  const lit = decodePng(await cdp.screenshot("beam-lit", beamClip)).rgba;
+  const beamError = await cdp.eval<string>(statusText);
+  if (beamError) throw new Error(`the beam pipeline failed: ${beamError}`);
+  let litPixels = 0;
+  for (let i = 0; i < lit.length; i += 4) {
+    if (lit[i] > unlit[i] + 3) litPixels++;
+  }
+  if (litPixels < 100) throw new Error("the beam didn't light the water");
+  console.log(`beam: ${litPixels} pixels lightened`);
+
   // Exercise a real banded pour and the lazily created building pass.
   const clip = { width: 320, height: 192 };
   const empty = "ticks = 0\n[world]\nwidth = 80\nheight = 48\nwater_level = 1.0";

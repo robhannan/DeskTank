@@ -1870,8 +1870,9 @@ impl ApplicationHandler<Wake> for App {
         let Some(s) = self.state.as_mut() else { return };
         // Not every platform sends an event for minimising, so ask.
         s.hidden.minimised = s.window.is_minimized() == Some(true);
-        let on_battery = matches!(self.power.signals().source, PowerSource::Battery { .. });
-        s.tank.set_on_battery(on_battery);
+        let signals = self.power.signals();
+        s.tank
+            .set_on_battery(matches!(signals.source, PowerSource::Battery { .. }));
         let decision = s.decision(&self.settings.power, &self.power, self.user_paused);
         s.tank
             .set_hidden(matches!(decision, PowerDecision::Pause(_)));
@@ -1928,7 +1929,17 @@ impl ApplicationHandler<Wake> for App {
         }
         if matches!(decision, PowerDecision::Pause(_)) {
             // Paused: world time stops and only events wake the loop.
+            // Clear any shafts still on a visible surface with one draw.
             s.tank.pause();
+            if s.tank.light_beams_drawn()
+                && s.surface_visible()
+                && !signals.display_asleep
+                && (!signals.session_locked || self.settings.power.allow_over_lock)
+                && let Err(e) = s.tank.draw(&s.gpu, &s.surface)
+            {
+                self.error = Some(e.into());
+                event_loop.exit();
+            }
             event_loop.set_control_flow(ControlFlow::Wait);
             return;
         }

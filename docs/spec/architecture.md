@@ -111,12 +111,16 @@ directory for custom materials and species is a stretch goal.
   pane tint before conversion to linear colour, so they match the separate
   pane draw on encoded targets. Clear panes skip the blend.
   Water is opaque in wallpaper mode and transparent or tinted in overlay
-  mode.
+  mode. In daylight an occasional draw adds one to three shafts with dust
+  motes, using the lightmap's visibility to cut them off at shadows. OLED
+  and transparent overlay modes omit the effect.
 - **Frame pacing**: no continuous redraw. The loop sleeps until the next
   frame deadline at the target fps (`ControlFlow::WaitUntil`, or a
   calloop timer), and a frame is only requested when a surface is
   visible. When every surface is hidden, the loop waits on OS events
-  only (§6.2).
+  only (§6.2). Sunlight shafts last 10–20 seconds, use the normal frame cap
+  and add no draws during their 2–6 minute gaps. The host clock schedules
+  each burst. Hidden or paused tanks skip them.
 - **Screensaver hosts** are separate processes started by the OS, each
   with its own wgpu device and its own budget (§6.1). They take tank
   ownership through the handover in §2.6.
