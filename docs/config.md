@@ -13,8 +13,8 @@ Set `DESKTANK_CONFIG_DIR` to use another directory.
 A missing file or omitted key uses its default. Saves apply within a second
 while the window is running. An invalid file logs an error to stderr and
 keeps the last good settings, or uses defaults at startup. Explicit
-`--sway`, `--sway-on-battery`, `--easy-mode`, `--creature-cap` and
-`--catch-up`, `--oled` and `--ecosystem-mode` flags take precedence. Use
+`--sway`, `--sway-on-battery`, `--easy-mode`, `--creature-cap`, `--catch-up`,
+`--oled`, `--lighting` and `--ecosystem-mode` flags take precedence. Use
 `--catch-up=false` or `--oled=false` to turn one off when the file enables it.
 
 ```toml
@@ -58,6 +58,8 @@ exclude_from_capture = true
 # so an OLED panel switches those pixels off. Creatures, plants, ground and
 # bubbles draw as usual. The click-through overlay ignores it.
 oled = false
+# "solar" sweeps with the day, "fixed" lights from the upper left, "off" restores flat lighting.
+lighting = "solar"
 # UI size: how big the palette, the species and inspect cards and the
 # magnifier's bezel are, separate from the tank's pixel scale. "small",
 # "normal", "large" or "extra-large": a whole-number step of the usual scale

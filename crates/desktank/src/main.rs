@@ -168,6 +168,9 @@ struct WindowArgs {
     /// it off when the config file enables it).
     #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "true")]
     oled: Option<bool>,
+    /// Directional lighting mode: off, fixed or solar.
+    #[arg(long, value_parser = parse_lighting)]
+    lighting: Option<desktank_render::Lighting>,
     /// Draw the centimetre ruler overlay along the bottom and left edges
     /// (`U` toggles it in the window).
     #[arg(long)]
@@ -244,6 +247,9 @@ struct CaptureArgs {
     /// OLED mode: true black water, air and letterbox.
     #[arg(long)]
     oled: bool,
+    /// Directional lighting mode: off, fixed or solar.
+    #[arg(long, default_value = "solar", value_parser = parse_lighting)]
+    lighting: desktank_render::Lighting,
     /// Draw the centimetre ruler overlay along the bottom and left edges.
     #[arg(long)]
     ruler: bool,
@@ -288,6 +294,10 @@ impl Command {
     }
 }
 
+fn parse_lighting(name: &str) -> Result<desktank_render::Lighting, &'static str> {
+    desktank_render::Lighting::from_name(name).ok_or("expected off, fixed or solar")
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match &cli.command {
@@ -318,6 +328,7 @@ fn main() -> ExitCode {
                 latitude: args.latitude,
                 longitude: args.longitude,
                 oled: args.oled,
+                lighting: args.lighting,
                 plants: config::Plants {
                     sway: args.plant_sway.sway,
                     sway_on_battery: args.plant_sway.sway_on_battery,
@@ -357,6 +368,7 @@ fn main() -> ExitCode {
             field: args.field,
             sway: args.sway,
             oled: args.oled,
+            lighting: args.lighting,
             ruler: args.ruler,
             split_grid: args.split_grid,
             out: args.out.clone(),

@@ -35,6 +35,8 @@ internal object Native {
     const val PENDING_PRESET = "pending_preset"
     const val EASY_MODE = "easy_mode"
     const val OLED = "oled"
+    const val LIGHTING = "lighting"
+    const val DEFAULT_LIGHTING = "solar"
     const val FIELD_OVERLAY = "field_overlay"
     const val RULER = "ruler"
     /** The HUD's UI size step: 0 small, 1 normal (the default), 2 large, 3 extra large. */
@@ -91,6 +93,11 @@ internal object Native {
         setOled(id, prefs.getBoolean(OLED, false))
     }
 
+    /** Sends the saved lighting mode to the shared render thread. */
+    fun applyLighting(context: Context, id: Long) {
+        setLighting(id, preferences(context).getString(LIGHTING, DEFAULT_LIGHTING) ?: DEFAULT_LIGHTING)
+    }
+
     /** The saved UI size step; anything out of range reads as normal. */
     fun uiSize(context: Context): Int =
         preferences(context).getInt(UI_SIZE, UI_SIZE_NORMAL).takeIf { it in 0 until UI_SIZE_STEPS } ?: UI_SIZE_NORMAL
@@ -130,6 +137,7 @@ internal object Native {
         if (!initialized) return
         when (key) {
             OLED -> applyOled(context, 0)
+            LIGHTING -> applyLighting(context, 0)
             UI_SIZE -> applyUiSize(context, 0)
             EASY_MODE -> applyEasyMode(context, 0)
             FIELD_OVERLAY, RULER -> applyDebugOverlays(context, id)
@@ -193,6 +201,8 @@ internal object Native {
             }
         })
     }
+
+    @JvmStatic private external fun setLighting(id: Long, name: String)
 
     @JvmStatic private external fun setOled(id: Long, enabled: Boolean)
 

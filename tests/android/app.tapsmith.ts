@@ -480,6 +480,9 @@ test("Settings opens from the palette's gear slot and its toggles persist", asyn
   await key("DPAD_DOWN", "DPAD_DOWN", "DPAD_DOWN", "ENTER");
   await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<boolean name="easy_mode" value="false"');
 
+  // Lighting sits between Easy mode and OLED mode and starts on Solar sweep, so one press moves it to Fixed.
+  await key("DPAD_DOWN", "DPAD_CENTER");
+  await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<string name="lighting">fixed</string>');
   await key("DPAD_DOWN", "DPAD_CENTER");
   await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<boolean name="oled" value="true"');
   await key("DPAD_DOWN", "DPAD_CENTER", "DPAD_DOWN", "DPAD_CENTER");

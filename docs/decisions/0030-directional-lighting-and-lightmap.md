@@ -8,12 +8,12 @@ the tank's fragment shaders.
 
 **Why a lightmap, not inline raymarching.** `desktank-render` targets WebGL2
 downlevel limits (no compute shaders or storage buffers; 16 sampled textures
-per stage, 12 currently used) and must fit inside Chromium 68 SwiftShader's
+per stage, 14 used before the lightmap) and must fit inside Chromium 68 SwiftShader's
 4096-register cap (D26) and Windows DX12 FXC's shader limits. `fs_ground` has
 only ~160 statements of headroom, so per-pixel shadow marching inside the grid
 or sprite shaders is ruled out. Instead, lighting is precomputed into one
 quarter-resolution `RGBA8Unorm` texture (`160×90` on a `640×360` grid, ~58 KiB)
-bound at `@binding(13)` and read with a single bilinear lookup in `grid_post`
+bound at `@binding(15)` and read with a single bilinear lookup in `grid_post`
 and `fs_sprite` (before blinker night-glow, leaving the HUD untouched).
 
 **Channels and lamp readiness.** Rather than storing a one-channel sun shadow
@@ -22,10 +22,15 @@ visibility in `a` (usable for future caustics or local shading):
 
 - **Phase 1 (directional daylight):** `rgb = ambient + directional * visibility`,
   computed by a CPU sheared top-to-bottom opacity sweep using each material's
-  existing `opacity_of`, water absorption and algae coat density. Rebuilding
-  `160×90` texels on CPU takes ~20–40 µs and runs only when cells change or
-  the light direction steps, adding no GPU render pass (important on SwiftShader
-  and Android TV's Mali-G31) and zero work on settled frames.
+  existing `opacity_of`, water absorption and algae coat density. The renderer
+  refreshes opacity for dirty cell blocks and when the coat plane changes.
+  It runs the sweep after those edits, a light direction step, or a change
+  to the active build layer.
+  The lightmap adds no GPU render pass (important on SwiftShader and Android
+  TV's Mali-G31) and no work on settled frames. The exposed face of the bed
+  takes its RGB lighting from the surface above it, so shadows are visible
+  across the depth of the sand. Underlying cells still stop the rays and
+  retain their direct-light visibility in alpha.
 - **Phase 2 (future placed lamps):** Each active lamp device accumulates its
   shadowed cone (`lamp.colour * cone_falloff * visibility`) into the same
   `RGBA8Unorm` lightmap. Whether a tank has zero lamps or several, the fragment
@@ -38,7 +43,8 @@ optional solar sweep stay **render-only**, matching `daylight::tint`:
 lighting or sweeping the sun across the day never wakes chunks, changes plant
 or algae ecology, or alters save hashes. When solar sweep is enabled, the light
 angle steps in coarse quantized buckets derived from `DaylightSchedule` so a
-settled tank does not redraw continuously. Future placed lamp devices live in
+settled tank does not redraw continuously. Solar sweep is the default. Fixed
+angle uses a steady light from the upper left, and Off keeps the flat tint. Future placed lamp devices live in
 `desktank-sim` as deterministic world state and will feed both `FieldKind::Light`
 (at 1/8 resolution, sharing the same 2D opacity-sweep math) and the renderer's
 lightmap (at 1/4 resolution), so plant growth and rendered lamp cones match.

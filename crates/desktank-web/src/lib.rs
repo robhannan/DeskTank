@@ -1472,6 +1472,14 @@ impl WebTank {
         self.tank.set_oled(enabled);
     }
 
+    /// Sets the render-only lighting preference: `off`, `fixed`, or `solar`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setLighting))]
+    pub fn set_lighting(&mut self, name: &str) {
+        if let Some(lighting) = desktank_render::Lighting::from_name(name) {
+            self.tank.set_lighting(lighting);
+        }
+    }
+
     /// Whether OLED mode is on.
     #[must_use]
     pub fn oled(&self) -> bool {

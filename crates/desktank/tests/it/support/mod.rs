@@ -103,6 +103,8 @@ pub struct Diff {
     pub total: usize,
     /// Largest ΔE2000 seen.
     pub max: f64,
+    /// Index of the pixel with the largest ΔE2000 (0 when the images match).
+    pub worst: usize,
 }
 
 impl Diff {
@@ -112,15 +114,24 @@ impl Diff {
     }
 }
 
-/// Compares RGBA8 images pixel by pixel (alpha ignored).
-pub fn compare(a: &[u8], b: &[u8], threshold: f64) -> Diff {
+/// Compares RGBA8 images pixel by pixel (alpha ignored). A pixel counts as
+/// over when its ΔE2000 exceeds `threshold` and some channel differs by more
+/// than `slack` levels, so `slack` of 0 is a plain ΔE threshold.
+pub fn compare(a: &[u8], b: &[u8], threshold: f64, slack: u8) -> Diff {
     assert_eq!(a.len(), b.len(), "image sizes differ");
     let mut diff = Diff {
         over: 0,
         total: a.len() / 4,
         max: 0.0,
+        worst: 0,
     };
-    for (p, q) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0) {
+    for (i, (p, q)) in a
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<4>().0)
+        .enumerate()
+    {
         if p[..3] == q[..3] {
             continue;
         }
@@ -128,8 +139,12 @@ pub fn compare(a: &[u8], b: &[u8], threshold: f64) -> Diff {
             srgb_to_lab([p[0], p[1], p[2]]),
             srgb_to_lab([q[0], q[1], q[2]]),
         );
-        diff.max = diff.max.max(de);
-        if de > threshold {
+        if de > diff.max {
+            diff.max = de;
+            diff.worst = i;
+        }
+        let steps = p[..3].iter().zip(&q[..3]).map(|(p, q)| p.abs_diff(*q));
+        if de > threshold && steps.max().is_some_and(|step| step > slack) {
             diff.over += 1;
         }
     }

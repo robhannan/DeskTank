@@ -38,6 +38,8 @@ pub struct Options {
     pub sway: bool,
     /// OLED mode: true black water, air and letterbox.
     pub oled: bool,
+    /// Lighting mode for the captured frames.
+    pub lighting: desktank_render::Lighting,
     /// Draw the centimetre ruler overlay.
     pub ruler: bool,
     /// Draw with the split grid ([`GpuOptions::split_grid`]).
@@ -80,6 +82,7 @@ pub fn run(opts: &Options) -> anyhow::Result<()> {
     tank.set_field_overlay(opts.field);
     tank.set_sway(opts.sway);
     tank.set_oled(opts.oled);
+    tank.set_lighting(opts.lighting);
     tank.set_ruler(opts.ruler);
     if let Some(minute) = opts.time {
         tank.set_time_of_day(minute);

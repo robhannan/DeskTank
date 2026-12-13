@@ -146,16 +146,18 @@ pub fn shade(variant: u8) -> usize {
     }
 }
 
-/// Which material IDs the shader draws as a stone variety (dragon stone,
-/// Seiryu): the split grid draws those in their own pass, skipped while none
-/// shows.
+/// Materials painted by the split grid's ground detail draw, skipped while
+/// none of these materials shows.
 #[must_use]
-pub fn variety_stones(materials: &MaterialTable) -> [bool; SIDE] {
+pub fn ground_details(materials: &MaterialTable) -> [bool; SIDE] {
     let mut out = [false; SIDE];
     for m in materials.iter() {
         out[usize::from(m.id.0)] = matches!(
             GroundStyle::for_material(m),
-            GroundStyle::DragonStone | GroundStyle::Seiryu
+            GroundStyle::DragonStone
+                | GroundStyle::Seiryu
+                | GroundStyle::Driftwood
+                | GroundStyle::Gravel
         );
     }
     out

@@ -59,6 +59,11 @@ internal class TankSettings(
         "light" to R.string.field_light,
         "flow" to R.string.field_flow,
     )
+    private val lightingModes = listOf(
+        Native.DEFAULT_LIGHTING to R.string.lighting_solar,
+        "fixed" to R.string.lighting_fixed,
+        "off" to R.string.lighting_off,
+    )
     private val uiSizeLabels = listOf(
         R.string.ui_size_small, R.string.ui_size_normal, R.string.ui_size_large, R.string.ui_size_extra_large,
     )
@@ -165,6 +170,11 @@ internal class TankSettings(
                         val next = stepIndex(backendIndex(), step, backendValues.size)
                         prefs.edit().putString(Native.BACKEND, backendValues[next]).apply()
                     }
+                    Native.LIGHTING -> if (confirmation == null) {
+                        val next = stepIndex(lightingIndex(), step, lightingModes.size)
+                        prefs.edit().putString(Native.LIGHTING, lightingModes[next].first).apply()
+                        Native.applyLivePreference(activity, token, key)
+                    }
                     Native.FIELD_OVERLAY -> if (confirmation == null) {
                         val next = stepIndex(fieldIndex(), step, fieldOverlays.size)
                         prefs.edit().putString(Native.FIELD_OVERLAY, fieldOverlays[next].first).apply()
@@ -243,6 +253,10 @@ internal class TankSettings(
     private fun scaleLabel(value: Int) =
         if (value == 0) activity.getString(R.string.auto) else activity.getString(R.string.scale_factor, value)
 
+    private fun lightingIndex() =
+        lightingModes.indexOfFirst { it.first == prefs.getString(Native.LIGHTING, Native.DEFAULT_LIGHTING) }
+            .coerceAtLeast(0)
+
     private fun backendIndex() = backendValues.indexOf(prefs.getString(Native.BACKEND, "auto")).coerceAtLeast(0)
 
     private fun fieldIndex(): Int {
@@ -310,6 +324,7 @@ internal class TankSettings(
         row("choice", Native.BACKEND, R.string.backend, activity.getString(backendLabels[backendIndex()]))
         row("text", "backend_restart", R.string.backend_restart)
         toggle(Native.EASY_MODE, R.string.easy_mode, prefs, false)
+        row("choice", Native.LIGHTING, R.string.lighting, activity.getString(lightingModes[lightingIndex()].second))
         toggle(Native.OLED, R.string.oled_mode, prefs, false)
         row("heading", "screensaver", R.string.screensaver)
         toggle(DeskTankDream.KEY_TOUR, R.string.screensaver_tour, dreamPrefs, true)

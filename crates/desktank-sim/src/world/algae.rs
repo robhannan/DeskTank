@@ -60,6 +60,7 @@ pub(super) struct Algae {
     pub(super) glass_by_variety: [usize; 16],
     by_field: Vec<u8>,
     coat_version: u64,
+    coat_density_versions: Vec<u64>,
     glass_version: u64,
 }
 
@@ -79,6 +80,7 @@ impl Algae {
             glass_by_variety: [0; 16],
             by_field: vec![0; fw * fh],
             coat_version: 0,
+            coat_density_versions: vec![0; fw * fh],
             glass_version: 0,
         }
     }
@@ -189,6 +191,30 @@ impl World {
     #[must_use]
     pub fn coat_version(&self) -> u64 {
         self.algae.coat_version
+    }
+
+    /// Field blocks whose coat density changed after `version`. A reader
+    /// keeps its own version, so skipped frames and multiple readers see
+    /// every change. Variety-only changes leave light attenuation alone.
+    pub fn changed_coat_density(&self, version: u64) -> impl Iterator<Item = crate::Rect> + '_ {
+        let current = self.algae.coat_version;
+        let age = current.wrapping_sub(version);
+        let columns = self.width.div_ceil(FIELD_SCALE);
+        self.algae
+            .coat_density_versions
+            .iter()
+            .enumerate()
+            .filter(move |&(_, &last)| current.wrapping_sub(last) < age)
+            .map(move |(i, _)| {
+                let x0 = i % columns * FIELD_SCALE;
+                let y0 = i / columns * FIELD_SCALE;
+                crate::Rect {
+                    x0,
+                    y0,
+                    x1: (x0 + FIELD_SCALE).min(self.width),
+                    y1: (y0 + FIELD_SCALE).min(self.height),
+                }
+            })
     }
 
     /// Changes whenever a glass density changes.
@@ -357,6 +383,9 @@ impl World {
             }
         }
         self.algae.coat_version = self.algae.coat_version.wrapping_add(1);
+        if (old & DENSITY_MASK) != (value & DENSITY_MASK) {
+            self.algae.coat_density_versions[field] = self.algae.coat_version;
+        }
         self.mark_film_light_dirty(field);
     }
 

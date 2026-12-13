@@ -424,6 +424,30 @@ fn coat_is_cleared_on_overwrite_and_reduces_light_below_it() {
     assert!(w.set_cell(16, 16, retired).is_err());
 }
 
+#[test]
+fn changed_coat_density_names_each_block_changed_since_a_version() {
+    let mut w = tank(13);
+    fill(&mut w, "rock", (16, 16, 24, 17));
+    fill(&mut w, "rock", (40, 40, 41, 41));
+    for x in 16..24 {
+        assert!(w.set_algae_coat(x, 16, 7));
+    }
+    let blocks = |w: &World, version| -> Vec<(usize, usize, usize, usize)> {
+        w.changed_coat_density(version)
+            .map(|r| (r.x0, r.y0, r.x1, r.y1))
+            .collect::<Vec<_>>()
+    };
+    let seen = w.coat_version();
+    assert_eq!(blocks(&w, seen), []);
+    // Each reader's own version picks out what changed since it looked.
+    assert!(w.set_algae_coat(17, 16, 3));
+    let middle = w.coat_version();
+    assert!(w.set_algae_coat(40, 40, 9));
+    assert_eq!(blocks(&w, seen), [(16, 16, 24, 24), (40, 40, 48, 48)]);
+    assert_eq!(blocks(&w, middle), [(40, 40, 48, 48)]);
+    assert_eq!(blocks(&w, w.coat_version()), []);
+}
+
 fn film_total(w: &World) -> usize {
     let sum = |layer: &[u8]| layer.iter().map(|&v| usize::from(v & 15)).sum::<usize>();
     sum(w.coat())

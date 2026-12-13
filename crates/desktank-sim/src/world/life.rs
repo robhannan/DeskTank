@@ -530,6 +530,13 @@ impl World {
         self.life.version
     }
 
+    /// The light field's material opacity (0–255) and water absorption flag.
+    #[must_use]
+    pub fn material_light_attenuation(&self, material: MaterialId) -> (u8, bool) {
+        let id = usize::from(material.0);
+        (self.life.opacity_of[id], self.life.flags[id] & WATERY != 0)
+    }
+
     /// The 2D current per field cell, `[vx, vy]` in cells per second (`+x`
     /// rightwards, `+y` downwards), row-major like a [`Field`].
     #[must_use]

@@ -492,6 +492,7 @@ mod macos {
         if !synced {
             tank.set_daylight_schedule(DaylightSchedule::FIXED);
         }
+        tank.set_lighting(settings.display.lighting);
         tank.set_sway(settings.plants.sway);
         tank.set_allow_sway_on_battery(settings.plants.sway_on_battery);
         tank.set_overlay_water_alpha(Some(settings.overlay.tint));

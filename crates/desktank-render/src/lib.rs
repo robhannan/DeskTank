@@ -9,7 +9,7 @@
 //!
 //! The renderer stays within wgpu's WebGL2 downlevel limits (SPEC §3.5): no
 //! compute shaders, no storage buffers, `R8Unorm` / `Rgba8Unorm` textures
-//! read with `textureLoad` (nearest by construction; fourteen textures per
+//! read with `textureLoad` (with one bilinear lightmap; fifteen textures per
 //! stage, under WebGL2's 16), and a device created
 //! with [`wgpu::Limits::downlevel_webgl2_defaults`].
 //!
@@ -27,6 +27,7 @@ mod hud;
 mod icons;
 mod inspect;
 mod layout;
+mod lighting;
 mod needs;
 mod offscreen;
 mod ornaments;
@@ -61,6 +62,7 @@ pub use hud::{
 pub use icons::{FACE_SIDE, morph_face, palette_face};
 pub use inspect::{InspectPage, Inspected, ScreenRect};
 pub use layout::{Layout, even_scale};
+pub use lighting::{Lighting, Sun};
 pub use offscreen::CaptureError;
 pub use pacing::FrameRequest;
 pub use renderer::{Building, FrontBands};

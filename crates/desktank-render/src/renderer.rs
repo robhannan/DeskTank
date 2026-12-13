@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use desktank_sim::{FieldKind, Part, World};
+use desktank_sim::{Cell, FieldKind, Part, Rect, World};
 
 use crate::algae;
 use crate::camera::ViewRect;
@@ -15,6 +15,7 @@ use crate::card::{self, CardLayout};
 use crate::grid::{self, DirtyRects};
 use crate::hud::{BrushPreview, Magnifier, MagnifierLayout, PaletteLayout};
 use crate::layout::{Layout, even_scale};
+use crate::lighting::{self, Lightmap, Sun};
 use crate::plants::{self, PlantTints};
 use crate::post::{Offscreen, Post};
 use crate::ruler;
@@ -128,10 +129,10 @@ pub struct Overlay {
 /// Darkening of water at the floor relative to the surface.
 const DEPTH_DIM: f32 = 0.5;
 
-/// Size of the `View` uniform block in `tank.wgsl`, in bytes (288 base, the
+/// Size of the `View` uniform block in `tank.wgsl`, in bytes (304 base, the
 /// epiphyte boxes and 16 ripple vec4s).
 const VIEW_BYTES: u64 =
-    288 + (EPIPHYTE_BOXES as u64) * 16 + (desktank_sim::MAX_DEVICES as u64) * 16;
+    304 + (EPIPHYTE_BOXES as u64) * 16 + (desktank_sim::MAX_DEVICES as u64) * 16;
 /// How many boxes the shader tests a pixel against for epiphyte art: the
 /// bounds of the epiphyte plants, merged down to this many.
 const EPIPHYTE_BOXES: usize = 4;
@@ -185,6 +186,10 @@ pub struct Renderer {
     band_scratch: Vec<u8>,
     depth_scratch: Vec<u8>,
     algae: AlgaeTextures,
+    lightmap: Lightmap,
+    light_texture: wgpu::Texture,
+    light_sampler: wgpu::Sampler,
+    light_dir: [f32; 2],
     /// Each plant's base cell when its bands were last uploaded, and the
     /// plants version then: a stem plant's leaf bands follow its base
     /// column, which can move without its leaf cells changing.
@@ -235,10 +240,10 @@ pub struct Renderer {
     /// the runner and floating leaf parts, for the shader's plant shapes
     /// (-1 if missing).
     plant_parts: [f32; 8],
-    /// Material ids drawn as stone varieties (`palette::variety_stones`).
-    variety_stones: [bool; palette::SIDE],
-    /// Whether any cell holds one, as of the last upload that changed cells.
-    stone_varieties_visible: bool,
+    /// Material ids drawn in the split grid's ground detail draw.
+    ground_details: [bool; palette::SIDE],
+    /// Bounds of the split grid's detail art, including the visible bed cover.
+    ground_detail_bounds: Option<DetailBounds>,
     /// Advanced building as of the last frame (the split grid draws
     /// `fs_building_ground` while it is on).
     building: Option<Building>,
@@ -303,6 +308,15 @@ impl Renderer {
         let hud = create_hud(d);
         let (fields, flow, fields_size) = create_fields(d, world);
         let algae = AlgaeTextures::new(gpu, grid, fields_size, world);
+        let light_size = lighting::size(grid);
+        let light_texture =
+            create_grid_texture(d, "lightmap", light_size, wgpu::TextureFormat::Rgba8Unorm);
+        let light_sampler = d.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("lightmap bilinear"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         let atlas = Atlas::build(world.species(), world.device_kinds());
         let atlas_texture = create_atlas(gpu, &atlas);
         let instances = d.create_buffer(&wgpu::BufferDescriptor {
@@ -329,9 +343,11 @@ impl Renderer {
             &algae.look_atlas,
             &ornaments,
             &ornament_art,
+            &light_texture,
         ];
-        let bind_group = create_bind_group(d, &bind_layout, &view_buffer, textures);
-        let lens_bind_group = create_bind_group(d, &bind_layout, &lens_view_buffer, textures);
+        let bind_group = create_bind_group(d, &bind_layout, &view_buffer, textures, &light_sampler);
+        let lens_bind_group =
+            create_bind_group(d, &bind_layout, &lens_view_buffer, textures, &light_sampler);
         let (pipelines, [lens_frame, front_film, ruler], shader, pipeline_layout) =
             create_pipelines(gpu, &bind_layout, format);
         Self {
@@ -360,6 +376,10 @@ impl Renderer {
             band_scratch: Vec::new(),
             depth_scratch: Vec::new(),
             algae,
+            lightmap: Lightmap::new(light_size),
+            light_texture,
+            light_sampler,
+            light_dir: [1.0; 2],
             plant_bases: BTreeMap::new(),
             bases_version: None,
             epiphyte_areas: Vec::new(),
@@ -381,8 +401,8 @@ impl Renderer {
             plants,
             plant_tints,
             plant_parts,
-            variety_stones: palette::variety_stones(world.materials()),
-            stone_varieties_visible: false,
+            ground_details: palette::ground_details(world.materials()),
+            ground_detail_bounds: gpu.split_grid.then(|| DetailBounds::new(grid)),
             building: None,
             plant_area: None,
             wide_blades: false,
@@ -414,6 +434,7 @@ impl Renderer {
         self.fields_version = None;
         self.flow_version = None;
         self.algae.coat_version = None;
+        self.lightmap.invalidate();
         self.algae.glass_version = None;
         self.plant_tints.invalidate();
         self.instance_bytes.clear();
@@ -434,6 +455,13 @@ impl Renderer {
         self.bands =
             create_grid_texture(d, "depth bands", self.grid, wgpu::TextureFormat::Rgba8Unorm);
         (self.fields, self.flow, self.fields_size) = create_fields(d, world);
+        let light_size = lighting::size(self.grid);
+        self.lightmap = Lightmap::new(light_size);
+        if let Some(bounds) = &mut self.ground_detail_bounds {
+            *bounds = DetailBounds::new(self.grid);
+        }
+        self.light_texture =
+            create_grid_texture(d, "lightmap", light_size, wgpu::TextureFormat::Rgba8Unorm);
         [self.algae.coat, self.algae.glass] =
             AlgaeTextures::textures(d, self.grid, self.fields_size);
         let textures = [
@@ -451,16 +479,47 @@ impl Renderer {
             &self.algae.look_atlas,
             &self.ornaments,
             &self.ornament_art,
+            &self.light_texture,
         ];
-        self.bind_group = create_bind_group(d, &self.bind_layout, &self.view_buffer, textures);
-        self.lens_bind_group =
-            create_bind_group(d, &self.bind_layout, &self.lens_view_buffer, textures);
+        self.bind_group = create_bind_group(
+            d,
+            &self.bind_layout,
+            &self.view_buffer,
+            textures,
+            &self.light_sampler,
+        );
+        self.lens_bind_group = create_bind_group(
+            d,
+            &self.bind_layout,
+            &self.lens_view_buffer,
+            textures,
+            &self.light_sampler,
+        );
         if let Some(camera) = &mut self.camera {
-            camera.overlay_bind_group =
-                create_bind_group(d, &self.bind_layout, &camera.overlay_view_buffer, textures);
+            camera.overlay_bind_group = create_bind_group(
+                d,
+                &self.bind_layout,
+                &camera.overlay_view_buffer,
+                textures,
+                &self.light_sampler,
+            );
         }
         self.algae.set_looks(gpu, world);
         self.reset_world();
+    }
+
+    fn upload_lightmap(&mut self, gpu: &Gpu, world: &World, sun: Option<Sun>) {
+        if let Some(pixels) = self.lightmap.update(world, sun) {
+            let (width, height) = lighting::size(self.grid);
+            let area = desktank_sim::Rect {
+                x0: 0,
+                y0: 0,
+                x1: width as usize,
+                y1: height as usize,
+            };
+            write_rect(gpu, &self.light_texture, area, pixels, 4);
+            self.light_dir = sun.map_or([1.0; 2], Sun::direction);
+        }
     }
 
     /// Uploads the packed coat and glass planes when their shared version changes.
@@ -568,7 +627,19 @@ impl Renderer {
 
     /// Copies the waiting dirty rectangles (or the whole grid) into the cell
     /// texture, and their plant, rigid and substrate cells' depth into the band texture.
-    pub fn upload(&mut self, gpu: &Gpu, world: &World, dirty: &mut DirtyRects) {
+    #[allow(clippy::too_many_lines)] // Cell, band and lightmap uploads share the dirty rectangles.
+    pub fn upload(
+        &mut self,
+        gpu: &Gpu,
+        world: &World,
+        dirty: &mut DirtyRects,
+        sun: Option<Sun>,
+        building: Option<Building>,
+    ) {
+        let build_band = building.map_or(0, |b| b.band);
+        if sun.is_some() {
+            self.lightmap.set_build_band(build_band);
+        }
         let width = world.width();
         let full = desktank_sim::Rect {
             x0: 0,
@@ -579,9 +650,6 @@ impl Renderer {
         let cells = world.cells();
         self.upload_ornament_poses(gpu, world, dirty);
         if !dirty.is_empty() {
-            // Cells changed: look for variety stones again (stops at the first).
-            let stones = &self.variety_stones;
-            self.stone_varieties_visible = cells.iter().any(|c| stones[usize::from(c.material.0)]);
             let species = world.plant_species();
             self.epiphyte_areas = merge_boxes(
                 world
@@ -613,6 +681,9 @@ impl Renderer {
         let (ornament_materials, ornament_slots) = (&self.ornament_materials, &self.ornament_slots);
         dirty.take(|r| {
             let r = r.unwrap_or(full);
+            if sun.is_some() {
+                self.lightmap.dirty_cells(world, r);
+            }
             grid::pack(
                 cells,
                 width,
@@ -632,6 +703,9 @@ impl Renderer {
             write_rect(gpu, texture, r, scratch, grid::TEXEL_BYTES);
             let band_rect = grid::band_rect(world, r);
             grid::pack_bands(world, band_rect, depths, band_scratch);
+            if let Some(bounds) = &mut self.ground_detail_bounds {
+                bounds.update(cells, band_rect, band_scratch, &self.ground_details);
+            }
             write_rect(gpu, bands, band_rect, band_scratch, grid::TEXEL_BYTES);
         });
         // Floaters drift without any plant changing, so look every frame.
@@ -662,10 +736,20 @@ impl Renderer {
                 };
                 if old.is_some_and(|b| b != p.base) && !r.is_empty() {
                     grid::pack_bands(world, r, depths, band_scratch);
+                    if let Some(bounds) = &mut self.ground_detail_bounds {
+                        bounds.update(cells, r, band_scratch, &self.ground_details);
+                    }
                     write_rect(gpu, bands, r, band_scratch, grid::TEXEL_BYTES);
+                    if sun.is_some() && build_band != 0 {
+                        self.lightmap.dirty_cells(world, r);
+                    }
                 }
             }
         }
+        if let Some(bounds) = &mut self.ground_detail_bounds {
+            bounds.finish();
+        }
+        self.upload_lightmap(gpu, world, sun);
     }
 
     /// Gives each posed ornament body a pose slot (keeping it while the body
@@ -1085,6 +1169,11 @@ impl Renderer {
         .chain(Building::uniform(building))
         .chain(ripple_slots.into_iter().flatten())
         .chain(epiphyte_boxes.into_iter().flatten())
+        .chain(self.light_dir)
+        .chain([
+            1.0 / (self.light_texture.width() * lighting::SCALE) as f32,
+            1.0 / (self.light_texture.height() * lighting::SCALE) as f32,
+        ])
         .flat_map(f32::to_le_bytes)
         .collect()
     }
@@ -1230,7 +1319,8 @@ impl Renderer {
                 &self.bind_group,
                 layout.scale,
                 front_pass,
-                PlantPasses::Within(self.plant_pixels(layout, size)),
+                ViewBounds::Within(self.plant_pixels(layout, size)),
+                ViewBounds::Within(self.detail_pixels(layout, size)),
             );
             if let Some(min_px) = overlay.ruler {
                 // Only the edge strips are shaded; the rest of the tank is untouched.
@@ -1276,7 +1366,8 @@ impl Renderer {
                 &self.bind_group,
                 source_layout.scale,
                 front_pass,
-                PlantPasses::Within(self.plant_pixels(source_layout, source_size)),
+                ViewBounds::Within(self.plant_pixels(source_layout, source_size)),
+                ViewBounds::Within(self.detail_pixels(source_layout, source_size)),
             );
         }
         // Where the view puts the grid, for the overlay's brush outline.
@@ -1343,6 +1434,7 @@ impl Renderer {
                 &self.bind_layout,
                 &overlay_view_buffer,
                 self.bound_textures(),
+                &self.light_sampler,
             );
             let overlay_pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("camera overlay"),
@@ -1391,7 +1483,7 @@ impl Renderer {
     }
 
     /// The textures every bind group binds, in binding order from 1.
-    fn bound_textures(&self) -> [&wgpu::Texture; 14] {
+    fn bound_textures(&self) -> [&wgpu::Texture; 15] {
         [
             &self.cells,
             &self.palette,
@@ -1407,6 +1499,7 @@ impl Renderer {
             &self.algae.look_atlas,
             &self.ornaments,
             &self.ornament_art,
+            &self.light_texture,
         ]
     }
 
@@ -1423,7 +1516,8 @@ impl Renderer {
             &self.lens_bind_group,
             ml.scale,
             front_pass,
-            PlantPasses::Everywhere,
+            ViewBounds::Everywhere,
+            ViewBounds::Everywhere,
         );
         if ml.frame_size.0 > 0 && ml.frame_size.1 > 0 {
             pass.set_scissor_rect(
@@ -1440,36 +1534,13 @@ impl Renderer {
     /// The pixels the plants cover in a view at `layout` into a target of
     /// `size`, with a margin for leaves swaying out of their cells; none if
     /// there are no plants (or none on screen).
-    fn plant_pixels(&self, layout: Layout, size: (u32, u32)) -> Option<PlantRect> {
-        let area = self.plant_area?;
-        let scale = i64::from(layout.scale);
-        let to_px = |cell: usize, origin: i64, limit: u32| {
-            let cell = i64::try_from(cell).unwrap_or(i64::MAX / 4);
-            (origin + cell * scale).clamp(0, i64::from(limit))
-        };
-        let (x0, y0) = (
-            to_px(
-                area.x0.saturating_sub(PLANT_MARGIN),
-                layout.offset.0,
-                size.0,
-            ),
-            to_px(
-                area.y0.saturating_sub(PLANT_MARGIN),
-                layout.offset.1,
-                size.1,
-            ),
-        );
-        let (x1, y1) = (
-            to_px(area.x1 + PLANT_MARGIN, layout.offset.0, size.0),
-            to_px(area.y1 + PLANT_MARGIN, layout.offset.1, size.1),
-        );
-        (x1 > x0 && y1 > y0).then(|| PlantRect {
-            x: u32::try_from(x0).unwrap_or(0),
-            y: u32::try_from(y0).unwrap_or(0),
-            w: u32::try_from(x1 - x0).unwrap_or(0),
-            h: u32::try_from(y1 - y0).unwrap_or(0),
-            target: size,
-        })
+    fn plant_pixels(&self, layout: Layout, size: (u32, u32)) -> Option<ViewPixels> {
+        area_pixels(self.plant_area?, layout, size, PLANT_MARGIN)
+    }
+
+    fn detail_pixels(&self, layout: Layout, size: (u32, u32)) -> Option<ViewPixels> {
+        // A plant texel can show its neighbour's ground, one cell away.
+        area_pixels(self.ground_detail_bounds.as_ref()?.area?, layout, size, 1)
     }
 
     /// Draws the grid and creature sprites with `bind_group`.
@@ -1479,7 +1550,8 @@ impl Renderer {
         bind_group: &wgpu::BindGroup,
         scale: u32,
         front_pass: bool,
-        plants: PlantPasses,
+        plants: ViewBounds,
+        details: ViewBounds,
     ) {
         let pipelines = &self.pipelines;
         pass.set_bind_group(0, bind_group, &[]);
@@ -1489,8 +1561,8 @@ impl Renderer {
             // the rectangle round the plants.
             let plant_pass = i > 0;
             let scissor = match (plant_pass, plants) {
-                (true, PlantPasses::Within(None)) => continue,
-                (true, PlantPasses::Within(Some(r))) => Some(r),
+                (true, ViewBounds::Within(None)) => continue,
+                (true, ViewBounds::Within(Some(r))) => Some(r),
                 _ => None,
             };
             if let Some(r) = scissor {
@@ -1502,12 +1574,14 @@ impl Renderer {
                 pass.set_scissor_rect(0, 0, r.target.0, r.target.1);
             }
             if i == 0 {
-                if let Some(stone) = &pipelines.stone_varieties
-                    && self.stone_varieties_visible
+                if let Some(detail) = &pipelines.ground_detail
                     && scale >= 2
                 {
-                    pass.set_pipeline(stone);
-                    pass.draw(0..3, 0..1);
+                    let has_detail = self
+                        .ground_detail_bounds
+                        .as_ref()
+                        .is_some_and(|b| b.area.is_some());
+                    details.draw(pass, detail, has_detail);
                 }
                 if let Some(building) = &pipelines.building_ground
                     && self.building.is_some()
@@ -1533,21 +1607,7 @@ impl Renderer {
         .into_iter()
         .flatten()
         {
-            let scissor = match plants {
-                PlantPasses::Within(None) => None,
-                PlantPasses::Within(Some(r)) => Some(Some(r)),
-                PlantPasses::Everywhere => Some(None),
-            };
-            if let Some(scissor) = scissor {
-                if let Some(r) = scissor {
-                    pass.set_scissor_rect(r.x, r.y, r.w, r.h);
-                }
-                pass.set_pipeline(p);
-                pass.draw(0..3, 0..1);
-                if let Some(r) = scissor {
-                    pass.set_scissor_rect(0, 0, r.target.0, r.target.1);
-                }
-            }
+            plants.draw(pass, p, true);
         }
         if self.sprite_count > 0 {
             pass.set_vertex_buffer(0, self.instances.slice(..));
@@ -1582,9 +1642,98 @@ impl Renderer {
 /// leaf moves out of its cell, and a plant's cells all lie within its bounds.
 const PLANT_MARGIN: usize = 4;
 
+fn area_pixels(area: Rect, layout: Layout, size: (u32, u32), margin: usize) -> Option<ViewPixels> {
+    let scale = i64::from(layout.scale);
+    let to_px = |cell: usize, origin: i64, limit: u32| {
+        let cell = i64::try_from(cell).unwrap_or(i64::MAX / 4);
+        (origin + cell * scale).clamp(0, i64::from(limit))
+    };
+    let (x0, y0) = (
+        to_px(area.x0.saturating_sub(margin), layout.offset.0, size.0),
+        to_px(area.y0.saturating_sub(margin), layout.offset.1, size.1),
+    );
+    let (x1, y1) = (
+        to_px(area.x1 + margin, layout.offset.0, size.0),
+        to_px(area.y1 + margin, layout.offset.1, size.1),
+    );
+    (x1 > x0 && y1 > y0).then(|| ViewPixels {
+        x: u32::try_from(x0).unwrap_or(0),
+        y: u32::try_from(y0).unwrap_or(0),
+        w: u32::try_from(x1 - x0).unwrap_or(0),
+        h: u32::try_from(y1 - y0).unwrap_or(0),
+        target: size,
+    })
+}
+
+/// Per-cell coverage and per-row bounds for the split terrain detail draw.
+#[derive(Debug)]
+struct DetailBounds {
+    width: usize,
+    coverage: Vec<bool>,
+    rows: Vec<Rect>,
+    area: Option<Rect>,
+    changed: bool,
+}
+
+impl DetailBounds {
+    fn new((width, height): (u32, u32)) -> Self {
+        let (width, height) = (width as usize, height as usize);
+        Self {
+            width,
+            coverage: vec![false; width * height],
+            rows: vec![Rect::EMPTY; height],
+            area: None,
+            changed: false,
+        }
+    }
+
+    /// Mirrors the material selected by `visual_ground_texel`, including
+    /// gravel projected across a buried rigid run by the band packer.
+    fn update(&mut self, cells: &[Cell], area: Rect, bands: &[u8], detail: &[bool; palette::SIDE]) {
+        let span = area.x1 - area.x0;
+        for (y, packed) in (area.y0..area.y1).zip(bands.chunks_exact(span * grid::TEXEL_BYTES)) {
+            let start = y * self.width;
+            let source = &cells[start + area.x0..start + area.x1];
+            let row = &mut self.coverage[start..start + self.width];
+            let mut changed = false;
+            for ((visible, c), band) in row[area.x0..area.x1]
+                .iter_mut()
+                .zip(source)
+                .zip(packed.as_chunks::<{ grid::TEXEL_BYTES }>().0)
+            {
+                let material = if band[3] == 0 { c.material.0 } else { band[1] };
+                let show = detail[usize::from(material)];
+                changed |= *visible != show;
+                *visible = show;
+            }
+            if changed {
+                self.changed = true;
+                self.rows[y] = row.iter().position(|&v| v).map_or(Rect::EMPTY, |x0| Rect {
+                    x0,
+                    y0: y,
+                    x1: row.iter().rposition(|&v| v).map_or(x0, |x| x + 1),
+                    y1: y + 1,
+                });
+            }
+        }
+    }
+
+    fn finish(&mut self) {
+        if self.changed {
+            self.area = self
+                .rows
+                .iter()
+                .copied()
+                .filter(|r| !r.is_empty())
+                .reduce(Rect::union);
+            self.changed = false;
+        }
+    }
+}
+
 /// A pixel rectangle in a target of `target` pixels.
 #[derive(Clone, Copy, Debug)]
-struct PlantRect {
+struct ViewPixels {
     x: u32,
     y: u32,
     w: u32,
@@ -1594,11 +1743,29 @@ struct PlantRect {
 
 /// Where the split grid's plant passes draw.
 #[derive(Clone, Copy, Debug)]
-enum PlantPasses {
+enum ViewBounds {
     /// Over the whole view (the lens, whose layout differs from the tank's).
     Everywhere,
     /// Within the plants' rectangle, or not at all with no plants.
-    Within(Option<PlantRect>),
+    Within(Option<ViewPixels>),
+}
+
+impl ViewBounds {
+    fn draw(self, pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline, visible: bool) {
+        let clip = match self {
+            Self::Within(Some(rect)) => Some(rect),
+            Self::Everywhere if visible => None,
+            _ => return,
+        };
+        if let Some(r) = clip {
+            pass.set_scissor_rect(r.x, r.y, r.w, r.h);
+        }
+        pass.set_pipeline(pipeline);
+        pass.draw(0..3, 0..1);
+        if let Some(r) = clip {
+            pass.set_scissor_rect(0, 0, r.target.0, r.target.1);
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -2043,7 +2210,7 @@ fn create_fields(d: &wgpu::Device, world: &World) -> (wgpu::Texture, wgpu::Textu
     (texture, flow, size)
 }
 
-/// The shared view and fourteen textures.
+/// The shared view, fifteen textures and one filtering sampler.
 fn create_bind_layout(d: &wgpu::Device) -> wgpu::BindGroupLayout {
     let texture_entry = |binding, filterable| wgpu::BindGroupLayoutEntry {
         binding,
@@ -2083,16 +2250,24 @@ fn create_bind_layout(d: &wgpu::Device) -> wgpu::BindGroupLayout {
             texture_entry(12, false),
             texture_entry(13, false),
             texture_entry(14, false),
+            texture_entry(15, true),
+            wgpu::BindGroupLayoutEntry {
+                binding: 16,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
         ],
     })
 }
 
-/// The bind group: `view` at binding 0, then `textures` at 1–14.
+/// The view at 0, textures at 1–15, and the lightmap sampler at 16.
 fn create_bind_group(
     d: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     view: &wgpu::Buffer,
-    textures: [&wgpu::Texture; 14],
+    textures: [&wgpu::Texture; 15],
+    light_sampler: &wgpu::Sampler,
 ) -> wgpu::BindGroup {
     let views = textures.map(|t| t.create_view(&wgpu::TextureViewDescriptor::default()));
     let mut entries = vec![wgpu::BindGroupEntry {
@@ -2105,6 +2280,10 @@ fn create_bind_group(
             resource: wgpu::BindingResource::TextureView(v),
         });
     }
+    entries.push(wgpu::BindGroupEntry {
+        binding: 16,
+        resource: wgpu::BindingResource::Sampler(light_sampler),
+    });
     d.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("tank"),
         layout,
@@ -2195,10 +2374,10 @@ fn create_hud(d: &wgpu::Device) -> wgpu::Texture {
 #[derive(Debug)]
 struct Pipelines {
     grid: Vec<wgpu::RenderPipeline>,
-    /// The split grid's dragon stone and Seiryu (`fs_stone_varieties`), drawn over what
+    /// The split grid's detailed hardscape and gravel, drawn over what
     /// `fs_ground` leaves of them (it discards those texels) and before the algae and
     /// plants, only at scale 2 and up and while a cell holds one.
-    stone_varieties: Option<wgpu::RenderPipeline>,
+    ground_detail: Option<wgpu::RenderPipeline>,
     /// The split grid's algae over the ground (`fs_ground_film`), drawn after `fs_ground`
     /// only while a coat or a rear or side film shows.
     ground_film: Option<wgpu::RenderPipeline>,
@@ -2234,7 +2413,7 @@ const FILM_BLEND: wgpu::BlendState = wgpu::BlendState {
 };
 
 /// The grid's fragment entry points: `fs_main`, or with the split grid
-/// `fs_ground` and then the plant passes, which blend over it (`fs_stone_varieties`
+/// `fs_ground` and then the plant passes, which blend over it (`fs_ground_detail`
 /// and `fs_ground_film` draw between them while they have something to draw).
 const GRID_ENTRIES: &[&str] = &["fs_main"];
 const SPLIT_GRID_ENTRIES: &[&str] = &["fs_ground", "fs_stems", "fs_leaves"];
@@ -2373,9 +2552,9 @@ fn create_pipelines(
                 pipeline(&format!("tank {entry}"), entry, blend, &constants)
             })
             .collect(),
-        stone_varieties: gpu
+        ground_detail: gpu
             .split_grid
-            .then(|| pipeline("tank fs_stone_varieties", "fs_stone_varieties", None, &[])),
+            .then(|| pipeline("tank fs_ground_detail", "fs_ground_detail", None, &[])),
         ground_film: gpu.split_grid.then(|| {
             pipeline(
                 "tank fs_ground_film",
@@ -2458,8 +2637,58 @@ fn side(n: usize) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Layout, UPLOAD_BYTES, cover_source_layout, merge_boxes, upload_strips};
-    use desktank_sim::Rect;
+    use super::{
+        DetailBounds, Layout, UPLOAD_BYTES, cover_source_layout, merge_boxes, upload_strips,
+    };
+    use crate::{grid, palette};
+    use desktank_sim::{Brush, MaterialTable, Rect, World, WorldConfig};
+
+    /// The ground detail draw is limited to the gravel and the wood, and
+    /// shrinks again once they are gone.
+    #[test]
+    fn detail_bounds_follow_the_cells_that_use_the_detail_draw() {
+        let mut world = World::new(
+            WorldConfig {
+                width: 64,
+                height: 48,
+                seed: 1,
+                water_level: 1.0,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        let details = palette::ground_details(world.materials());
+        let [sand, gravel] = ["sand", "gravel"].map(|name| world.materials().id(name).unwrap());
+        let full = Rect {
+            x0: 0,
+            y0: 0,
+            x1: 64,
+            y1: 48,
+        };
+        let mut bounds = DetailBounds::new((64, 48));
+        let (mut depths, mut packed) = (Vec::new(), Vec::new());
+        let mut update = |world: &World, r: Rect| {
+            grid::pack_bands(world, r, &mut depths, &mut packed);
+            bounds.update(world.cells(), r, &packed, &details);
+            bounds.finish();
+            bounds.area
+        };
+        let rect = |x0, y0, x1, y1| Rect { x0, y0, x1, y1 };
+        world
+            .fill_rect(rect(0, 40, 64, 48), sand, Brush::Replace)
+            .unwrap();
+        assert_eq!(update(&world, full), None, "sand needs no detail");
+        let patch = rect(20, 42, 30, 45);
+        world.fill_rect(patch, gravel, Brush::Replace).unwrap();
+        assert_eq!(update(&world, patch), Some(patch));
+        let more = rect(40, 46, 44, 48);
+        world.fill_rect(more, gravel, Brush::Replace).unwrap();
+        assert_eq!(update(&world, more), Some(rect(20, 42, 44, 48)));
+        world.fill_rect(patch, sand, Brush::Replace).unwrap();
+        assert_eq!(update(&world, patch), Some(more));
+        world.fill_rect(more, sand, Brush::Replace).unwrap();
+        assert_eq!(update(&world, more), None);
+    }
 
     /// The atlas uploads in strips that cover it once, each within the
     /// staging budget that the Android emulator survives.
