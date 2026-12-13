@@ -1733,6 +1733,252 @@ fn shafts_and_motes_stop_below_an_opaque_lightmap_caster() {
     }
 }
 
+/// A sand bed under 0.9 of water, with a rock slab over its left half.
+fn bed_under_a_slab(width: usize) -> Tank {
+    let materials = MaterialTable::builtin().unwrap();
+    let (sand, stone) = (materials.id("sand").unwrap(), materials.id("rock").unwrap());
+    let mut world = World::new(
+        WorldConfig {
+            width,
+            height: 32,
+            seed: 7,
+            water_level: 0.9,
+        },
+        materials,
+    )
+    .unwrap();
+    let rect = |x0, y0, x1, y1| desktank_sim::Rect { x0, y0, x1, y1 };
+    world
+        .fill_rect(rect(0, 24, width, 32), sand, Brush::Replace)
+        .unwrap();
+    world
+        .fill_rect(rect(0, 6, width / 2 + 10, 14), stone, Brush::Replace)
+        .unwrap();
+    // Anchor the slab so world time doesn't drop it onto the sand.
+    let slab = world.body_at(1, 6).unwrap();
+    world.set_anchored(slab, true);
+    Tank::new(world, TankConfig::default())
+}
+
+/// A way to switch off the light effects, named for its failure message.
+type Gate = (&'static str, fn(&mut Tank));
+
+/// One world-time step of the caustic pattern, in 20 Hz ticks.
+const CAUSTIC_STEP_TICKS: u32 = 10;
+
+fn mean_rgb(img: &[u8], width: u32, x: (u32, u32), y: (u32, u32)) -> [f64; 3] {
+    let mut sum = [0.0; 3];
+    let mut n = 0.0;
+    for row in y.0..y.1 {
+        for col in x.0..x.1 {
+            let i = ((row * width + col) * 4) as usize;
+            for c in 0..3 {
+                sum[c] += f64::from(img[i + c]);
+            }
+            n += 1.0;
+        }
+    }
+    sum.map(|s| s / n)
+}
+
+#[test]
+fn caustics_ripple_on_lit_ground_tops_and_stop_in_shadow_at_night_and_in_oled() {
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let (width, scale) = (120_u32, 4);
+    let size = (width * scale, 32 * scale);
+    for split in [false, true] {
+        let Some(gpu) = gpu_with(GpuOptions {
+            split_grid: Some(split),
+            ..GpuOptions::default()
+        }) else {
+            continue;
+        };
+        // Renders the bed, then a step of world time later, and returns
+        // where (in cells) the two pictures differ.
+        let moved = |setup: &dyn Fn(&mut Tank)| -> Vec<(u32, u32)> {
+            let mut tank = bed_under_a_slab(width as usize);
+            tank.set_time_of_day(720);
+            setup(&mut tank);
+            let before = render_sized(gpu, &mut tank, format, size);
+            for _ in 0..CAUSTIC_STEP_TICKS {
+                tank.step();
+            }
+            let after = render_sized(gpu, &mut tank, format, size);
+            let mut cells = Vec::new();
+            for (i, (a, b)) in before.chunks(4).zip(after.chunks(4)).enumerate() {
+                if a != b {
+                    let i = u32::try_from(i).unwrap();
+                    let (x, y) = (i % size.0, i / size.0);
+                    cells.push((x / scale, y / scale));
+                }
+            }
+            cells.dedup();
+            cells
+        };
+        let noon = moved(&|_| {});
+        assert!(
+            noon.len() > 40,
+            "the pattern moves on the sand: {}",
+            noon.len()
+        );
+        let tops = |y: u32| (6..10).contains(&y) || (24..28).contains(&y);
+        assert!(
+            noon.iter().all(|&(_, y)| tops(y)),
+            "only the tops of the slab and the bed ripple: {:?}",
+            noon.iter().find(|&&(_, y)| !tops(y))
+        );
+        assert!(
+            noon.iter().any(|&(_, y)| y < 14),
+            "the slab's top ripples too"
+        );
+        assert!(
+            noon.iter().any(|&(x, _)| x >= 80),
+            "lit sand ripples away from the slab"
+        );
+        assert!(
+            noon.iter().all(|&(x, y)| y < 14 || !(2..58).contains(&x)),
+            "the slab's shadow keeps its sand still: {:?}",
+            noon.iter().find(|&&(x, y)| y >= 14 && (2..58).contains(&x))
+        );
+
+        // No pattern at night, with lighting off, in OLED or on the overlay,
+        // and with the tank hidden.
+        let gated: [Gate; 5] = [
+            ("night", |tank| tank.set_time_of_day(0)),
+            ("lighting off", |tank| tank.set_lighting(Lighting::Off)),
+            ("OLED", |tank| tank.set_oled(true)),
+            ("overlay", |tank| tank.set_overlay_water_alpha(Some(0.8))),
+            ("hidden", |tank| tank.set_hidden(true)),
+        ];
+        for (name, setup) in gated {
+            let cells = moved(&setup);
+            assert!(cells.is_empty(), "{name}: {} cells moved", cells.len());
+        }
+    }
+}
+
+#[test]
+fn the_grade_warms_lit_ground_at_dawn_and_cools_the_shade_and_moonlight() {
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let (width, scale) = (120_u32, 4);
+    let size = (width * scale, 32 * scale);
+    let Some(gpu) = gpu() else { return };
+    // The ratio of red to blue in the sand's lit part and in the slab's shade.
+    let chroma = |minute: u16, lighting| {
+        let mut tank = bed_under_a_slab(width as usize);
+        tank.set_lighting(lighting);
+        tank.set_time_of_day(minute);
+        let img = render_sized(gpu, &mut tank, format, size);
+        let area = |x: (u32, u32)| {
+            let [r, _, b] = mean_rgb(
+                &img,
+                size.0,
+                (x.0 * scale, x.1 * scale),
+                (28 * scale, 31 * scale),
+            );
+            r / b
+        };
+        // Shaded under the slab at every hour, and lit well away from it.
+        (area((30, 48)), area((100, 118)))
+    };
+    let (noon_shade, noon_lit) = chroma(720, Lighting::Solar);
+    let (dawn_shade, dawn_lit) = chroma(390, Lighting::Solar);
+    let (_, dawn_off) = chroma(390, Lighting::Off);
+    let (night_shade, night_lit) = chroma(0, Lighting::Solar);
+    let (_, night_off) = chroma(0, Lighting::Off);
+    eprintln!(
+        "noon {noon_shade:.3} {noon_lit:.3}, dawn {dawn_shade:.3} {dawn_lit:.3} off {dawn_off:.3}, night {night_shade:.3} {night_lit:.3} off {night_off:.3}"
+    );
+    // Warm direct light at the low sun, a bluer shade, and a bluer moon than
+    // the plain tint gives.
+    assert!(dawn_lit - dawn_shade > noon_lit - noon_shade + 0.04);
+    assert!(dawn_lit > dawn_off, "the grade adds to the tint's warmth");
+    assert!(
+        night_lit < night_off,
+        "the moon is cooler than the tint alone"
+    );
+    assert!(night_lit < noon_lit * 0.8, "night is blue");
+}
+
+#[test]
+fn glints_twinkle_on_the_surface_row_by_day_and_nowhere_else() {
+    use std::time::Duration;
+
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let (width, scale) = (160_u32, 4_u32);
+    let size = (width * scale, 32 * scale);
+    let Some(gpu) = gpu() else { return };
+    let make = || {
+        let world = World::new(
+            WorldConfig {
+                width: width as usize,
+                height: 32,
+                seed: 7,
+                water_level: 0.9,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        let mut tank = Tank::new(world, TankConfig::default());
+        tank.set_time_of_day(720);
+        tank
+    };
+    let surface = u32::try_from(make().world().surface_row()).unwrap();
+    // The fade-in's first moments show glints before the shafts have any
+    // strength to speak of, so the surface can be told from the water.
+    let differs = |a: &[u8], b: &[u8], rows: std::ops::Range<u32>| -> (usize, u8) {
+        let (lo, hi) = (
+            (rows.start * size.0 * 4) as usize,
+            (rows.end * size.0 * 4) as usize,
+        );
+        let count = a[lo..hi]
+            .iter()
+            .zip(&b[lo..hi])
+            .filter(|(x, y)| x != y)
+            .count();
+        let most = a[lo..hi]
+            .iter()
+            .zip(&b[lo..hi])
+            .map(|(x, y)| x.abs_diff(*y))
+            .max();
+        (count, most.unwrap_or(0))
+    };
+    let mut tank = make();
+    let bare = render_sized(gpu, &mut tank, format, size);
+    let mut found = None;
+    for step in 0..12 {
+        let age = Duration::from_millis(400 + step * 125);
+        tank.set_light_beam_preview(Some((7, age)));
+        let lit = render_sized(gpu, &mut tank, format, size);
+        let band = differs(&lit, &bare, (surface - 1) * scale..(surface + 2) * scale);
+        let below = differs(&lit, &bare, (surface + 3) * scale..size.1);
+        // A glint is a bright texel; the faint early shafts add a few levels.
+        if band.1 >= 100 && below.1 <= 8 {
+            found = Some(age);
+            break;
+        }
+    }
+    let age = found.expect("a twinkle on the surface row, before the shafts show");
+
+    // The same moment shows nothing at night, with lighting off, in OLED
+    // or on the overlay, or hidden.
+    let gated: [Gate; 5] = [
+        ("night", |tank| tank.set_time_of_day(0)),
+        ("lighting off", |tank| tank.set_lighting(Lighting::Off)),
+        ("OLED", |tank| tank.set_oled(true)),
+        ("overlay", |tank| tank.set_overlay_water_alpha(Some(0.8))),
+        ("hidden", |tank| tank.set_hidden(true)),
+    ];
+    for (name, gate) in gated {
+        let mut tank = make();
+        gate(&mut tank);
+        let bare = render_sized(gpu, &mut tank, format, size);
+        tank.set_light_beam_preview(Some((7, age)));
+        assert_eq!(render_sized(gpu, &mut tank, format, size), bare, "{name}");
+        assert!(!tank.light_beams_drawn(), "{name}");
+    }
+}
+
 #[test]
 fn cast_shadows_follow_water_alpha_and_the_active_build_band() {
     use desktank_render::FrontBands::{Ghost, Hide};

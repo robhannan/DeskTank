@@ -99,6 +99,8 @@ struct View {
     // Direction light travels in cell coordinates (xy); lightmap UV per cell (zw).
     // Off uses (1, 1) for the original painted bevels.
     light_dir: vec4<f32>,
+    // Caustics: strength (x; 0 hides them) and the pattern's phase in steps (y).
+    caustics: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -5562,12 +5564,14 @@ fn fs_ruler(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(out(backing).rgb, 0.62);
 }
 
-// Occasional shafts and one-art-texel motes, with their own additive draw.
-// Position and light are quantized in tank space, including in the lens.
+// Occasional shafts, one-art-texel motes and surface glints, with their own
+// additive draw. Position and light are quantized in tank space, including
+// in the lens. Motes and glints are one-texel quads: a glint is flagged in
+// `light.w` and moved by `light.x` texels sideways and `shape.z` up or down.
 struct LightBeamVertex {
     @builtin(position) pos: vec4<f32>,
     @location(0) @interpolate(flat) shape: vec4<f32>,
-    @location(1) @interpolate(flat) light: vec3<f32>,
+    @location(1) @interpolate(flat) light: vec4<f32>,
 };
 
 // Typical encoded colour of lit open water, where the shafts show.
@@ -5588,7 +5592,7 @@ fn vs_light_beams(
         select(0.0, 1.0, vertex == 2u || vertex == 3u || vertex == 5u),
     );
     let texels = beam_texels_per_cell();
-    var cell = (floor(shape.xy * texels) + uv) / texels;
+    var cell = (floor(shape.xy * texels) + uv + select(vec2<f32>(0.0), vec2<f32>(light.x, shape.z), light.w > 0.5)) / texels;
     if light.z < 0.5 {
         let depth = uv.y * shape.w;
         let width = light.x * (1.0 + 0.45 * uv.y) + 1.0 / texels;
@@ -5598,7 +5602,7 @@ fn vs_light_beams(
     var result: LightBeamVertex;
     result.pos = vec4<f32>(screen * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);
     result.shape = shape;
-    result.light = light.xyz;
+    result.light = light;
     return result;
 }
 
@@ -5606,11 +5610,19 @@ fn vs_light_beams(
 fn fs_light_beams(v: LightBeamVertex) -> @location(0) vec4<f32> {
     let texels = beam_texels_per_cell();
     let cell = (floor((v.pos.xy - view.offset) / view.scale * texels) + 0.5) / texels;
-    if cell.y < view.surface_row || any(cell < vec2<f32>(0.0)) || any(cell >= view.grid)
+    // A glint's arm may reach a texel above the surface; nothing else may.
+    let reach = select(0.0, 1.0 / texels, v.light.w > 0.5);
+    if cell.y < view.surface_row - reach || any(cell < vec2<f32>(0.0)) || any(cell >= view.grid)
         || outside_lens(v.pos.xy) || hud_at(v.pos.xy).a > 0.5 {
         discard;
     }
     var strength = 0.42;
+    var colour = vec3<f32>(1.0, 0.91, 0.71);
+    if v.light.w > 0.5 {
+        // A glint: a brighter, whiter point on the surface texel row.
+        strength = 0.85;
+        colour = vec3<f32>(1.0, 0.97, 0.88);
+    }
     if v.light.z < 0.5 {
         let depth = cell.y - v.shape.y;
         let fraction = clamp(depth / v.shape.w, 0.0, 1.0);
@@ -5626,7 +5638,75 @@ fn fs_light_beams(v: LightBeamVertex) -> @location(0) vec4<f32> {
     // `strength` is the lift in encoded space, as on the web canvas. An sRGB
     // target adds in linear light, so give it the linear amount that lifts
     // the encoded value over open water the same distance.
-    let encoded = vec3<f32>(1.0, 0.91, 0.71) * gain;
+    let encoded = colour * view.daylight.rgb * gain;
     let linear = srgb_to_linear(LIGHT_BEAM_WATER + encoded) - srgb_to_linear(LIGHT_BEAM_WATER);
     return vec4<f32>(select(encoded, linear, view.srgb_target > 0.5), 0.0);
+}
+
+const CAUSTIC_DEPTH: i32 = 4;
+
+// The ground that sunlight ripples on: the substrates, hardscape and wood.
+fn caustic_ground(style: i32) -> bool {
+    return (style >= STYLE_SAND && style <= STYLE_DRIFTWOOD)
+        || style == STYLE_DRAGON_STONE || style == STYLE_SEIRYU;
+}
+
+// A net of bright ripple lines, in cell units `q`. `t` only changes with the
+// phase step, so a settled tank holds one pattern between redraws.
+fn caustic_level(q: vec2<f32>, t: f32) -> f32 {
+    let a = sin(q.x * 1.9 + t * 0.9 + 1.4 * sin(q.y * 1.3 - t * 0.5));
+    let b = sin(q.y * 2.7 - t * 0.7 + 1.1 * sin(q.x * 1.1 + t * 0.6));
+    let v = 1.0 - abs(a + b) * 0.5;
+    return floor(pow(v, 4.0) * 3.99) / 3.0;
+}
+
+// Rippling light on the exposed tops of ground, added after the ground and
+// before the creatures. The lightmap's direct visibility keeps shadowed tops
+// dark, and `view.caustics.x` is zero when the sun is down or lighting is off.
+@fragment
+fn fs_caustics(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let grid_pos = (pos.xy - view.offset) / view.scale;
+    let at = vec2<i32>(floor(grid_pos));
+    if oled() || overlay_enabled() || outside_lens(pos.xy) || !inside(at)
+        || f32(at.y) < view.surface_row || hud_at(pos.xy).a > 0.5 {
+        discard;
+    }
+    let texel = textureLoad(cells, at, 0);
+    let flags = material_flags(texel);
+    if !caustic_ground(flags & 127) {
+        discard;
+    }
+    // Only the texels the ground is drawn in: a round stone's cell and a
+    // substrate's trimmed top are partly water.
+    let mat = i32(round(texel.r * 255.0));
+    let quarter = quarter_of(grid_pos, floor(grid_pos));
+    if select(!substrate_drawn(at, mat, quarter),
+        !rigid_drawn(at, mat, outline_of(texel), quarter, fine_scale()), (flags & 128) != 0) {
+        discard;
+    }
+    // How far below open water this cell is, up to CAUSTIC_DEPTH cells: the
+    // light dapples the top of a bed or rock and fades as it goes down.
+    var below = 0.0;
+    for (var k = 1; k <= CAUSTIC_DEPTH; k++) {
+        if is_open_fluid(at - vec2<i32>(0, k), -1) {
+            below = f32(k);
+            break;
+        }
+    }
+    if below < 0.5 {
+        discard;
+    }
+    let texels = beam_texels_per_cell();
+    let q = (floor(grid_pos * texels) + 0.5) / texels;
+    let level = caustic_level(q, view.caustics.y * 0.45);
+    // The light reaching the open cell above the face, fading down the cell.
+    let visibility = textureSampleLevel(lightmap, light_sampler, (q - vec2<f32>(0.0, below)) * view.light_dir.zw, 0.0).a;
+    let face = 1.0 - (below - 1.0 + fract(grid_pos.y)) / f32(CAUSTIC_DEPTH);
+    // Blend toward warm light on the crests and a little toward the dark
+    // water in the troughs, so the pattern reads on pale sand and dark rock.
+    let amount = view.caustics.x * face * smoothstep(0.10, 0.90, visibility);
+    let crest = level > 0.0;
+    let colour = select(vec3<f32>(0.03, 0.09, 0.17), vec3<f32>(1.0, 0.95, 0.78) * view.daylight.rgb, crest);
+    let alpha = amount * select(0.22, 0.34 + 0.6 * level, crest);
+    return vec4<f32>(out(colour).rgb, alpha);
 }
