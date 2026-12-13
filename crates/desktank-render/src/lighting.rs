@@ -190,8 +190,8 @@ impl Lightmap {
     /// Updates only the blocks intersecting the renderer's dirty cell rect.
     pub(crate) fn dirty_cells(&mut self, world: &World, area: Rect) {
         self.cells_changed = true;
-        // A changed coat version or a new world will refresh the whole plane.
-        if self.coat_version == Some(world.coat_version()) {
+        // A new world or build band refreshes the whole plane in update().
+        if self.coat_version.is_some() {
             self.refresh(world, area);
         }
     }
@@ -202,7 +202,15 @@ impl Lightmap {
         let bucket = sun.map(|sun| sun.bucket);
         let mut changed = !self.initialized || self.bucket != bucket;
         if let Some(bucket) = bucket {
-            if self.coat_version.is_none() {
+            if let Some(version) = self.coat_version {
+                // Only the blocks whose coat density moved need new inputs.
+                if version != world.coat_version() {
+                    for area in world.changed_coat_density(version) {
+                        self.refresh(world, area);
+                        changed = true;
+                    }
+                }
+            } else {
                 for id in 0..=u8::MAX {
                     let material = MaterialId(id);
                     let (opacity, watery) = world.material_light_attenuation(material);
@@ -218,8 +226,6 @@ impl Lightmap {
                         substrate,
                     };
                 }
-            }
-            if self.coat_version != Some(world.coat_version()) {
                 self.refresh(
                     world,
                     Rect {
@@ -229,9 +235,9 @@ impl Lightmap {
                         y1: world.height(),
                     },
                 );
-                self.coat_version = Some(world.coat_version());
                 changed = true;
             }
+            self.coat_version = Some(world.coat_version());
             changed |= self.cells_changed;
             if changed {
                 self.sweep(bucket, world.surface_row(), world.ecology().light.water);
@@ -555,6 +561,30 @@ mod tests {
             world.fill_rect(area, air, Brush::Replace).unwrap();
             map.invalidate();
         }
+    }
+
+    #[test]
+    fn coat_changes_refresh_only_their_blocks_and_match_a_full_refresh() {
+        let mut world = world(1.0);
+        let rock = world.materials().id("rock").unwrap();
+        for (x, y) in [(39, 39), (9, 11)] {
+            world.set_cell(x, y, rock).unwrap();
+            assert!(world.set_algae_coat(x, y, 15));
+        }
+        let mut map = Lightmap::new(size((40, 40)));
+        let sun = Some(Sun {
+            bucket: 6,
+            up: true,
+        });
+        let _ = map.update(&world, sun).unwrap();
+        let version = world.coat_version();
+        assert!(world.set_algae_coat(9, 11, 0));
+        assert!(world.set_algae_coat(39, 39, 8));
+        assert_eq!(world.changed_coat_density(version).count(), 2);
+        let incremental = map.update(&world, sun).unwrap().to_vec();
+        assert!(map.update(&world, sun).is_none());
+        map.invalidate();
+        assert_eq!(map.update(&world, sun).unwrap(), incremental);
     }
 
     #[test]
