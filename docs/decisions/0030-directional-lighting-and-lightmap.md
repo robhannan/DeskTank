@@ -69,8 +69,15 @@ them in OLED or the overlay and none touching `desktank-sim`:
 - *Grade.* The lightmap's direct and ambient colours follow the daylight tint's
   red-blue balance in four steps each way, so lit surfaces turn amber at the
   low sun while the sky-filled shade stays blue, and moonlight is a cool
-  blue-white over a bluer shade. A grade step re-colours the lightmap
-  like a sun bucket does and is no more frequent than the buckets.
+  blue-white over a bluer shade. The tone is
+  quantized to nine levels (−4 to +4), so it changes about twelve times over
+  an evening's twilight (four rising to the warm peak, eight falling through
+  neutral to night), about once every ten minutes, and the same in Fixed mode,
+  whose sun bucket never moves. That is far coarser than the daylight tint,
+  which already asks for a frame every minute of a ramp. A step re-sweeps the
+  lightmap with a new colour table and uploads it once (58 KiB at 640×360),
+  in the frame that tint change was drawing anyway, and a settled tank
+  between steps does nothing.
   At midday the grade is neutral, so lighting Off and midday are unchanged.
 - *Caustics.* A fragment-only blend pass after the ground (`fs_caustics`, on
   the shared bind layout, built on first use) draws thin, broken filaments of
