@@ -11,7 +11,7 @@ use crate::grid::DirtyRects;
 use crate::hud::{self, BrushPreview, Magnifier, Palette, PaletteLayout};
 use crate::inspect::{InspectCard, InspectPage, Inspected, ScreenRect};
 use crate::layout::Layout;
-use crate::light_beams::Beams;
+use crate::light_beams::{self, Beams};
 use crate::pacing::{FrameRequest, Pacer};
 use crate::renderer::{Building, Overlay, Renderer};
 use crate::timer::GpuTimer;
@@ -353,7 +353,7 @@ impl Tank {
         self.sway.set_flag(SWAY_HIDDEN, hidden);
         if hidden {
             self.sway.last_frame = None;
-            self.needs_frame |= self.beams.cancel();
+            self.needs_frame |= self.beams.cancel() && self.light_beams_drawn;
         } else if was && (self.sway.enabled() || self.camera_animates()) {
             // The last frame may be swayed and sway may have been turned
             // off (battery, saver) while hidden, and the camera stood still:
@@ -493,11 +493,20 @@ impl Tank {
         self.light_beams_drawn
     }
 
+    /// Whether a shaft would be visible: lit by a sun that is up with enough
+    /// daylight (the dawn and dusk ramps start almost as dark as night) over
+    /// enough water, on a visible, ordinary tank.
     fn beams_allowed(&self) -> bool {
+        let water = self.world.height().saturating_sub(self.world.surface_row());
         !self.sway.hidden()
             && !self.oled()
             && self.overlay_water_alpha.is_none()
             && self.sun.is_some_and(Sun::is_up)
+            && water >= light_beams::MIN_WATER_ROWS
+            && light_beams::daylight(daylight::tint_with_schedule(
+                self.time_of_day,
+                self.daylight_schedule,
+            )) > light_beams::MIN_DAYLIGHT
     }
 
     /// The day's lighting and rest times.
@@ -1452,7 +1461,8 @@ impl Tank {
         }
         let (beam_animates, beam_expired) =
             self.beams.advance(now, self.beams_allowed(), sim_ticks > 0);
-        self.needs_frame |= beam_expired;
+        // A burst that never drew (or already cleared) leaves nothing behind.
+        self.needs_frame |= beam_expired && self.light_beams_drawn;
         let world_wanted = self.frame_wanted();
         let sway_on = self.sway_active();
         let sway_wanted = sway_on && self.sway.frame_due(now);
@@ -1525,7 +1535,9 @@ impl Tank {
     pub fn pause(&mut self) {
         self.pacer.pause();
         self.sway.last_frame = None;
-        self.needs_frame |= self.beams.cancel() || self.light_beams_drawn;
+        // A pinned preview stays and keeps its frame; shafts of a burst clear.
+        self.beams.pause();
+        self.needs_frame |= self.light_beams_drawn && self.beams.frame().is_none();
     }
 
     /// Asks for a frame even if the world hasn't changed (resize, expose).
@@ -3637,6 +3649,7 @@ mod tests {
         let first = tank.tick(start);
         assert!(first.redraw);
         tank.mark_drawn();
+        tank.light_beams_drawn = true;
         assert_eq!(first.wake_at, start + Duration::from_secs(1) / 30);
         assert!(!tank.tick(start + Duration::from_millis(25)).redraw);
         assert!(tank.tick(first.wake_at).redraw);
@@ -3644,7 +3657,70 @@ mod tests {
         let end = tank.beams.wake_at().unwrap();
         assert!(tank.tick(end).redraw, "one frame clears the finished shaft");
         tank.mark_drawn();
+        tank.light_beams_drawn = false;
         assert_eq!(count_frames(&mut tank, end, 10), 0);
+    }
+
+    #[test]
+    fn a_finished_burst_that_drew_nothing_needs_no_clearing_frame() {
+        let mut tank = clock_tank(1.0);
+        tank.beams = Beams::seeded(7);
+        tank.tick(Duration::ZERO);
+        tank.tick(Duration::from_millis(50));
+        let start = tank.beams.wake_at().unwrap();
+        assert!(tank.tick(start).redraw);
+        tank.mark_drawn();
+        // Nothing reached the screen, as when the fade had already ended.
+        tank.light_beams_drawn = false;
+        let end = tank.beams.wake_at().unwrap();
+        assert!(!tank.tick(end).redraw, "nothing is left to clear");
+        assert_eq!(count_frames(&mut tank, end, 10), 0);
+    }
+
+    #[test]
+    fn no_burst_is_scheduled_while_its_fade_would_be_invisible() {
+        // The sun is up from the start of the dawn ramp, but the tank is
+        // still as dark as night for the first minutes of it.
+        let mut dawn = clock_tank(1.0);
+        dawn.set_lighting(Lighting::Solar);
+        dawn.set_time_of_day(daylight::DaylightSchedule::FIXED.dawn_start + 1);
+        assert!(dawn.sun().is_some_and(Sun::is_up));
+        assert!(!dawn.beams_allowed(), "dark dawn");
+        dawn.beams = Beams::seeded(3);
+        dawn.tick(Duration::ZERO);
+        dawn.tick(Duration::from_millis(50));
+        assert!(dawn.beams.wake_at().is_none(), "no burst is scheduled");
+        dawn.mark_drawn();
+        assert_eq!(count_frames(&mut dawn, Duration::from_secs(1), 600), 0);
+
+        // The same once the ramp is bright enough.
+        dawn.set_time_of_day(daylight::DaylightSchedule::FIXED.day_start);
+        assert!(dawn.beams_allowed());
+
+        // Too little water to taper a shaft through.
+        let mut world = World::new(
+            WorldConfig {
+                width: 32,
+                height: 24,
+                seed: 5,
+                water_level: 0.05,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        world.set_time_ratio(1.0);
+        let mut shallow = Tank::new(world, TankConfig::default());
+        shallow.mark_drawn();
+        assert!(
+            shallow.world().height() - shallow.world().surface_row() < light_beams::MIN_WATER_ROWS
+        );
+        assert!(!shallow.beams_allowed(), "shallow water");
+        shallow.beams = Beams::seeded(3);
+        shallow.tick(Duration::ZERO);
+        shallow.tick(Duration::from_millis(50));
+        assert!(shallow.beams.wake_at().is_none());
+        shallow.mark_drawn();
+        assert_eq!(count_frames(&mut shallow, Duration::from_secs(1), 600), 0);
     }
 
     #[test]
@@ -3665,16 +3741,35 @@ mod tests {
             let start = tank.beams.wake_at().unwrap();
             assert!(tank.tick(start).redraw);
             tank.mark_drawn();
+            // The burst reached the screen, so its removal owes a frame.
+            tank.light_beams_drawn = true;
             disable(&mut tank);
+            assert!(tank.frame_wanted(), "a frame must clear the shafts");
             let paused = start + Duration::from_millis(50);
             tank.tick(paused);
             assert!(tank.beams.frame().is_none());
             assert!(tank.beams.wake_at().is_none());
             tank.mark_drawn();
+            tank.light_beams_drawn = false;
             disable(&mut tank);
             assert!(!tank.tick(paused + Duration::from_secs(600)).redraw);
             assert!(tank.beams.wake_at().is_none());
         }
+    }
+
+    #[test]
+    fn pausing_keeps_a_pinned_preview_without_redrawing_it() {
+        let mut tank = clock_tank(1.0);
+        tank.set_light_beam_preview(Some((9, Duration::from_secs(6))));
+        tank.tick(Duration::ZERO);
+        tank.mark_drawn();
+        tank.light_beams_drawn = true;
+        tank.pause();
+        assert!(tank.beams.frame().is_some());
+        assert!(!tank.frame_wanted());
+        assert!(!tank.tick(Duration::from_secs(60)).redraw);
+        tank.pause();
+        assert!(tank.beams.frame().is_some());
     }
 
     #[test]

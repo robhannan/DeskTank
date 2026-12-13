@@ -1449,7 +1449,7 @@ impl Renderer {
             self.grid,
             surface_row,
             self.light_dir,
-            1.0 - desktank_sim::daylight::darkness(daylight),
+            crate::light_beams::daylight(daylight),
             &mut bytes,
         );
         if count > 0 {

@@ -10,10 +10,20 @@ const GAP_CHOICES: usize = 241;
 const MIN_LENGTH: u64 = 10;
 const LENGTH_CHOICES: usize = 11;
 const PREVIEW_LENGTH: Duration = Duration::from_secs(16);
+/// Below this daylight (0 at night, 1 by day) the shafts are too faint to
+/// see, so none are scheduled or drawn.
+pub(crate) const MIN_DAYLIGHT: f32 = 0.1;
+/// Shafts need this many water rows to taper and fade over.
+pub(crate) const MIN_WATER_ROWS: usize = 2;
 const MAX_BEAMS: usize = 3;
 const MOTES_PER_BEAM: usize = 24;
 pub(super) const INSTANCE_BYTES: usize = 8 * size_of::<f32>();
 pub(super) const BUFFER_BYTES: usize = MAX_BEAMS * (1 + MOTES_PER_BEAM) * INSTANCE_BYTES;
+
+/// How much daylight reaches the tank under a daylight `tint`.
+pub(crate) fn daylight(tint: [f32; 3]) -> f32 {
+    1.0 - desktank_sim::daylight::darkness(tint)
+}
 
 #[derive(Debug)]
 struct Burst {
@@ -121,11 +131,18 @@ impl Beams {
             .or(self.next_start)
     }
 
-    pub(crate) fn cancel(&mut self) -> bool {
+    /// Drops the scheduled and running bursts but keeps a pinned preview,
+    /// which holds one still sample and costs nothing while paused. Returns
+    /// whether a burst's frame was dropped.
+    pub(crate) fn pause(&mut self) -> bool {
         self.next_start = None;
         self.active = None;
+        self.frame.take().is_some()
+    }
+
+    pub(crate) fn cancel(&mut self) -> bool {
         let was_preview = self.preview.take().is_some();
-        self.frame.take().is_some() || was_preview
+        self.pause() || was_preview
     }
 
     pub(crate) fn set_preview(&mut self, preview: Option<(u64, Duration)>) -> bool {
@@ -403,5 +420,133 @@ mod tests {
                 (120..=360).contains(&beams.wake_at().unwrap().checked_sub(end).unwrap().as_secs())
             );
         }
+    }
+
+    type Instance = [f32; 8];
+
+    fn sample(
+        seed: u64,
+        age: u64,
+        grid: (u32, u32),
+        surface: usize,
+        direction: [f32; 2],
+        daylight: f32,
+    ) -> Vec<Instance> {
+        let frame = BeamFrame {
+            seed,
+            age: Duration::from_millis(age),
+            length: Duration::from_secs(16),
+        };
+        let mut bytes = [0; BUFFER_BYTES];
+        let count = frame.instances(grid, surface, direction, daylight, &mut bytes) as usize;
+        assert!(count * INSTANCE_BYTES <= BUFFER_BYTES, "{count} instances");
+        bytes
+            .as_chunks::<INSTANCE_BYTES>()
+            .0
+            .iter()
+            .take(count)
+            .map(|chunk| {
+                let mut instance = [0.0; 8];
+                for (x, raw) in instance.iter_mut().zip(chunk.as_chunks::<4>().0) {
+                    *x = f32::from_le_bytes(*raw);
+                }
+                instance
+            })
+            .collect()
+    }
+
+    /// Every combination of grids, slopes, seeds and ages the shafts see.
+    fn samples() -> impl Iterator<Item = (Vec<Instance>, (u32, u32), usize, [f32; 2])> {
+        let grids = [(16, 24, 6), (24, 400, 20), (400, 24, 6), (120, 90, 10)];
+        let directions = [[2.0, 1.0], [-2.0, 1.0], [0.5, 1.0], [0.0, 1.0], [-1.0, 1.0]];
+        grids.into_iter().flat_map(move |(w, h, surface)| {
+            directions.into_iter().flat_map(move |direction| {
+                (0..40_u64).flat_map(move |seed| {
+                    (0..=16_000).step_by(1_300).map(move |age| {
+                        let found = sample(seed, age, (w, h), surface, direction, 1.0);
+                        (found, (w, h), surface, direction)
+                    })
+                })
+            })
+        })
+    }
+
+    #[test]
+    fn instances_stay_within_the_buffer_and_are_finite() {
+        let mut most = 0;
+        for (found, ..) in samples() {
+            most = most.max(found.len());
+            assert!(found.iter().flatten().all(|x| x.is_finite()));
+        }
+        assert_eq!(most, MAX_BEAMS * (1 + MOTES_PER_BEAM), "the buffer is full");
+    }
+
+    #[test]
+    #[allow(clippy::cast_precision_loss)] // small test grids
+    fn shafts_are_valid_at_steep_slopes_on_narrow_and_tall_grids() {
+        for (found, (width, height), surface, direction) in samples() {
+            let slope = direction[0] / direction[1];
+            let water = (height as usize - surface) as f32;
+            let shafts: Vec<_> = found.iter().filter(|i| i[6] < 0.5).collect();
+            if found.is_empty() {
+                continue;
+            }
+            assert!((1..=MAX_BEAMS).contains(&shafts.len()));
+            for [x, y, slant, length, half_width, gain, ..] in shafts.into_iter().copied() {
+                assert_eq!(y, surface as f32, "shafts start at the surface");
+                assert!(
+                    length > 0.0 && length <= water,
+                    "length {length} of {water}"
+                );
+                assert!(
+                    (2.0..=25.0).contains(&half_width),
+                    "half width {half_width}"
+                );
+                assert!((0.0..=1.0).contains(&gain), "gain {gain}");
+                assert!((slant - slope).abs() <= 0.025 + 1e-5, "slant {slant}");
+                // The top edge stays near the tank: its drift and sway are
+                // bounded, and the span keeps leaning shafts on the grid.
+                let margin = 2.5 + 0.4 * 16.0 + half_width;
+                assert!(
+                    (-margin..=width as f32 + margin).contains(&x),
+                    "top at {x} on a {width} wide grid, slope {slope}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[allow(clippy::cast_precision_loss)] // small test grids
+    fn motes_stay_inside_their_shaft() {
+        for (found, grid, ..) in samples() {
+            let shafts: Vec<_> = found.iter().filter(|i| i[6] < 0.5).collect();
+            let motes: Vec<_> = found.iter().filter(|i| i[6] > 0.5).collect();
+            assert_eq!(motes.len(), shafts.len() * MOTES_PER_BEAM);
+            for (shaft, motes) in shafts.iter().zip(motes.chunks(MOTES_PER_BEAM)) {
+                let [x, y, slant, length, half_width, ..] = **shaft;
+                for &&[mx, my, _, _, _, brightness, ..] in motes {
+                    assert!(brightness >= 0.0);
+                    if brightness == 0.0 {
+                        continue;
+                    }
+                    let depth = my - y;
+                    assert!((0.0..=length).contains(&depth), "depth {depth} of {length}");
+                    // The shaft widens by 45% over its length, as drawn.
+                    let width = half_width * (1.0 + 0.45 * depth / length);
+                    let across = (mx - x - slant * depth).abs();
+                    assert!(across <= 0.81 * width + 1e-3, "{across} outside {width}");
+                    assert!(my < grid.1 as f32 && mx.is_finite());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_is_written_without_daylight_or_enough_water() {
+        let written =
+            |grid, surface, daylight| sample(1, 5_000, grid, surface, [0.0, 1.0], daylight).len();
+        assert_eq!(written((64, 48), 10, 0.0), 0, "no daylight");
+        assert_eq!(written((64, 12), 11, 1.0), 0, "one row of water");
+        assert!(written((64, 12), 10, 1.0) > 0, "two rows of water");
     }
 }
