@@ -1874,8 +1874,17 @@ impl ApplicationHandler<Wake> for App {
         s.tank
             .set_on_battery(matches!(signals.source, PowerSource::Battery { .. }));
         let decision = s.decision(&self.settings.power, &self.power, self.user_paused);
-        s.tank
-            .set_hidden(matches!(decision, PowerDecision::Pause(_)));
+        let paused = matches!(decision, PowerDecision::Pause(_));
+        // Shafts still on a visible surface get one clearing draw. It runs
+        // before the tank is hidden so the plants keep their swayed pose.
+        let clear_beams = paused
+            && s.tank.light_beams_drawn()
+            && s.surface_visible()
+            && !signals.display_asleep
+            && (!signals.session_locked || self.settings.power.allow_over_lock);
+        if !clear_beams {
+            s.tank.set_hidden(paused);
+        }
         if decision != s.last_decision {
             match (s.last_decision, decision) {
                 (previous, PowerDecision::Pause(reason)) => {
@@ -1929,16 +1938,14 @@ impl ApplicationHandler<Wake> for App {
         }
         if matches!(decision, PowerDecision::Pause(_)) {
             // Paused: world time stops and only events wake the loop.
-            // Clear any shafts still on a visible surface with one draw.
             s.tank.pause();
-            if s.tank.light_beams_drawn()
-                && s.surface_visible()
-                && !signals.display_asleep
-                && (!signals.session_locked || self.settings.power.allow_over_lock)
-                && let Err(e) = s.tank.draw(&s.gpu, &s.surface)
-            {
-                self.error = Some(e.into());
-                event_loop.exit();
+            if clear_beams {
+                let drawn = s.tank.draw(&s.gpu, &s.surface);
+                s.tank.set_hidden(true);
+                if let Err(e) = drawn {
+                    self.error = Some(e.into());
+                    event_loop.exit();
+                }
             }
             event_loop.set_control_flow(ControlFlow::Wait);
             return;
