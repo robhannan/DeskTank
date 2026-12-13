@@ -1605,6 +1605,52 @@ fn pitched_blinker_keeps_its_art_and_halo_in_both_directions() {
     panic!("fish did not reach all required poses: {poses:?}");
 }
 
+/// The shafts lift the encoded colour about as far over the tank's water on an
+/// sRGB target (which adds light in linear space) as on a linear one, as on
+/// the web canvas.
+#[test]
+fn shafts_lift_the_water_alike_on_srgb_and_linear_targets() {
+    let materials = MaterialTable::builtin().unwrap();
+    let config = WorldConfig {
+        width: W as usize,
+        height: H as usize,
+        seed: 7,
+        water_level: 1.0,
+    };
+    let size = (W * 4, H * 4);
+    let preview = Some((7, std::time::Duration::from_secs(7)));
+    for split in [false, true] {
+        let Some(gpu) = gpu_with(GpuOptions {
+            split_grid: Some(split),
+            ..GpuOptions::default()
+        }) else {
+            continue;
+        };
+        let lift = |format| {
+            let mut tank = Tank::new(
+                World::new(config, materials.clone()).unwrap(),
+                TankConfig::default(),
+            );
+            let bare = render_sized(gpu, &mut tank, format, size);
+            tank.set_light_beam_preview(preview);
+            let lit = render_sized(gpu, &mut tank, format, size);
+            assert!(tank.light_beams_drawn());
+            lit.iter()
+                .zip(&bare)
+                .map(|(lit, bare)| f64::from(*lit) - f64::from(*bare))
+                .sum::<f64>()
+        };
+        let linear = lift(wgpu::TextureFormat::Rgba8Unorm);
+        let srgb = lift(wgpu::TextureFormat::Rgba8UnormSrgb);
+        assert!(linear > 1000.0, "a visible lift: {linear}");
+        let ratio = srgb / linear;
+        assert!(
+            (0.9..=1.1).contains(&ratio),
+            "split {split}: lift {srgb} on sRGB vs {linear}"
+        );
+    }
+}
+
 #[test]
 fn shafts_and_motes_stop_below_an_opaque_lightmap_caster() {
     let materials = MaterialTable::builtin().unwrap();
@@ -1644,7 +1690,11 @@ fn shafts_and_motes_stop_below_an_opaque_lightmap_caster() {
         );
 
         assert!(tank.light_beams_drawn());
+        // A pause keeps a pinned preview; removing it clears the shafts.
         tank.pause();
+        assert_eq!(render_sized(gpu, &mut tank, format, size), lit);
+        assert!(tank.light_beams_drawn());
+        tank.set_light_beam_preview(None);
         assert_eq!(render_sized(gpu, &mut tank, format, size), bare);
         assert!(!tank.light_beams_drawn());
 

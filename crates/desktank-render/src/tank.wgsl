@@ -5570,8 +5570,8 @@ struct LightBeamVertex {
     @location(1) @interpolate(flat) light: vec3<f32>,
 };
 
-// Typical encoded brightness of lit open water, where the shafts show.
-const LIGHT_BEAM_WATER: f32 = 0.6;
+// Typical encoded colour of lit open water, where the shafts show.
+const LIGHT_BEAM_WATER = vec3<f32>(0.10, 0.26, 0.41);
 
 fn beam_texels_per_cell() -> f32 {
     return select(select(1.0, 2.0, u32(view.scale) % 2u == 0u), 4.0, fine_scale());
@@ -5627,7 +5627,6 @@ fn fs_light_beams(v: LightBeamVertex) -> @location(0) vec4<f32> {
     // target adds in linear light, so give it the linear amount that lifts
     // the encoded value over open water the same distance.
     let encoded = vec3<f32>(1.0, 0.91, 0.71) * gain;
-    let base = vec3<f32>(LIGHT_BEAM_WATER);
-    let linear = srgb_to_linear(base + encoded) - srgb_to_linear(base);
+    let linear = srgb_to_linear(LIGHT_BEAM_WATER + encoded) - srgb_to_linear(LIGHT_BEAM_WATER);
     return vec4<f32>(select(encoded, linear, view.srgb_target > 0.5), 0.0);
 }
