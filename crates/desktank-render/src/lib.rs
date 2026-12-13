@@ -37,6 +37,7 @@ mod plant_sprite;
 mod plants;
 mod post;
 mod renderer;
+mod rng;
 mod ruler;
 mod settings_window;
 mod sprites;
