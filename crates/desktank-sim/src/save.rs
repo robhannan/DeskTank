@@ -1644,6 +1644,37 @@ mod tests {
     }
 
     #[test]
+    fn snaps_a_target_depth_between_bands_instead_of_rejecting_the_tank() {
+        let mut world = World::new(
+            crate::WorldConfig {
+                width: 64,
+                height: 48,
+                ..crate::WorldConfig::default()
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        let cherry = world.species().id("cherry_shrimp").unwrap();
+        world.add_creature(cherry, 32, 30).unwrap();
+        let good = world.to_v9();
+        let load = |z: i32, tz: i32| {
+            let mut s = good.clone();
+            (s.creatures.list[0].base.z, s.creatures.list[0].base.tz) = (z, tz);
+            World::from_v9(s, MaterialTable::builtin().unwrap())
+        };
+        let target = |w: &World| w.to_v9().creatures.list[0].base.tz;
+        // The Pixel save: z = tz = 1216, between bands 4 and 5 (256 per band).
+        let loaded = load(1216, 1216).unwrap();
+        assert_eq!(loaded.creatures()[0].band(), 5);
+        assert_eq!(target(&loaded), 5 * 256);
+        // A target in whole bands is kept, even when it is not the band it is in.
+        assert_eq!(target(&load(2 * 256, 3 * 256).unwrap()), 3 * 256);
+        // One outside the tank's depth is still rejected.
+        assert!(matches!(load(1216, 8 * 256), Err(SaveError::Invalid(_))));
+        assert!(matches!(load(1216, -256), Err(SaveError::Invalid(_))));
+    }
+
+    #[test]
     fn keeps_names_and_rejects_ones_a_host_wouldnt_keep() {
         let mut world = World::new(
             crate::WorldConfig {

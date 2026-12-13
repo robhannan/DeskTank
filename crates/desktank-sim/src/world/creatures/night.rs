@@ -34,7 +34,7 @@ use super::pursuit::SENSE_EVERY;
 use super::quirks::salt;
 use super::{
     Creature, Kind, Move, ONE, REACHED, TICKS_PER_SECOND, World, Zone, centre_of, dist, steer,
-    to_i64, zone,
+    to_i64, z_of, zone,
 };
 use crate::daylight::{DaylightSchedule, MINUTES_PER_DAY, PolarDaylight};
 use crate::material::MaterialId;
@@ -167,7 +167,9 @@ impl World {
             c.asleep = true;
             c.food = None;
             c.dodging = 0;
-            c.tz = c.z;
+            // Mid band-shift it settles in the band it is in: a target
+            // between bands would not load back.
+            c.tz = z_of(c.band());
             (c.tx, c.ty) = self.rest_spot(k, c);
         }
         true

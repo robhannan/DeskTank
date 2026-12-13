@@ -1522,7 +1522,6 @@ impl World {
             let deep = |z: i32| (0..=z_of(DEPTH_BANDS - 1)).contains(&z);
             if !(deep(c.z)
                 && deep(c.tz)
-                && c.tz % ONE == 0
                 && c.dodging <= DODGE_TICKS
                 && u32::from(stray) < RETARGET_TICKS.1)
             {
@@ -1555,7 +1554,14 @@ impl World {
                 vy: c.vy,
                 tx: c.tx,
                 ty: c.ty,
-                tz: c.tz.clamp(front, back),
+                tz: if c.tz % ONE == 0 {
+                    c.tz.clamp(front, back)
+                } else {
+                    // Older builds could save a target between bands (a
+                    // sleeper settling mid band-shift): snap it to the band
+                    // the creature is in.
+                    z_of(band_of(c.z.clamp(front, back)))
+                },
                 dodging: c.dodging,
                 stray,
                 retarget: c.retarget,
@@ -4234,6 +4240,37 @@ mod tests {
             }
             assert_eq!(fish.asleep, asleep);
         }
+    }
+
+    #[test]
+    fn a_creature_falling_asleep_mid_band_shift_saves_and_loads_in_a_whole_band() {
+        let mut world = shy_world(false);
+        let gourami = world.species().id("honey_gourami").unwrap();
+        let id = world.add_creature(gourami, 60, 24).unwrap();
+        world.set_time_of_day(0);
+        // A creature is held until its first tick has passed.
+        world.tick = 5;
+        let fish = world.creature_mut(id).unwrap();
+        // Part of the way from band 4 to band 5, and not yet asleep.
+        (fish.z, fish.tz) = (z_of(4) + 100, z_of(5));
+        fish.asleep = false;
+        fish.next_breath = u64::MAX;
+        let mut fish = world.creature(id).unwrap().clone();
+        world.update_creature(&mut fish);
+        assert!(fish.asleep);
+        assert_eq!(fish.tz % ONE, 0);
+        assert_eq!(fish.tz, z_of(fish.band()));
+        *world.creature_mut(id).unwrap() = fish;
+        let band = world.creature(id).unwrap().band();
+        let loaded = crate::save::decode(
+            &crate::save::encode(&world),
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        let fish = loaded.creature(id).unwrap();
+        assert!(fish.asleep);
+        assert_eq!(fish.band(), band);
+        assert_eq!(fish.tz, z_of(band));
     }
 
     #[test]
