@@ -1991,6 +1991,38 @@ fn plant_art_covers_the_caustics_on_both_grids_and_srgb() {
 }
 
 #[test]
+fn caustics_move_the_ground_as_far_on_srgb_as_on_encoded_targets() {
+    let (width, scale) = (120_u32, 4_u32);
+    let size = (width * scale, 32 * scale);
+    for split in [false, true] {
+        let Some(gpu) = gpu_with(GpuOptions {
+            split_grid: Some(split),
+            ..GpuOptions::default()
+        }) else {
+            continue;
+        };
+        let added = |format| {
+            let draw = |caustics: bool| {
+                let mut tank = bed_under_a_slab(width as usize);
+                tank.set_caustics(caustics);
+                tank.set_time_of_day(720);
+                render_sized(gpu, &mut tank, format, size)
+            };
+            frame_delta(&draw(true), &draw(false), size.0, scale, 6..28)
+        };
+        let encoded = added(wgpu::TextureFormat::Rgba8Unorm);
+        let srgb = added(wgpu::TextureFormat::Rgba8UnormSrgb);
+        assert!(encoded > 1000, "split={split}: caustics draw: {encoded}");
+        let ratio =
+            f64::from(u32::try_from(srgb).unwrap()) / f64::from(u32::try_from(encoded).unwrap());
+        assert!(
+            (0.8..=1.25).contains(&ratio),
+            "split={split}: sRGB adds {srgb} against {encoded} on encoded targets"
+        );
+    }
+}
+
+#[test]
 fn the_grade_warms_lit_ground_at_dawn_and_cools_the_shade_and_moonlight() {
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let (width, scale) = (120_u32, 4);
