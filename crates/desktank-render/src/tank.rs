@@ -1531,7 +1531,9 @@ impl Tank {
     }
 
     /// Stops world time, e.g. while the surface is hidden. The next
-    /// [`Tank::tick`] restarts the clock without catching up.
+    /// [`Tank::tick`] restarts the clock without catching up. It drops any
+    /// light-shaft burst but keeps a preview pinned by
+    /// [`Tank::set_light_beam_preview`].
     pub fn pause(&mut self) {
         self.pacer.pause();
         self.sway.last_frame = None;
