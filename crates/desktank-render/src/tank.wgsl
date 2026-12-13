@@ -680,7 +680,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     } else {
         rgb = rgb * light;
     }
-    return layer_out(grid_post(front_over(rgb, grid_pos, light), cell, vec3<f32>(1.0)), alpha);
+    return layer_out(grid_post(front_over(rgb, grid_pos), cell, vec3<f32>(1.0)), alpha);
 }
 
 // The split grid (`GpuOptions::split_grid`, for GPUs that can't compile
@@ -1443,12 +1443,13 @@ fn front_film_at(grid_pos: vec2<f32>) -> vec4<f32> {
 // and the desktop overlay's transparent water.
 override FRONT_IN_LAYERS: bool = false;
 
-fn front_over(rgb: vec3<f32>, grid_pos: vec2<f32>, tint: vec3<f32>) -> vec3<f32> {
+fn front_over(rgb: vec3<f32>, grid_pos: vec2<f32>) -> vec3<f32> {
     if !FRONT_IN_LAYERS || view.algae.z <= 0.0 {
         return rgb;
     }
     let film = front_film_at(grid_pos);
-    return mix(rgb, film.rgb * tint, film.a);
+    // The film is on the pane, in front of the tank's shadows.
+    return mix(rgb, film.rgb * view.daylight.rgb, film.a);
 }
 
 fn rear_film_at(at: vec2<i32>, p: vec2<i32>, grid_pos: vec2<f32>) -> vec4<f32> {
@@ -2330,10 +2331,13 @@ fn ground_detail(at: vec2<i32>, depth_tag: f32, t: vec4<f32>, quarter: vec2<i32>
             ((ph >> 3u) & 1u) != 0u,
         );
         let flip = (cv & 4u) != 0u;
-        let lx = select(q.x, 1 - q.x, select(dir.x < 0.0, flip, dir.x == 1.0));
+        // The flip places the gap, as the 4x stones' layout does; the light
+        // picks the lit column (the flip too, with lighting off).
+        let lit_col = select(select(0, 1, dir.x < 0.0), select(0, 1, flip), dir.x == 1.0);
+        let gap_col = select(1, 0, flip);
         if q.y == top_row {
-            k = k * select(1.0 + 0.08 * dir.y, 1.0 + 0.08 * dir.y + 0.06 * abs(dir.x), open_up && lx == 0);
-        } else if lx == 1 && q.y == 1 {
+            k = k * select(1.0 + 0.08 * dir.y, 1.0 + 0.08 * dir.y + 0.06 * abs(dir.x), open_up && q.x == lit_col);
+        } else if q.x == gap_col && q.y == 1 {
             k = k * select(0.84, 0.66, (cv & 3u) == 0u);
         }
     }
@@ -5206,7 +5210,7 @@ fn sprite_texel_colour(
 
 fn sprite_out(rgb: vec3<f32>, alpha: f32, pos: vec2<f32>) -> vec4<f32> {
     let grid_pos = (pos - view.offset) / view.scale;
-    return vec4<f32>(out(front_over(rgb, grid_pos, view.daylight.rgb)).rgb, alpha);
+    return vec4<f32>(out(front_over(rgb, grid_pos)).rgb, alpha);
 }
 
 // The front pane overlays submerged contents while leaving HUD and air clear.
@@ -5221,7 +5225,7 @@ fn fs_front_film(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         discard;
     }
     let cell = floor(grid_pos);
-    return vec4<f32>(out(grid_post(film.rgb, cell, tank_light(cell))).rgb, film.a);
+    return vec4<f32>(out(grid_post(film.rgb, cell, view.daylight.rgb)).rgb, film.a);
 }
 
 // The camera's screen-space overlay (D29), drawn over its post pass with
