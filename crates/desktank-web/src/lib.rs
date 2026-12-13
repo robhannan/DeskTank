@@ -1480,6 +1480,15 @@ impl WebTank {
         }
     }
 
+    /// Diagnostic override for a reproducible daytime shaft of light.
+    /// The optional age in milliseconds samples the same burst as the CLI.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = setLightBeamPreview))]
+    pub fn set_light_beam_preview(&mut self, seed: u32, age_ms: Option<u32>) {
+        self.tank.set_light_beam_preview(
+            age_ms.map(|ms| (u64::from(seed), Duration::from_millis(u64::from(ms)))),
+        );
+    }
+
     /// Whether OLED mode is on.
     #[must_use]
     pub fn oled(&self) -> bool {

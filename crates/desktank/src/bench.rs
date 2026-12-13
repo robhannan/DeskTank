@@ -175,7 +175,8 @@ fn mean_nutrient(world: &World) -> f64 {
 /// # Errors
 ///
 /// Returns an error if no GPU is available or the world can't be built.
-pub fn run(seconds: u64, fish: usize, plants: bool, sway: bool) -> anyhow::Result<()> {
+#[allow(clippy::too_many_lines)] // one scenario, timed loop and report
+pub fn run(seconds: u64, fish: usize, plants: bool, sway: bool, beams: bool) -> anyhow::Result<()> {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let timed = GpuOptions {
@@ -212,6 +213,7 @@ pub fn run(seconds: u64, fish: usize, plants: bool, sway: bool) -> anyhow::Resul
     let pour_end = pour_start + POUR_TICKS;
     // The last tick poured into, so each tick gets exactly one disc.
     let mut poured = None;
+    let mut next_burst = Duration::ZERO;
     loop {
         let now = start.elapsed();
         if now >= duration {
@@ -230,6 +232,12 @@ pub fn run(seconds: u64, fish: usize, plants: bool, sway: bool) -> anyhow::Resul
         }
         let cpu0 = process_stats().cpu_time;
         let t0 = Instant::now();
+        if beams && now >= next_burst {
+            // Keep a burst at full strength after its initial fade-in,
+            // using the same pace as a naturally scheduled burst.
+            tank.start_light_beam_burst(SEED, now.saturating_sub(Duration::from_secs(3)));
+            next_burst = now + Duration::from_secs(9);
+        }
         let req = tank.tick(now);
         let tick_time = t0.elapsed();
         let phase = settled.as_mut().unwrap_or(&mut active);
@@ -273,6 +281,7 @@ pub fn run(seconds: u64, fish: usize, plants: bool, sway: bool) -> anyhow::Resul
         gpu_times: gpu_timing.then_some(&gpu_times),
         max_awake,
         sway,
+        beams,
         end: end.1,
     };
     print!("{}", report.render(&gpu, tank.world()));
@@ -345,6 +354,7 @@ struct Report<'a> {
     gpu_times: Option<&'a Samples>,
     max_awake: usize,
     sway: bool,
+    beams: bool,
     end: ProcessStats,
 }
 
@@ -397,6 +407,7 @@ impl Report<'_> {
             world.plant_cells(),
             if self.sway { "on" } else { "off" }
         );
+        let _ = writeln!(out, "light beams forced: {}", self.beams);
         match self.gpu_times {
             Some(t) => {
                 let _ = writeln!(out, "GPU frame time ({} frames): {}", t.len(), t.summary());
