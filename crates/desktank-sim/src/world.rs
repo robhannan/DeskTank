@@ -569,13 +569,6 @@ impl World {
         self.covered_substrate.get(&i).copied()
     }
 
-    /// Material IDs of all grains covered by plant cells.
-    pub fn covered_substrate_materials(&self) -> impl Iterator<Item = MaterialId> + '_ {
-        self.covered_substrate
-            .values()
-            .map(|(grain, _)| grain.material)
-    }
-
     fn restore_covered_substrate(&mut self, i: usize) -> bool {
         let Some((grain, band)) = self.covered_substrate.remove(&i) else {
             return false;
