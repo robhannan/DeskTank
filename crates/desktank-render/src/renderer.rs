@@ -15,6 +15,7 @@ use crate::card::{self, CardLayout};
 use crate::grid::{self, DirtyRects};
 use crate::hud::{BrushPreview, Magnifier, MagnifierLayout, PaletteLayout};
 use crate::layout::{Layout, even_scale};
+use crate::light_beams::{BeamFrame, BeamGpu};
 use crate::lighting::{self, Lightmap, Sun};
 use crate::plants::{self, PlantTints};
 use crate::post::{Offscreen, Post};
@@ -190,6 +191,7 @@ pub struct Renderer {
     light_texture: wgpu::Texture,
     light_sampler: wgpu::Sampler,
     light_dir: [f32; 2],
+    beam_gpu: Option<BeamGpu>,
     /// Each plant's base cell when its bands were last uploaded, and the
     /// plants version then: a stem plant's leaf bands follow its base
     /// column, which can move without its leaf cells changing.
@@ -380,6 +382,7 @@ impl Renderer {
             light_texture,
             light_sampler,
             light_dir: [1.0; 2],
+            beam_gpu: None,
             plant_bases: BTreeMap::new(),
             bases_version: None,
             epiphyte_areas: Vec::new(),
@@ -503,6 +506,9 @@ impl Renderer {
                 textures,
                 &self.light_sampler,
             );
+        }
+        if let Some(beams) = &mut self.beam_gpu {
+            beams.rebind_lightmap(d, &self.light_texture);
         }
         self.algae.set_looks(gpu, world);
         self.reset_world();
@@ -1186,7 +1192,7 @@ impl Renderer {
     /// shows that view of it over `target`, and the overlay (palette,
     /// cards, brush outline, lens) draws over that in screen space; without
     /// one the tank and overlay draw straight into `target`, with no
-    /// offscreen image.
+    /// offscreen image. Returns whether light shafts were drawn.
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one frame's inputs and passes
     pub fn encode(
         &mut self,
@@ -1206,8 +1212,9 @@ impl Renderer {
         surface_ripple_threshold: f32,
         overlay: Overlay,
         oled: bool,
+        beams: Option<BeamFrame>,
         timer: Option<&GpuTimer>,
-    ) {
+    ) -> bool {
         let camera = camera.filter(|v| v.is_valid() && size.0 > 0 && size.1 > 0);
         let divisor = if camera.is_some() && gpu.compact_camera {
             (layout.scale / 2).max(1)
@@ -1309,6 +1316,7 @@ impl Renderer {
                 self.lens_view = lens_bytes;
             }
         }
+        let beam_count = self.upload_beams(gpu, beams, surface_row, daylight);
         let front_pass = self.algae.front_film_visible
             && (!front_in_layers(self.format, gpu.split_grid) || overlay_water_alpha.is_some());
         let Some(view) = camera else {
@@ -1321,6 +1329,7 @@ impl Renderer {
                 front_pass,
                 ViewBounds::Within(self.plant_pixels(layout, size)),
                 ViewBounds::Within(self.detail_pixels(layout, size)),
+                beam_count,
             );
             if let Some(min_px) = overlay.ruler {
                 // Only the edge strips are shaded; the rest of the tank is untouched.
@@ -1338,9 +1347,9 @@ impl Renderer {
                 pass.set_scissor_rect(0, 0, size.0, size.1);
             }
             if let Some(ml) = lens_layout {
-                self.draw_lens(&mut pass, &ml, front_pass);
+                self.draw_lens(&mut pass, &ml, front_pass, beam_count);
             }
-            return;
+            return beam_count > 0;
         };
 
         self.build_camera(gpu, source_size);
@@ -1351,7 +1360,7 @@ impl Renderer {
                 .update(gpu, view, &source_layout, size, source_size, backdrop);
         }
         let Some(image) = self.offscreen.as_ref().map(|o| o.view().clone()) else {
-            return;
+            return false;
         };
         // The tank at its integer layout, into the image.
         {
@@ -1368,6 +1377,7 @@ impl Renderer {
                 front_pass,
                 ViewBounds::Within(self.plant_pixels(source_layout, source_size)),
                 ViewBounds::Within(self.detail_pixels(source_layout, source_size)),
+                beam_count,
             );
         }
         // Where the view puts the grid, for the overlay's brush outline.
@@ -1407,7 +1417,7 @@ impl Renderer {
         }
         let (Some(camera), Some(offscreen)) = (self.camera.as_ref(), self.offscreen.as_ref())
         else {
-            return;
+            return false;
         };
         // The view over the target, then the lens, then the overlay.
         let mut pass = begin_pass(encoder, "camera", target, timer.map(GpuTimer::end_writes));
@@ -1415,12 +1425,51 @@ impl Renderer {
         pass.set_bind_group(0, offscreen.bind_group(), &[]);
         pass.draw(0..3, 0..1);
         if let Some(ml) = lens_layout {
-            self.draw_lens(&mut pass, &ml, front_pass);
+            self.draw_lens(&mut pass, &ml, front_pass, beam_count);
             pass.set_scissor_rect(0, 0, size.0, size.1);
         }
         pass.set_pipeline(&camera.overlay_pipeline);
         pass.set_bind_group(0, &camera.overlay_bind_group, &[]);
         pass.draw(0..3, 0..1);
+        beam_count > 0
+    }
+
+    fn upload_beams(
+        &mut self,
+        gpu: &Gpu,
+        frame: Option<BeamFrame>,
+        surface_row: usize,
+        daylight: [f32; 3],
+    ) -> u32 {
+        let Some(frame) = frame else {
+            return 0;
+        };
+        let mut bytes = [0; crate::light_beams::BUFFER_BYTES];
+        let count = frame.instances(
+            self.grid,
+            surface_row,
+            self.light_dir,
+            1.0 - desktank_sim::daylight::darkness(daylight),
+            &mut bytes,
+        );
+        if count > 0 {
+            let beams = self.beam_gpu.get_or_insert_with(|| {
+                BeamGpu::new(
+                    &gpu.device,
+                    &self.shader,
+                    self.format,
+                    [&self.view_buffer, &self.lens_view_buffer],
+                    [&self.hud, &self.light_texture],
+                    &self.light_sampler,
+                )
+            });
+            gpu.queue.write_buffer(
+                &beams.instances,
+                0,
+                &bytes[..count as usize * crate::light_beams::INSTANCE_BYTES],
+            );
+        }
+        count
     }
 
     /// Builds the camera's pipelines and uniform on first use, and the
@@ -1504,7 +1553,13 @@ impl Renderer {
     }
 
     /// Draws the magnified lens and its frame, scissored to where they are.
-    fn draw_lens(&self, pass: &mut wgpu::RenderPass<'_>, ml: &MagnifierLayout, front_pass: bool) {
+    fn draw_lens(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        ml: &MagnifierLayout,
+        front_pass: bool,
+        beam_count: u32,
+    ) {
         pass.set_scissor_rect(
             ml.lens_origin.0,
             ml.lens_origin.1,
@@ -1518,6 +1573,7 @@ impl Renderer {
             front_pass,
             ViewBounds::Everywhere,
             ViewBounds::Everywhere,
+            beam_count,
         );
         if ml.frame_size.0 > 0 && ml.frame_size.1 > 0 {
             pass.set_scissor_rect(
@@ -1552,6 +1608,7 @@ impl Renderer {
         front_pass: bool,
         plants: ViewBounds,
         details: ViewBounds,
+        beam_count: u32,
     ) {
         let pipelines = &self.pipelines;
         pass.set_bind_group(0, bind_group, &[]);
@@ -1634,6 +1691,12 @@ impl Renderer {
         if front_pass {
             pass.set_pipeline(&self.front_film);
             pass.draw(0..3, 0..1);
+        }
+        if beam_count > 0
+            && let Some(beams) = &self.beam_gpu
+        {
+            beams.draw(pass, beam_count, matches!(plants, ViewBounds::Everywhere));
+            pass.set_bind_group(0, bind_group, &[]);
         }
     }
 }

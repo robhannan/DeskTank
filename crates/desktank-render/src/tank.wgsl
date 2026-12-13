@@ -5558,3 +5558,65 @@ fn fs_ruler(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let backing = select(vec3<f32>(0.043, 0.071, 0.110), vec3<f32>(0.0), view.algae.w > 0.5);
     return vec4<f32>(out(backing).rgb, 0.62);
 }
+
+// Occasional shafts and one-art-texel motes, with their own additive draw.
+// Position and light are quantized in tank space, including in the lens.
+struct LightBeamVertex {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) @interpolate(flat) shape: vec4<f32>,
+    @location(1) @interpolate(flat) light: vec3<f32>,
+};
+
+fn beam_texels_per_cell() -> f32 {
+    return select(select(1.0, 2.0, u32(view.scale) % 2u == 0u), 4.0, fine_scale());
+}
+
+@vertex
+fn vs_light_beams(
+    @builtin(vertex_index) vertex: u32,
+    @location(0) shape: vec4<f32>,
+    @location(1) light: vec4<f32>,
+) -> LightBeamVertex {
+    let uv = vec2<f32>(
+        select(0.0, 1.0, vertex == 1u || vertex == 4u || vertex == 5u),
+        select(0.0, 1.0, vertex == 2u || vertex == 3u || vertex == 5u),
+    );
+    let texels = beam_texels_per_cell();
+    var cell = (floor(shape.xy * texels) + uv) / texels;
+    if light.z < 0.5 {
+        let depth = uv.y * shape.w;
+        let width = light.x * (1.0 + 0.45 * uv.y) + 1.0 / texels;
+        cell = shape.xy + vec2<f32>(shape.z * depth + (uv.x * 2.0 - 1.0) * width, depth);
+    }
+    let screen = (view.offset + cell * view.scale) / view.target_size.xy;
+    var result: LightBeamVertex;
+    result.pos = vec4<f32>(screen * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);
+    result.shape = shape;
+    result.light = light.xyz;
+    return result;
+}
+
+@fragment
+fn fs_light_beams(v: LightBeamVertex) -> @location(0) vec4<f32> {
+    let texels = beam_texels_per_cell();
+    let cell = (floor((v.pos.xy - view.offset) / view.scale * texels) + 0.5) / texels;
+    if cell.y < view.surface_row || any(cell < vec2<f32>(0.0)) || any(cell >= view.grid)
+        || outside_lens(v.pos.xy) || hud_at(v.pos.xy).a > 0.5 {
+        discard;
+    }
+    let srgb = view.srgb_target > 0.5;
+    var strength = select(0.42, 0.22, srgb);
+    if v.light.z < 0.5 {
+        let depth = cell.y - v.shape.y;
+        let fraction = clamp(depth / v.shape.w, 0.0, 1.0);
+        let width = v.light.x * (1.0 + 0.45 * fraction);
+        let across = abs(cell.x - v.shape.x - v.shape.z * depth) / width;
+        let edges = 1.0 - smoothstep(0.09, 1.0, across);
+        strength = select(0.105, 0.036, srgb) * edges * (1.0 - smoothstep(0.05, 1.0, fraction));
+    }
+    // Same UVs as tank_light, using the direct visibility channel. Dim
+    // penumbras stay soft and an opaque caster cuts the shaft off below it.
+    let visibility = textureSampleLevel(lightmap, light_sampler, cell * view.light_dir.zw, 0.0).a;
+    let gain = strength * v.light.y * smoothstep(0.10, 0.90, visibility);
+    return vec4<f32>(vec3<f32>(1.0, 0.91, 0.71) * gain, 0.0);
+}

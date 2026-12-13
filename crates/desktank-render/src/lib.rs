@@ -27,6 +27,7 @@ mod hud;
 mod icons;
 mod inspect;
 mod layout;
+mod light_beams;
 mod lighting;
 mod needs;
 mod offscreen;

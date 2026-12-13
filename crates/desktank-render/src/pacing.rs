@@ -11,8 +11,8 @@ pub const MAX_CATCH_UP: u32 = 4;
 /// What the host should do after [`crate::Tank::tick`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameRequest {
-    /// Draw a frame now: the world changed (or the target was invalidated)
-    /// and the frame cap allows it.
+    /// Draw a frame now: the world or a render effect changed, or the target
+    /// was invalidated, and the frame cap allows it.
     pub redraw: bool,
     /// When to call `tick` again, on the host's clock. Sleep until then
     /// (e.g. `ControlFlow::WaitUntil`); nothing happens in between.

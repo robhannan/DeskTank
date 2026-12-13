@@ -11,6 +11,7 @@ use crate::grid::DirtyRects;
 use crate::hud::{self, BrushPreview, Magnifier, Palette, PaletteLayout};
 use crate::inspect::{InspectCard, InspectPage, Inspected, ScreenRect};
 use crate::layout::Layout;
+use crate::light_beams::Beams;
 use crate::pacing::{FrameRequest, Pacer};
 use crate::renderer::{Building, Overlay, Renderer};
 use crate::timer::GpuTimer;
@@ -231,6 +232,8 @@ pub struct Tank {
     daylight_schedule: daylight::DaylightSchedule,
     lighting: Lighting,
     sun: Option<Sun>,
+    beams: Beams,
+    light_beams_drawn: bool,
     /// The scaled day/night clock (see [`Tank::update_local_time`]).
     day_clock: DayClock,
     /// Creatures version last drawn (`None` before the first frame).
@@ -297,6 +300,8 @@ impl Tank {
                 daylight::NOON,
                 daylight::DaylightSchedule::FIXED,
             ),
+            beams: Beams::default(),
+            light_beams_drawn: false,
             day_clock: DayClock::default(),
             creatures_drawn: None,
             plants_drawn: None,
@@ -341,13 +346,14 @@ impl Tank {
         self.set_sway_flag(SWAY_SAVER, saver_mode);
     }
 
-    /// Tells the tank whether the host surface is hidden (disables sway
-    /// without requesting a frame).
+    /// Tells the tank whether the host surface is hidden so render-only
+    /// animations can stop.
     pub fn set_hidden(&mut self, hidden: bool) {
         let was = self.sway.hidden();
         self.sway.set_flag(SWAY_HIDDEN, hidden);
         if hidden {
             self.sway.last_frame = None;
+            self.needs_frame |= self.beams.cancel();
         } else if was && (self.sway.enabled() || self.camera_animates()) {
             // The last frame may be swayed and sway may have been turned
             // off (battery, saver) while hidden, and the camera stood still:
@@ -465,6 +471,33 @@ impl Tank {
         let sun = Sun::at(self.lighting, self.time_of_day, self.daylight_schedule);
         self.needs_frame |= sun != self.sun;
         self.sun = sun;
+    }
+
+    /// Overrides the scheduled light shafts with a reproducible 16-second
+    /// burst sampled at an explicit age. Used by captures and diagnostics.
+    /// Pass `None` to return to the ordinary daytime schedule.
+    pub fn set_light_beam_preview(&mut self, preview: Option<(u64, Duration)>) {
+        self.needs_frame |= self.beams.set_preview(preview);
+    }
+
+    /// Starts a seeded diagnostic burst on the host clock, subject to the
+    /// usual visibility and frame cap. The next `tick` samples its age.
+    pub fn start_light_beam_burst(&mut self, seed: u64, start: Duration) {
+        self.beams.start_preview(start, seed);
+    }
+
+    /// Whether the last frame contained visible shafts. A visible host
+    /// pausing the tank can clear them with one last draw.
+    #[must_use]
+    pub fn light_beams_drawn(&self) -> bool {
+        self.light_beams_drawn
+    }
+
+    fn beams_allowed(&self) -> bool {
+        !self.sway.hidden()
+            && !self.oled()
+            && self.overlay_water_alpha.is_none()
+            && self.sun.is_some_and(Sun::is_up)
     }
 
     /// The day's lighting and rest times.
@@ -1417,13 +1450,16 @@ impl Tank {
         for _ in 0..sim_ticks {
             self.step();
         }
+        let (beam_animates, beam_expired) =
+            self.beams.advance(now, self.beams_allowed(), sim_ticks > 0);
+        self.needs_frame |= beam_expired;
         let world_wanted = self.frame_wanted();
         let sway_on = self.sway_active();
         let sway_wanted = sway_on && self.sway.frame_due(now);
         // Hiding leaves frames from an animated camera waiting until the
         // tank is visible. Otherwise the host handles pausing the tank.
         let hidden_camera = self.sway.hidden() && self.camera_animates();
-        let wanted = (world_wanted || sway_wanted) && !hidden_camera;
+        let wanted = (world_wanted || sway_wanted || beam_animates) && !hidden_camera;
         let redraw = wanted && self.pacer.frame_allowed(now);
         if redraw {
             self.pacer.frame_drawn(now);
@@ -1431,7 +1467,12 @@ impl Tank {
                 self.sway.last_frame = Some(now);
             }
         }
-        let mut wake_at = self.pacer.wake_at(now, wanted && !redraw);
+        let mut wake_at = self
+            .pacer
+            .wake_at(now, (wanted && !redraw) || beam_animates);
+        if let Some(beam_wake) = self.beams.wake_at() {
+            wake_at = wake_at.min(beam_wake);
+        }
         // Wake for the next sway frame if it isn't due yet; a due frame held
         // back by the frame cap is already in the pacer's wake time (and its
         // sway deadline may be in the past, which would spin the host).
@@ -1484,6 +1525,7 @@ impl Tank {
     pub fn pause(&mut self) {
         self.pacer.pause();
         self.sway.last_frame = None;
+        self.needs_frame |= self.beams.cancel() || self.light_beams_drawn;
     }
 
     /// Asks for a frame even if the world hasn't changed (resize, expose).
@@ -1681,6 +1723,7 @@ impl Tank {
         self.flow_drawn = self.world.device_rebuilds();
         self.upload_hud(gpu);
         let cover_pan = self.cover_pan_active();
+        let beams = self.beams.frame().filter(|_| self.beams_allowed());
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };
@@ -1690,7 +1733,7 @@ impl Tank {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("frame"),
             });
-        renderer.encode(
+        self.light_beams_drawn = renderer.encode(
             gpu,
             &mut encoder,
             target,
@@ -1717,6 +1760,7 @@ impl Tank {
                 ui_size: self.ui_size,
             },
             oled,
+            beams,
             self.timer.as_ref(),
         );
         if let Some(t) = &self.timer {
@@ -3574,6 +3618,63 @@ mod tests {
         let mut tank = clock_tank(60.0);
         step_minutes_at_60(&mut tank, 5);
         assert_eq!(tank.time_of_day(), daylight::NOON);
+    }
+
+    #[test]
+    fn a_settled_tank_wakes_for_the_beam_and_draws_only_during_the_burst() {
+        let mut tank = clock_tank(1.0);
+        tank.beams = Beams::seeded(7);
+        tank.tick(Duration::ZERO);
+        assert!(!tank.tick(Duration::from_millis(50)).redraw);
+        let start = tank.beams.wake_at().unwrap();
+        let just_before = tank.tick(start.checked_sub(Duration::from_millis(13)).unwrap());
+        assert!(!just_before.redraw);
+        assert_eq!(
+            just_before.wake_at, start,
+            "wake ahead of the next sim tick"
+        );
+
+        let first = tank.tick(start);
+        assert!(first.redraw);
+        tank.mark_drawn();
+        assert_eq!(first.wake_at, start + Duration::from_secs(1) / 30);
+        assert!(!tank.tick(start + Duration::from_millis(25)).redraw);
+        assert!(tank.tick(first.wake_at).redraw);
+        tank.mark_drawn();
+        let end = tank.beams.wake_at().unwrap();
+        assert!(tank.tick(end).redraw, "one frame clears the finished shaft");
+        tank.mark_drawn();
+        assert_eq!(count_frames(&mut tank, end, 10), 0);
+    }
+
+    #[test]
+    fn beams_are_cancelled_when_lighting_cannot_show_them_or_the_tank_pauses() {
+        let suppress: [fn(&mut Tank); 6] = [
+            |tank| tank.set_time_of_day(0),
+            |tank| tank.set_lighting(Lighting::Off),
+            |tank| tank.set_oled(true),
+            |tank| tank.set_overlay_water_alpha(Some(1.0)),
+            |tank| tank.set_hidden(true),
+            Tank::pause,
+        ];
+        for disable in suppress {
+            let mut tank = clock_tank(1.0);
+            tank.beams = Beams::seeded(83);
+            tank.tick(Duration::ZERO);
+            tank.tick(Duration::from_millis(50));
+            let start = tank.beams.wake_at().unwrap();
+            assert!(tank.tick(start).redraw);
+            tank.mark_drawn();
+            disable(&mut tank);
+            let paused = start + Duration::from_millis(50);
+            tank.tick(paused);
+            assert!(tank.beams.frame().is_none());
+            assert!(tank.beams.wake_at().is_none());
+            tank.mark_drawn();
+            disable(&mut tank);
+            assert!(!tank.tick(paused + Duration::from_secs(600)).redraw);
+            assert!(tank.beams.wake_at().is_none());
+        }
     }
 
     #[test]
