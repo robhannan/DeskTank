@@ -958,6 +958,8 @@ fn magnifier_zooms_cells_and_sprites_in_single_and_split_grid() {
         let tetra = world.species().id("neon_tetra").unwrap();
         world.add_creature(tetra, 47, 22).unwrap();
         let mut tank = Tank::new(world, TankConfig::default());
+        // The rock's colour is the material's own, not rippled by caustics.
+        tank.set_lighting(Lighting::Off);
         let plain = render_sized(gpu, &mut tank, format, (tw, th));
 
         let layout = tank.layout((tw, th));
@@ -2159,6 +2161,8 @@ fn overlay_aligns_to_the_floor_and_composites_water_and_sprites() {
         world.set_cell(3, 7, sand).unwrap();
         let tetra = world.species().id("neon_tetra").unwrap();
         let mut tank = Tank::new(world, TankConfig::default());
+        // The overlay has no caustics, so compare it with a tank without them.
+        tank.set_lighting(Lighting::Off);
         assert_eq!(tank.overlay_water_alpha(), None);
         assert_eq!(tank.layout(size).offset, (8, 4));
         let opaque = render_sized(gpu, &mut tank, format, size);
@@ -3939,7 +3943,10 @@ fn building_stops_a_hidden_or_ghosted_rock_hiding_a_fish_behind_it() {
                 world.paint(40, 24, 12, water, Brush::Replace).unwrap();
             }
             let band = world.creature(fish).unwrap().band();
-            (Tank::new(world, TankConfig::default()), band, back)
+            let mut tank = Tank::new(world, TankConfig::default());
+            // Caustics would ripple on the rock's top; this is about occlusion.
+            tank.set_lighting(Lighting::Off);
+            (tank, band, back)
         };
         let (mut tank, band, back) = make(true);
         // The rock must cover the fish for the test to mean anything.
@@ -4064,7 +4071,10 @@ fn rock_beside_leaves(stone: &str, rock: bool) -> (Tank, u8) {
     } else {
         0
     };
-    (Tank::new(world, TankConfig::default()), rock_front)
+    let mut tank = Tank::new(world, TankConfig::default());
+    // Caustics would ripple on the rock's top; this is about what hides it.
+    tank.set_lighting(Lighting::Off);
+    (tank, rock_front)
 }
 
 #[test]
