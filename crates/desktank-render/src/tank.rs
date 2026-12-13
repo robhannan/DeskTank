@@ -11,8 +11,9 @@ use crate::grid::DirtyRects;
 use crate::hud::{self, BrushPreview, Magnifier, Palette, PaletteLayout};
 use crate::inspect::{InspectCard, InspectPage, Inspected, ScreenRect};
 use crate::layout::Layout;
-use crate::light_beams::{self, Beams};
+use crate::light_beams::{self, Beams, GLINT_STEP};
 use crate::pacing::{FrameRequest, Pacer};
+use crate::renderer::LightFx;
 use crate::renderer::{Building, Overlay, Renderer};
 use crate::timer::GpuTimer;
 use crate::tour::{COVER_PAN_TICKS, Stage, Tour, TourCard};
@@ -29,6 +30,13 @@ pub const NARROW_TARGET_W: u32 = 3 * crate::card::CARD_W;
 
 /// Minimum interval between sway-only redraws (100 ms = 10 fps).
 const SWAY_INTERVAL: Duration = Duration::from_millis(100);
+/// Tells the glint pattern's seed apart from the shaft's at one preview seed.
+const GLINT_SEED: u64 = 0x6C69_6E74_5EED_0001;
+/// World ticks (20 Hz) between caustic pattern steps. The pattern shifts only
+/// when a frame is drawn for another reason, and never asks for one.
+const CAUSTIC_STEP_TICKS: u64 = 10;
+/// Steps before the caustic phase wraps, to keep it exact in f32.
+const CAUSTIC_PERIOD: u64 = 1 << 12;
 
 const SWAY_ENABLED: u8 = 1 << 0;
 const SWAY_BATTERY: u8 = 1 << 1;
@@ -233,7 +241,11 @@ pub struct Tank {
     lighting: Lighting,
     sun: Option<Sun>,
     beams: Beams,
+    /// Surface glints, on their own schedule at a lower frame rate.
+    glints: Beams,
     light_beams_drawn: bool,
+    /// Whether caustics may show on lit ground (on by default).
+    caustics: bool,
     /// The scaled day/night clock (see [`Tank::update_local_time`]).
     day_clock: DayClock,
     /// Creatures version last drawn (`None` before the first frame).
@@ -301,7 +313,9 @@ impl Tank {
                 daylight::DaylightSchedule::FIXED,
             ),
             beams: Beams::default(),
+            glints: Beams::glints(),
             light_beams_drawn: false,
+            caustics: true,
             day_clock: DayClock::default(),
             creatures_drawn: None,
             plants_drawn: None,
@@ -353,7 +367,8 @@ impl Tank {
         self.sway.set_flag(SWAY_HIDDEN, hidden);
         if hidden {
             self.sway.last_frame = None;
-            self.needs_frame |= self.beams.cancel() && self.light_beams_drawn;
+            let dropped = self.beams.cancel() | self.glints.cancel();
+            self.needs_frame |= dropped && self.light_beams_drawn;
         } else if was && (self.sway.enabled() || self.camera_animates()) {
             // The last frame may be swayed and sway may have been turned
             // off (battery, saver) while hidden, and the camera stood still:
@@ -455,6 +470,15 @@ impl Tank {
         }
     }
 
+    /// Turns the render-only caustics on lit ground on or off. They are on by
+    /// default wherever lighting is; this is for tests and diagnostics.
+    pub fn set_caustics(&mut self, enabled: bool) {
+        if self.caustics != enabled {
+            self.caustics = enabled;
+            self.needs_frame = true;
+        }
+    }
+
     /// The directional lighting preference.
     #[must_use]
     pub fn lighting(&self) -> Lighting {
@@ -476,14 +500,19 @@ impl Tank {
     /// Overrides the scheduled light shafts with a reproducible 16-second
     /// burst sampled at an explicit age. Used by captures and diagnostics.
     /// Pass `None` to return to the ordinary daytime schedule.
+    /// The surface glints follow the same preview, with their own pattern.
     pub fn set_light_beam_preview(&mut self, preview: Option<(u64, Duration)>) {
         self.needs_frame |= self.beams.set_preview(preview);
+        self.needs_frame |= self
+            .glints
+            .set_preview(preview.map(|(seed, age)| (seed ^ GLINT_SEED, age)));
     }
 
     /// Starts a seeded diagnostic burst on the host clock, subject to the
     /// usual visibility and frame cap. The next `tick` samples its age.
     pub fn start_light_beam_burst(&mut self, seed: u64, start: Duration) {
         self.beams.start_preview(start, seed);
+        self.glints.start_preview(start, seed ^ GLINT_SEED);
     }
 
     /// Whether the last frame contained visible shafts. A visible host
@@ -493,9 +522,11 @@ impl Tank {
         self.light_beams_drawn
     }
 
-    /// Whether a shaft would be visible: lit by a sun that is up with enough
-    /// daylight (the dawn and dusk ramps start almost as dark as night) over
-    /// enough water, on a visible, ordinary tank.
+    /// Whether the daytime light effects would be visible: lit by a sun that
+    /// is up with enough daylight (the dawn and dusk ramps start almost as
+    /// dark as night) over enough water, on a visible, ordinary tank. OLED
+    /// keeps water and air black and the overlay keeps the desktop's own
+    /// light, so neither gets them.
     fn beams_allowed(&self) -> bool {
         let water = self.world.height().saturating_sub(self.world.surface_row());
         !self.sway.hidden()
@@ -507,6 +538,76 @@ impl Tank {
                 self.time_of_day,
                 self.daylight_schedule,
             )) > light_beams::MIN_DAYLIGHT
+    }
+
+    /// The frame's render-only light effects. Each is empty unless the
+    /// daytime gates (see `beams_allowed`) pass. Caustics have no schedule:
+    /// their strength follows the sun and their phase the world clock, and
+    /// a frame drawn for any other reason shows whichever step it is on.
+    fn light_fx(&self) -> LightFx {
+        if !self.beams_allowed() {
+            return LightFx::default();
+        }
+        let caustics = self.sun.filter(|_| self.caustics).map_or(0.0, |sun| {
+            let tint = daylight::tint_with_schedule(self.time_of_day, self.daylight_schedule);
+            sun.caustic_strength(1.0 - daylight::darkness(tint))
+        });
+        #[allow(clippy::cast_precision_loss)] // below 2^12
+        let caustic_phase = (self.world.tick_count() / CAUSTIC_STEP_TICKS % CAUSTIC_PERIOD) as f32;
+        LightFx {
+            beams: self.beams.frame(),
+            glints: self.glints.frame(),
+            glint_open: self.surface_open(),
+            caustics,
+            caustic_phase,
+        }
+    }
+
+    /// Per column, whether the cell at the water's surface is plain water, so
+    /// a glint there is not under a floating plant or other floating thing.
+    fn surface_open(&self) -> Vec<bool> {
+        let (width, row) = (self.world.width(), self.world.surface_row());
+        let Some(water) = self.world.materials().id("water") else {
+            return Vec::new();
+        };
+        self.world
+            .cells()
+            .get(row * width..(row + 1) * width)
+            .map_or_else(Vec::new, |cells| {
+                cells.iter().map(|cell| cell.material == water).collect()
+            })
+    }
+
+    /// Whether the current glint step would draw anything: some glint the
+    /// camera can see, over open water, in daylight bright enough to show. A
+    /// step of nothing needs no frame of its own.
+    fn glint_step_shows(&self) -> bool {
+        let Some(frame) = self.glints.frame() else {
+            return false;
+        };
+        let row = self.world.surface_row();
+        #[allow(clippy::cast_precision_loss)] // grid rows
+        if self
+            .camera
+            .is_some_and(|v| v.y > row as f32 + 1.0 || v.y + v.h < row as f32 - 1.0)
+        {
+            return false;
+        }
+        let tint = daylight::tint_with_schedule(self.time_of_day, self.daylight_schedule);
+        let direction = self.sun.map_or([0.0, 1.0], Sun::direction);
+        let mut bytes = [0; light_beams::BUFFER_BYTES];
+        let mut out = light_beams::Instances::new(&mut bytes);
+        #[allow(clippy::cast_possible_truncation)] // grid sizes
+        let grid = (self.world.width() as u32, self.world.height() as u32);
+        frame.glints(
+            grid,
+            row,
+            direction,
+            light_beams::daylight(tint),
+            &self.surface_open(),
+            &mut out,
+        );
+        out.count() > 0
     }
 
     /// The day's lighting and rest times.
@@ -1459,10 +1560,21 @@ impl Tank {
         for _ in 0..sim_ticks {
             self.step();
         }
-        let (beam_animates, beam_expired) =
-            self.beams.advance(now, self.beams_allowed(), sim_ticks > 0);
-        // A burst that never drew (or already cleared) leaves nothing behind.
-        self.needs_frame |= beam_expired && self.light_beams_drawn;
+        let allowed = self.beams_allowed();
+        let (beam_animates, beam_expired) = self.beams.advance(now, allowed, sim_ticks > 0);
+        let (glint_animates, glint_expired) = self.glints.advance(now, allowed, sim_ticks > 0);
+        // A burst that never drew (or already cleared) leaves nothing behind,
+        // and one expiring while the other still shows is cleared by that one.
+        let showing = self.beams.frame().is_some() || self.glints.frame().is_some();
+        self.needs_frame |= (beam_expired || glint_expired) && !showing && self.light_beams_drawn;
+        // A glint step draws only if nothing else did within the step: a tank
+        // that moves its fish or sways its plants already draws more often.
+        // Nor does a step with nothing to show, unless the last frame had
+        // glints that this one must clear.
+        let glint_due = glint_animates
+            && self.pacer.idle_for(now, GLINT_STEP)
+            && (self.light_beams_drawn || self.glint_step_shows());
+        let beam_animates = beam_animates || glint_due;
         let world_wanted = self.frame_wanted();
         let sway_on = self.sway_active();
         let sway_wanted = sway_on && self.sway.frame_due(now);
@@ -1480,6 +1592,8 @@ impl Tank {
         let mut wake_at = self
             .pacer
             .wake_at(now, (wanted && !redraw) || beam_animates);
+        // The glints need no wake of their own: the simulation's tick, at
+        // 20 Hz, calls in often enough for a step of 150 ms.
         if let Some(beam_wake) = self.beams.wake_at() {
             wake_at = wake_at.min(beam_wake);
         }
@@ -1537,9 +1651,12 @@ impl Tank {
     pub fn pause(&mut self) {
         self.pacer.pause();
         self.sway.last_frame = None;
-        // A pinned preview stays and keeps its frame; shafts of a burst clear.
+        // A pinned preview stays and keeps its frame; shafts and glints of a
+        // burst clear.
         self.beams.pause();
-        self.needs_frame |= self.light_beams_drawn && self.beams.frame().is_none();
+        self.glints.pause();
+        self.needs_frame |=
+            self.light_beams_drawn && self.beams.frame().is_none() && self.glints.frame().is_none();
     }
 
     /// Asks for a frame even if the world hasn't changed (resize, expose).
@@ -1737,7 +1854,7 @@ impl Tank {
         self.flow_drawn = self.world.device_rebuilds();
         self.upload_hud(gpu);
         let cover_pan = self.cover_pan_active();
-        let beams = self.beams.frame().filter(|_| self.beams_allowed());
+        let fx = self.light_fx();
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };
@@ -1774,7 +1891,7 @@ impl Tank {
                 ui_size: self.ui_size,
             },
             oled,
-            beams,
+            &fx,
             self.timer.as_ref(),
         );
         if let Some(t) = &self.timer {
@@ -1840,6 +1957,8 @@ impl Tank {
 
 #[cfg(test)]
 mod tests {
+    /// A way to switch off the light effects, named for its failure message.
+    type Gate = (&'static str, fn(&mut Tank));
     use super::*;
     use desktank_sim::tools::{PaletteItem, Tool};
     use desktank_sim::{Brush, MaterialTable, Propagule, Rect, WorldConfig};
@@ -3638,6 +3757,7 @@ mod tests {
     fn a_settled_tank_wakes_for_the_beam_and_draws_only_during_the_burst() {
         let mut tank = clock_tank(1.0);
         tank.beams = Beams::seeded(7);
+        tank.glints = Beams::quiet();
         tank.tick(Duration::ZERO);
         assert!(!tank.tick(Duration::from_millis(50)).redraw);
         let start = tank.beams.wake_at().unwrap();
@@ -3726,6 +3846,208 @@ mod tests {
     }
 
     #[test]
+    fn light_effects_follow_the_sun_and_every_gate() {
+        let mut tank = clock_tank(1.0);
+        tank.beams = Beams::seeded(9);
+        tank.glints = Beams::seeded_glints(9);
+        let noon = tank.light_fx().caustics;
+        assert!(noon > 0.99, "overhead sun at midday: {noon}");
+        tank.set_time_of_day(390);
+        let sunrise = tank.light_fx().caustics;
+        assert!(sunrise > 0.0 && sunrise < noon / 2.0, "low sun: {sunrise}");
+        tank.set_time_of_day(1000);
+        let afternoon = tank.light_fx().caustics;
+        assert!(afternoon < noon && afternoon > sunrise, "{afternoon}");
+
+        let gates: [Gate; 6] = [
+            ("night", |tank| tank.set_time_of_day(0)),
+            ("lighting off", |tank| tank.set_lighting(Lighting::Off)),
+            ("OLED", |tank| tank.set_oled(true)),
+            ("overlay", |tank| tank.set_overlay_water_alpha(Some(0.5))),
+            ("hidden", |tank| tank.set_hidden(true)),
+            ("dark polar night", |tank| {
+                tank.set_daylight_schedule(daylight::DaylightSchedule::from_sun_times(600, 600));
+            }),
+        ];
+        for (name, gate) in gates {
+            let mut tank = clock_tank(1.0);
+            tank.set_light_beam_preview(Some((3, Duration::from_secs(6))));
+            assert!(tank.light_fx().caustics > 0.0, "{name}");
+            assert!(tank.light_fx().beams.is_some() && tank.light_fx().glints.is_some());
+            gate(&mut tank);
+            let fx = tank.light_fx();
+            assert_eq!(fx.caustics, 0.0, "{name}");
+            assert!(fx.beams.is_none() && fx.glints.is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn caustics_follow_the_world_clock_and_never_ask_for_a_frame() {
+        let mut tank = clock_tank(1.0);
+        tank.beams = Beams::quiet();
+        tank.glints = Beams::quiet();
+        let phase = |tank: &Tank| tank.light_fx().caustic_phase;
+        let before = phase(&tank);
+        assert_eq!(phase(&tank), before, "held between steps");
+        for _ in 0..CAUSTIC_STEP_TICKS {
+            tank.step();
+        }
+        assert_ne!(
+            phase(&tank),
+            before,
+            "a step of world time moves the pattern"
+        );
+        assert!(phase(&tank) < 4096.0);
+
+        // A settled noon tank with caustics on draws nothing, however long
+        // the world ticks, and its wake-ups stay the simulation's own.
+        tank.tick(Duration::ZERO);
+        tank.mark_drawn();
+        assert_eq!(count_frames(&mut tank, Duration::ZERO, 600), 0);
+        let wake = tank.tick(Duration::from_secs(700)).wake_at;
+        assert!(
+            wake <= Duration::from_secs(700) + Duration::from_millis(100),
+            "{wake:?}"
+        );
+    }
+
+    #[test]
+    fn a_settled_tank_draws_glints_a_step_at_a_time_and_then_sleeps() {
+        let tick = Duration::from_millis(50);
+        let mut tank = clock_tank(1.0);
+        tank.beams = Beams::quiet();
+        tank.glints = Beams::seeded_glints(21);
+        tank.tick(Duration::ZERO);
+        tank.tick(tick);
+        let start = tank.glints.wake_at().unwrap();
+        assert!(start >= Duration::from_secs(40));
+        // Nothing until the burst: the sim's own ticks draw no frame.
+        let quiet = start.as_secs() - 1;
+        assert_eq!(
+            count_frames_every(&mut tank, Duration::ZERO, u32::try_from(quiet).unwrap(), 50),
+            0
+        );
+
+        let mut now = Duration::from_secs(quiet);
+        let (mut frames, mut shown) = (Vec::new(), Vec::new());
+        while now < start + Duration::from_secs(14) {
+            now += tick;
+            let req = tank.tick(now);
+            // The glints never ask the host to wake ahead of its ticks.
+            assert!(req.wake_at <= now + tick);
+            if req.redraw {
+                let on = tank.glints.frame().is_some();
+                shown.push(on);
+                tank.mark_drawn();
+                // What the renderer reports: glint instances were drawn.
+                tank.light_beams_drawn = on;
+                frames.push(now);
+            }
+        }
+        // One frame a step while it lasts (never the frame cap) and one more
+        // that clears the finished burst.
+        let (clear, steps) = frames.split_last().unwrap();
+        assert_eq!(shown.last(), Some(&false), "the last frame clears it");
+        assert!(shown[..shown.len() - 1].iter().all(|&on| on));
+        let seconds = steps
+            .last()
+            .unwrap()
+            .checked_sub(steps[0])
+            .unwrap()
+            .as_secs_f64();
+        assert!((5.0..=12.5).contains(&seconds), "{seconds} s");
+        assert!(
+            (f64::from(u32::try_from(steps.len()).unwrap()) - seconds / 0.15).abs() <= 3.0,
+            "{} frames in {seconds} s",
+            steps.len()
+        );
+        assert!(
+            steps
+                .windows(2)
+                .all(|w| w[1].checked_sub(w[0]).unwrap() >= Duration::from_millis(150))
+        );
+        assert!(*clear > *steps.last().unwrap());
+        assert!(tank.light_fx().glints.is_none(), "the burst is over");
+        assert_eq!(count_frames_every(&mut tank, now, 20, 50), 0);
+    }
+
+    #[test]
+    fn a_glint_burst_that_would_show_nothing_draws_no_frames() {
+        let build = |cover: bool| {
+            let mut tank = clock_tank(1.0);
+            tank.beams = Beams::quiet();
+            tank.glints = Beams::seeded_glints(21);
+            if cover {
+                // Something fixed over the whole surface, like a floating mat.
+                let rock = tank.world().materials().id("rock").unwrap();
+                let (row, width) = (tank.world().surface_row(), tank.world().width());
+                let strip = desktank_sim::Rect {
+                    x0: 0,
+                    y0: row,
+                    x1: width,
+                    y1: row + 1,
+                };
+                tank.world_mut()
+                    .fill_rect(strip, rock, desktank_sim::Brush::Replace)
+                    .unwrap();
+                let body = tank.world().body_at(0, row).unwrap();
+                tank.world_mut().set_anchored(body, true);
+            }
+            tank.tick(Duration::ZERO);
+            tank.tick(Duration::from_millis(50));
+            tank.mark_drawn();
+            tank
+        };
+        let run = |tank: &mut Tank| {
+            let start = tank.glints.wake_at().unwrap();
+            let seconds = u32::try_from(start.as_secs() + 14).unwrap();
+            count_frames_every(tank, Duration::from_millis(50), seconds, 50)
+        };
+        let mut open = build(false);
+        let mut covered = build(true);
+        assert!(!covered.surface_open().iter().any(|&open| open));
+        assert!(run(&mut open) > 20, "the glints draw over open water");
+        assert_eq!(run(&mut covered), 0, "and none over a covered surface");
+    }
+
+    #[test]
+    fn glints_add_no_frames_to_a_tank_that_already_draws_every_tick() {
+        let build = |glints: Beams| {
+            let mut world = World::new(
+                WorldConfig {
+                    width: 64,
+                    height: 36,
+                    seed: 8,
+                    water_level: 0.9,
+                },
+                MaterialTable::builtin().unwrap(),
+            )
+            .unwrap();
+            let tetra = world.species().id("neon_tetra").unwrap();
+            world.add_creature(tetra, 30, 20).unwrap();
+            let mut tank = Tank::new(world, TankConfig::default());
+            tank.beams = Beams::quiet();
+            tank.glints = glints;
+            tank.set_time_of_day(720);
+            tank.tick(Duration::ZERO);
+            tank.tick(Duration::from_millis(50));
+            tank.mark_drawn();
+            tank
+        };
+        let mut plain = build(Beams::quiet());
+        let mut with = build(Beams::seeded_glints(4));
+        let start = with.glints.wake_at().unwrap();
+        let seconds = u32::try_from(start.as_secs() + 20).unwrap();
+        let base = count_frames_every(&mut plain, Duration::ZERO, seconds, 50);
+        let frames = count_frames_every(&mut with, Duration::ZERO, seconds, 50);
+        assert!(
+            base > seconds * 15,
+            "the fish keeps the tank drawing: {base}"
+        );
+        assert_eq!(frames, base);
+    }
+
+    #[test]
     fn beams_are_cancelled_when_lighting_cannot_show_them_or_the_tank_pauses() {
         let suppress: [fn(&mut Tank); 6] = [
             |tank| tank.set_time_of_day(0),
@@ -3738,6 +4060,7 @@ mod tests {
         for disable in suppress {
             let mut tank = clock_tank(1.0);
             tank.beams = Beams::seeded(83);
+            tank.glints = Beams::quiet();
             tank.tick(Duration::ZERO);
             tank.tick(Duration::from_millis(50));
             let start = tank.beams.wake_at().unwrap();

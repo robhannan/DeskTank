@@ -15,7 +15,7 @@ use crate::card::{self, CardLayout};
 use crate::grid::{self, DirtyRects};
 use crate::hud::{BrushPreview, Magnifier, MagnifierLayout, PaletteLayout};
 use crate::layout::{Layout, even_scale};
-use crate::light_beams::{BeamFrame, BeamGpu};
+use crate::light_beams::{BeamFrame, BeamGpu, Instances};
 use crate::lighting::{self, Lightmap, Sun};
 use crate::plants::{self, PlantTints};
 use crate::post::{Offscreen, Post};
@@ -130,10 +130,10 @@ pub struct Overlay {
 /// Darkening of water at the floor relative to the surface.
 const DEPTH_DIM: f32 = 0.5;
 
-/// Size of the `View` uniform block in `tank.wgsl`, in bytes (304 base, the
+/// Size of the `View` uniform block in `tank.wgsl`, in bytes (320 base, the
 /// epiphyte boxes and 16 ripple vec4s).
 const VIEW_BYTES: u64 =
-    304 + (EPIPHYTE_BOXES as u64) * 16 + (desktank_sim::MAX_DEVICES as u64) * 16;
+    320 + (EPIPHYTE_BOXES as u64) * 16 + (desktank_sim::MAX_DEVICES as u64) * 16;
 /// How many boxes the shader tests a pixel against for epiphyte art: the
 /// bounds of the epiphyte plants, merged down to this many.
 const EPIPHYTE_BOXES: usize = 4;
@@ -191,6 +191,9 @@ pub struct Renderer {
     light_texture: wgpu::Texture,
     light_sampler: wgpu::Sampler,
     light_dir: [f32; 2],
+    /// The caustics' strength and phase for the frame being drawn.
+    caustics: [f32; 2],
+    caustic_pipeline: Option<wgpu::RenderPipeline>,
     beam_gpu: Option<BeamGpu>,
     /// Each plant's base cell when its bands were last uploaded, and the
     /// plants version then: a stem plant's leaf bands follow its base
@@ -382,6 +385,8 @@ impl Renderer {
             light_texture,
             light_sampler,
             light_dir: [1.0; 2],
+            caustics: [0.0; 2],
+            caustic_pipeline: None,
             beam_gpu: None,
             plant_bases: BTreeMap::new(),
             bases_version: None,
@@ -1180,6 +1185,8 @@ impl Renderer {
             1.0 / (self.light_texture.width() * lighting::SCALE) as f32,
             1.0 / (self.light_texture.height() * lighting::SCALE) as f32,
         ])
+        .chain(self.caustics)
+        .chain([0.0; 2])
         .flat_map(f32::to_le_bytes)
         .collect()
     }
@@ -1212,7 +1219,7 @@ impl Renderer {
         surface_ripple_threshold: f32,
         overlay: Overlay,
         oled: bool,
-        beams: Option<BeamFrame>,
+        fx: &LightFx,
         timer: Option<&GpuTimer>,
     ) -> bool {
         let camera = camera.filter(|v| v.is_valid() && size.0 > 0 && size.1 > 0);
@@ -1242,7 +1249,9 @@ impl Renderer {
             (size.0.div_ceil(divisor), size.1.div_ceil(divisor))
         };
         self.building = overlay.building;
+        self.caustics = [fx.caustics, fx.caustic_phase];
         self.create_building_ground_pipeline(gpu);
+        self.create_caustic_pipeline(gpu);
         // With a camera the tank draws without the overlay, which draws in
         // screen space afterwards (the field tint belongs to the tank).
         let tank_overlay = if camera.is_some() {
@@ -1316,7 +1325,11 @@ impl Renderer {
                 self.lens_view = lens_bytes;
             }
         }
-        let beam_count = self.upload_beams(gpu, beams, surface_row, daylight);
+        let beam_count = self.upload_beams(gpu, fx, surface_row, daylight);
+        let draw = Draw {
+            beams: beam_count,
+            caustics: fx.caustics > 0.0,
+        };
         let front_pass = self.algae.front_film_visible
             && (!front_in_layers(self.format, gpu.split_grid) || overlay_water_alpha.is_some());
         let Some(view) = camera else {
@@ -1329,7 +1342,7 @@ impl Renderer {
                 front_pass,
                 ViewBounds::Within(self.plant_pixels(layout, size)),
                 ViewBounds::Within(self.detail_pixels(layout, size)),
-                beam_count,
+                draw,
             );
             if let Some(min_px) = overlay.ruler {
                 // Only the edge strips are shaded; the rest of the tank is untouched.
@@ -1347,7 +1360,7 @@ impl Renderer {
                 pass.set_scissor_rect(0, 0, size.0, size.1);
             }
             if let Some(ml) = lens_layout {
-                self.draw_lens(&mut pass, &ml, front_pass, beam_count);
+                self.draw_lens(&mut pass, &ml, front_pass, draw);
             }
             return beam_count > 0;
         };
@@ -1377,7 +1390,7 @@ impl Renderer {
                 front_pass,
                 ViewBounds::Within(self.plant_pixels(source_layout, source_size)),
                 ViewBounds::Within(self.detail_pixels(source_layout, source_size)),
-                beam_count,
+                draw,
             );
         }
         // Where the view puts the grid, for the overlay's brush outline.
@@ -1425,7 +1438,7 @@ impl Renderer {
         pass.set_bind_group(0, offscreen.bind_group(), &[]);
         pass.draw(0..3, 0..1);
         if let Some(ml) = lens_layout {
-            self.draw_lens(&mut pass, &ml, front_pass, beam_count);
+            self.draw_lens(&mut pass, &ml, front_pass, draw);
             pass.set_scissor_rect(0, 0, size.0, size.1);
         }
         pass.set_pipeline(&camera.overlay_pipeline);
@@ -1434,24 +1447,35 @@ impl Renderer {
         beam_count > 0
     }
 
+    /// Writes this frame's shafts, motes and glints and returns how many
+    /// instances to draw.
     fn upload_beams(
         &mut self,
         gpu: &Gpu,
-        frame: Option<BeamFrame>,
+        fx: &LightFx,
         surface_row: usize,
         daylight: [f32; 3],
     ) -> u32 {
-        let Some(frame) = frame else {
+        if fx.beams.is_none() && fx.glints.is_none() {
             return 0;
-        };
+        }
         let mut bytes = [0; crate::light_beams::BUFFER_BYTES];
-        let count = frame.instances(
-            self.grid,
-            surface_row,
-            self.light_dir,
-            crate::light_beams::daylight(daylight),
-            &mut bytes,
-        );
+        let mut out = Instances::new(&mut bytes);
+        let sunlight = crate::light_beams::daylight(daylight);
+        if let Some(frame) = fx.beams {
+            frame.instances(self.grid, surface_row, self.light_dir, sunlight, &mut out);
+        }
+        if let Some(frame) = fx.glints {
+            frame.glints(
+                self.grid,
+                surface_row,
+                self.light_dir,
+                sunlight,
+                &fx.glint_open,
+                &mut out,
+            );
+        }
+        let count = out.count();
         if count > 0 {
             let beams = self.beam_gpu.get_or_insert_with(|| {
                 BeamGpu::new(
@@ -1470,6 +1494,25 @@ impl Renderer {
             );
         }
         count
+    }
+
+    /// Makes the split grid's caustics pass the first time its strength is
+    /// above zero, on the shared bind layout like the other tank passes. The
+    /// one-pass grid blends the caustics into the ground in `fs_main`, under
+    /// the plants and the front film, so it needs no pass of its own.
+    fn create_caustic_pipeline(&mut self, gpu: &Gpu) {
+        if gpu.split_grid && self.caustics[0] > 0.0 && self.caustic_pipeline.is_none() {
+            self.caustic_pipeline = Some(create_tank_pipeline(
+                &gpu.device,
+                &self.pipeline_layout,
+                &self.shader,
+                self.format,
+                "tank fs_caustics",
+                "fs_caustics",
+                Some(wgpu::BlendState::ALPHA_BLENDING),
+                &[],
+            ));
+        }
     }
 
     /// Builds the camera's pipelines and uniform on first use, and the
@@ -1558,7 +1601,7 @@ impl Renderer {
         pass: &mut wgpu::RenderPass<'_>,
         ml: &MagnifierLayout,
         front_pass: bool,
-        beam_count: u32,
+        draw: Draw,
     ) {
         pass.set_scissor_rect(
             ml.lens_origin.0,
@@ -1573,7 +1616,7 @@ impl Renderer {
             front_pass,
             ViewBounds::Everywhere,
             ViewBounds::Everywhere,
-            beam_count,
+            draw,
         );
         if ml.frame_size.0 > 0 && ml.frame_size.1 > 0 {
             pass.set_scissor_rect(
@@ -1609,7 +1652,7 @@ impl Renderer {
         front_pass: bool,
         plants: ViewBounds,
         details: ViewBounds,
-        beam_count: u32,
+        draw: Draw,
     ) {
         let pipelines = &self.pipelines;
         pass.set_bind_group(0, bind_group, &[]);
@@ -1653,6 +1696,12 @@ impl Renderer {
                     pass.set_pipeline(film);
                     pass.draw(0..3, 0..1);
                 }
+                if draw.caustics
+                    && let Some(caustics) = &self.caustic_pipeline
+                {
+                    pass.set_pipeline(caustics);
+                    pass.draw(0..3, 0..1);
+                }
             }
         }
         for p in [
@@ -1693,13 +1742,34 @@ impl Renderer {
             pass.set_pipeline(&self.front_film);
             pass.draw(0..3, 0..1);
         }
-        if beam_count > 0
+        if draw.beams > 0
             && let Some(beams) = &self.beam_gpu
         {
-            beams.draw(pass, beam_count, matches!(plants, ViewBounds::Everywhere));
+            beams.draw(pass, draw.beams, matches!(plants, ViewBounds::Everywhere));
             pass.set_bind_group(0, bind_group, &[]);
         }
     }
+}
+
+/// What the frame's additive light effects draw: how many shaft, mote and
+/// glint instances, and whether the caustics pass runs.
+#[derive(Clone, Copy, Debug)]
+struct Draw {
+    beams: u32,
+    caustics: bool,
+}
+
+/// One frame's render-only light effects, all zero or `None` when nothing
+/// shows. Built by the tank, which owns the schedules and the gates.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LightFx {
+    pub(crate) beams: Option<BeamFrame>,
+    pub(crate) glints: Option<BeamFrame>,
+    /// Per column, whether the surface cell is open water for a glint.
+    pub(crate) glint_open: Vec<bool>,
+    /// Caustic strength, 0 to 1, and the pattern's phase in steps.
+    pub(crate) caustics: f32,
+    pub(crate) caustic_phase: f32,
 }
 
 /// Cells round the plants that the plant passes still shade: a swaying

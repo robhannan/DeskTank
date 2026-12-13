@@ -2,7 +2,7 @@
 //! shear between rows, so a ray follows a straight line without repeated
 //! interpolation. A short filter across each row softens the shadow edges.
 
-use desktank_sim::daylight::{DaylightSchedule, MINUTES_PER_DAY, PolarDaylight};
+use desktank_sim::daylight::{self, DaylightSchedule, MINUTES_PER_DAY, PolarDaylight};
 use desktank_sim::ecology::LightConfig;
 use desktank_sim::{ALGAE_DENSITY_MASK, DEPTH_BANDS, MaterialId, Rect, World};
 
@@ -12,6 +12,15 @@ pub(crate) const SCALE: u32 = 4;
 const MAX_BUCKET: i8 = 8;
 const SLOPE_STEPS: i32 = 4;
 const AMBIENT: [f32; 3] = [0.62, 0.65, 0.71];
+/// Steps from neutral to the full warm or cool grade.
+const TONE_STEPS: i8 = 4;
+/// Low sun lights the tank amber and rose while the sky fills the shade with
+/// blue. The daylight tint is multiplied on top, so both stay gentle.
+const WARM_DIRECT: [f32; 3] = [1.0, 0.95, 0.88];
+const WARM_AMBIENT: [f32; 3] = [0.60, 0.64, 0.78];
+/// Moonlight is cool and slightly dimmer than daylight; its shade is bluer.
+const MOON_DIRECT: [f32; 3] = [0.78, 0.90, 1.0];
+const MOON_AMBIENT: [f32; 3] = [0.54, 0.62, 0.84];
 /// The palette already darkens deep water. Leave most direct light intact
 /// along an open ray so a caster still reads clearly on the bed.
 const WATER_ABSORPTION_SCALE: f32 = 0.10;
@@ -46,6 +55,9 @@ impl Lighting {
 pub struct Sun {
     bucket: i8,
     up: bool,
+    /// The grade of the light, in steps from cool moonlight (negative)
+    /// through neutral daylight to the warm low sun (positive).
+    tone: i8,
 }
 
 impl Sun {
@@ -76,7 +88,11 @@ impl Sun {
             }
             _ => 0,
         };
-        Some(Self { bucket, up })
+        Some(Self {
+            bucket,
+            up,
+            tone: tone(minute, schedule),
+        })
     }
 
     /// Direction the light travels in grid coordinates (positive y is down).
@@ -87,11 +103,64 @@ impl Sun {
         [slope * y, y]
     }
 
+    /// How strongly sunlight ripples on lit ground, 0 to 1: the daylight
+    /// (0 at night) times the sun's height, which is least when it grazes.
+    /// A sun that is down gives none.
+    #[must_use]
+    pub(crate) fn caustic_strength(self, daylight: f32) -> f32 {
+        if !self.up {
+            return 0.0;
+        }
+        let high = ((self.direction()[1] - 0.4) / 0.6).clamp(0.0, 1.0);
+        daylight.clamp(0.0, 1.0) * (0.25 + 0.75 * high)
+    }
+
     /// Whether the schedule is in daylight or a twilight ramp.
     #[must_use]
     pub fn is_up(self) -> bool {
         self.up
     }
+}
+
+/// Follows the daylight tint's red-to-blue balance, which is warm at
+/// sunrise and sunset and cool at night, in `TONE_STEPS` steps. A grade
+/// that moves only when a step changes keeps a settled tank from redrawing
+/// every minute of a twilight ramp.
+fn tone(minute: u16, schedule: DaylightSchedule) -> i8 {
+    let [red, _, blue] = daylight::tint_with_schedule(minute, schedule);
+    // The warmest and coolest tints differ by about this much in red - blue.
+    let warm = ((red - blue) / 0.36).clamp(0.0, 1.0);
+    let cool = ((blue - red) / 0.28).clamp(0.0, 1.0);
+    #[allow(clippy::cast_possible_truncation)] // within -4..=4
+    let steps = ((warm - cool) * f32::from(TONE_STEPS)).round() as i8;
+    steps
+}
+
+/// The ambient and direct light colours for a tone step.
+fn grade(tone: i8) -> ([f32; 3], [f32; 3]) {
+    let amount = f32::from(tone.abs().min(TONE_STEPS)) / f32::from(TONE_STEPS);
+    let (ambient, direct) = if tone >= 0 {
+        (WARM_AMBIENT, WARM_DIRECT)
+    } else {
+        (MOON_AMBIENT, MOON_DIRECT)
+    };
+    let mix = |from: [f32; 3], to: [f32; 3]| {
+        std::array::from_fn(|c| from[c] + (to[c] - from[c]) * amount)
+    };
+    (mix(AMBIENT, ambient), mix([1.0; 3], direct))
+}
+
+/// Light colour by direct visibility: the ambient grade rising to the
+/// direct grade.
+fn colour_table(tone: i8) -> [[u8; 4]; 256] {
+    let (ambient, direct) = grade(tone);
+    std::array::from_fn(|level| {
+        let alpha = u8::try_from(level).unwrap_or_default();
+        let visibility = f32::from(alpha) / 255.0;
+        let [r, g, b] =
+            std::array::from_fn(|c| unorm(ambient[c] + (direct[c] - ambient[c]) * visibility));
+        [r, g, b, alpha]
+    })
 }
 
 fn quantize(elapsed: u16, length: u16) -> i8 {
@@ -130,6 +199,7 @@ pub(crate) struct Lightmap {
     build_band: u8,
     depths: Vec<u8>,
     bucket: Option<i8>,
+    tone: i8,
     initialized: bool,
     cells_changed: bool,
     rays: Vec<f32>,
@@ -156,6 +226,7 @@ impl Lightmap {
             build_band: 0,
             depths: Vec::new(),
             bucket: None,
+            tone: 0,
             initialized: false,
             cells_changed: false,
             rays: vec![1.0; width],
@@ -165,12 +236,7 @@ impl Lightmap {
             bed_surface: vec![None; width],
             received: vec![1.0; width],
             pixels: vec![255; width * height * 4],
-            colours: std::array::from_fn(|level| {
-                let alpha = u8::try_from(level).unwrap_or_default();
-                let [r, g, b] = AMBIENT
-                    .map(|ambient| unorm(ambient + (1.0 - ambient) * (f32::from(alpha) / 255.0)));
-                [r, g, b, alpha]
-            }),
+            colours: colour_table(0),
         }
     }
 
@@ -200,7 +266,11 @@ impl Lightmap {
     /// image, and can discard updates until lighting is enabled again.
     pub(crate) fn update(&mut self, world: &World, sun: Option<Sun>) -> Option<&[u8]> {
         let bucket = sun.map(|sun| sun.bucket);
-        let mut changed = !self.initialized || self.bucket != bucket;
+        let tone = sun.map_or(0, |sun| sun.tone);
+        let mut changed = !self.initialized || self.bucket != bucket || self.tone != tone;
+        if self.tone != tone {
+            self.colours = colour_table(tone);
+        }
         if let Some(bucket) = bucket {
             if let Some(version) = self.coat_version {
                 // Only the blocks whose coat density moved need new inputs.
@@ -250,6 +320,7 @@ impl Lightmap {
         }
         self.initialized = true;
         self.bucket = bucket;
+        self.tone = tone;
         self.cells_changed = false;
         changed.then_some(&self.pixels)
     }
@@ -513,7 +584,16 @@ mod tests {
         tile(&mut world, "rock");
         let mut map = Lightmap::new(size((40, 40)));
         for (bucket, x) in [(0, 4), (4, 7), (-4, 1)] {
-            let pixels = map.update(&world, Some(Sun { bucket, up: true })).unwrap();
+            let pixels = map
+                .update(
+                    &world,
+                    Some(Sun {
+                        bucket,
+                        up: true,
+                        tone: 0,
+                    }),
+                )
+                .unwrap();
             assert_eq!(visibility(pixels, x, 5), 64);
             assert_eq!(visibility(pixels, x + 1, 5), 223);
             assert_eq!(visibility(pixels, x + 2, 5), 255);
@@ -546,7 +626,16 @@ mod tests {
                 y1: 20,
             };
             world.fill_rect(area, rock, Brush::Replace).unwrap();
-            let pixels = map.update(&world, Some(Sun { bucket, up: true })).unwrap();
+            let pixels = map
+                .update(
+                    &world,
+                    Some(Sun {
+                        bucket,
+                        up: true,
+                        tone: 0,
+                    }),
+                )
+                .unwrap();
             for y in 6..9 {
                 let dark: Vec<_> = (0..24)
                     .filter(|&x| pixels[(y * 24 + x) * 4 + 3] < 190)
@@ -575,6 +664,7 @@ mod tests {
         let sun = Some(Sun {
             bucket: 6,
             up: true,
+            tone: 0,
         });
         let _ = map.update(&world, sun).unwrap();
         let version = world.coat_version();
@@ -594,6 +684,7 @@ mod tests {
         let sun = Some(Sun {
             bucket: 0,
             up: true,
+            tone: 0,
         });
         let mut map = Lightmap::new(size((40, 40)));
         let pixels = map.update(&air, sun).unwrap();
@@ -618,6 +709,7 @@ mod tests {
         let sun = Some(Sun {
             bucket: 0,
             up: true,
+            tone: 0,
         });
         assert!(map.update(&world, sun).is_some());
         assert!(map.update(&world, sun).is_none());
@@ -626,7 +718,8 @@ mod tests {
                 &world,
                 Some(Sun {
                     bucket: 0,
-                    up: false
+                    up: false,
+                    tone: 0,
                 })
             )
             .is_none()
@@ -643,6 +736,76 @@ mod tests {
 
         assert_eq!(size((640, 360)), (160, 90));
         assert_eq!(size((41, 43)), (11, 11));
+    }
+
+    #[test]
+    fn the_grade_is_warm_at_the_twilight_peaks_neutral_by_day_and_blue_at_night() {
+        let schedule = DaylightSchedule::FIXED;
+        let tone = |minute| Sun::at(Lighting::Solar, minute, schedule).unwrap().tone;
+        assert_eq!(tone(390), TONE_STEPS, "sunrise");
+        assert_eq!(tone(1230), TONE_STEPS, "sunset");
+        assert_eq!(tone(720), 0);
+        assert_eq!(tone(0), -TONE_STEPS);
+        assert!(tone(375) > 0 && tone(420) > 0 && tone(420) < TONE_STEPS);
+        assert!(tone(1260) < tone(1230), "dusk cools into night");
+        // Fixed light has the same grade as solar light at that time.
+        let fixed = Sun::at(Lighting::Fixed, 390, schedule).unwrap();
+        assert_eq!(fixed.tone, TONE_STEPS);
+
+        let day = colour_table(0);
+        assert_eq!(day[255], [255, 255, 255, 255], "midday light is white");
+        assert_eq!(
+            day[0][..3],
+            AMBIENT.map(unorm),
+            "midday shade is the old ambient"
+        );
+        let warm = colour_table(TONE_STEPS);
+        assert!(
+            warm[255][0] > warm[255][1] && warm[255][1] > warm[255][2],
+            "{warm:?}"
+        );
+        assert!(
+            warm[0][2] > warm[0][0],
+            "the shade stays blue under a warm sun"
+        );
+        let moon = colour_table(-TONE_STEPS);
+        assert!(moon[255][2] > moon[255][0] && moon[255][2] >= moon[255][1]);
+        assert!(moon[0][2] > moon[0][0], "moon shade is blue");
+        // The grade only changes light colour, never its visibility.
+        for table in [&day, &warm, &moon] {
+            assert!(
+                table
+                    .iter()
+                    .enumerate()
+                    .all(|(i, c)| usize::from(c[3]) == i)
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_tone_recolours_the_lightmap_without_a_new_sweep_input() {
+        let world = world(1.0);
+        let mut map = Lightmap::new(size((40, 40)));
+        let sun = |tone| {
+            Some(Sun {
+                bucket: 0,
+                up: true,
+                tone,
+            })
+        };
+        let noon = map.update(&world, sun(0)).unwrap().to_vec();
+        assert!(map.update(&world, sun(0)).is_none());
+        let dusk = map.update(&world, sun(TONE_STEPS)).unwrap().to_vec();
+        assert!(map.update(&world, sun(TONE_STEPS)).is_none());
+        let night = map.update(&world, sun(-TONE_STEPS)).unwrap().to_vec();
+        let at = (5 * 10 + 4) * 4;
+        // The same visibility reaches every grade.
+        assert_eq!(noon[at + 3], dusk[at + 3]);
+        assert_eq!(noon[at + 3], night[at + 3]);
+        assert!(dusk[at] > dusk[at + 2], "warm");
+        assert!(night[at + 2] > night[at], "cool");
+        // No lighting is exactly the neutral image regardless of any tone.
+        assert!(map.update(&world, None).unwrap().iter().all(|b| *b == 255));
     }
 
     #[test]

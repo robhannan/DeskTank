@@ -62,3 +62,39 @@ follow-up increment.
 in water respect `water_opacity()` so dark silhouettes are not painted over
 desktop windows. In OLED mode, multiplicative lighting preserves `#000000`
 water and air.
+
+**Light flourishes (Phase 1c).** Three effects ride on the lightmap, none of
+them in OLED or the overlay and none touching `desktank-sim`:
+
+- *Grade.* The lightmap's direct and ambient colours follow the daylight tint's
+  red-blue balance in four steps each way, so lit surfaces turn amber at the
+  low sun while the sky-filled shade stays blue, and moonlight is a cool
+  blue-white over a bluer shade. The tone is
+  quantized to nine levels (−4 to +4), so it changes about twelve times over
+  an evening's twilight (four rising to the warm peak, eight falling through
+  neutral to night), about once every ten minutes, and the same in Fixed mode,
+  whose sun bucket never moves. That is far coarser than the daylight tint,
+  which already asks for a frame every minute of a ramp. A step re-sweeps the
+  lightmap with a new colour table and uploads it once (58 KiB at 640×360),
+  in the frame that tint change was drawing anyway, and a settled tank
+  between steps does nothing.
+  At midday the grade is neutral, so lighting Off and midday are unchanged.
+- *Caustics.* A fragment-only blend pass after the ground (`fs_caustics`, on
+  the shared bind layout, built on first use) draws thin, broken filaments of
+  warm light, with faint dim patches between them, over the top four cells of
+  exposed substrate, hardscape and wood. They are strongest on flat upward
+  faces (a bed's top, a flat stone) and fade on the shoulders of round ones,
+  judged from the neighbours either side of the topmost cell, and they soften
+  with depth. Direct visibility from the lightmap's alpha keeps shadowed tops
+  plain, and the sun's height and the daylight scale them. The pattern
+  animates by world time in half-second steps but **never requests a frame**:
+  it shifts whenever another redraw (creatures, a beam, a glint) happens and
+  is otherwise frozen at the last drawn phase, so a settled tank still draws
+  zero frames. Animating them alone would need continuous redraws, which the
+  resource budget forbids.
+- *Glints.* One-texel twinkles (a run of up to three, or a small cross) on the
+  surface row, in the beam pass's instance buffer (no new binding or pipeline).
+  They share the burst scheduler of the shafts, at 6–12 s every 40–120 s, and
+  draw one frame per 150 ms step only if no other frame drew within it. They
+  need no wake of their own, since the simulation's 20 Hz tick calls in often
+  enough.

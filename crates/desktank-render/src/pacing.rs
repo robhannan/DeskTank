@@ -75,6 +75,13 @@ impl Pacer {
             .is_none_or(|t| now >= t + self.frame_interval)
     }
 
+    /// Whether no frame has been drawn in the last `span`, so an effect that
+    /// would add one only for itself may.
+    #[must_use]
+    pub fn idle_for(&self, now: Duration, span: Duration) -> bool {
+        self.last_frame.is_none_or(|t| now >= t + span)
+    }
+
     /// Records that a frame is being drawn at `now`.
     pub fn frame_drawn(&mut self, now: Duration) {
         self.last_frame = Some(now);
