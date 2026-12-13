@@ -16,7 +16,7 @@ use crate::renderer::{Building, Overlay, Renderer};
 use crate::timer::GpuTimer;
 use crate::tour::{COVER_PAN_TICKS, Stage, Tour, TourCard};
 use crate::ui_size::UiSize;
-use crate::{Gpu, HudInsets, PaletteOrientation, TankSurface};
+use crate::{Gpu, HudInsets, Lighting, PaletteOrientation, Sun, TankSurface};
 
 /// Frame-rate cap for optional plant sway (SPEC §2.7, T6d).
 pub const SWAY_MAX_FPS: u32 = 10;
@@ -229,6 +229,8 @@ pub struct Tank {
     /// The day's lighting and rest times (the fixed schedule unless the host
     /// follows the sun, see [`Tank::set_daylight_schedule`]).
     daylight_schedule: daylight::DaylightSchedule,
+    lighting: Lighting,
+    sun: Option<Sun>,
     /// The scaled day/night clock (see [`Tank::update_local_time`]).
     day_clock: DayClock,
     /// Creatures version last drawn (`None` before the first frame).
@@ -289,6 +291,12 @@ impl Tank {
             flow_drawn: 0,
             time_of_day: daylight::NOON,
             daylight_schedule: daylight::DaylightSchedule::FIXED,
+            lighting: Lighting::default(),
+            sun: Sun::at(
+                Lighting::default(),
+                daylight::NOON,
+                daylight::DaylightSchedule::FIXED,
+            ),
             day_clock: DayClock::default(),
             creatures_drawn: None,
             plants_drawn: None,
@@ -380,7 +388,7 @@ impl Tank {
     /// Pins the time of day (minutes after midnight) the tank is lit for
     /// (`--time`, `capture`): the scaled clock restarts from `minute` and is
     /// no longer seeded by [`Tank::update_local_time`] until the next call.
-    /// Asks for a frame only if the tint changes. Default: noon. The world
+    /// Asks for a frame when the tint or sun changes. Default: noon. The world
     /// gets it too: creatures rest at night ([`World::set_time_of_day`]).
     pub fn set_time_of_day(&mut self, minute: u16) {
         self.day_clock.clock.set_minute(minute);
@@ -392,8 +400,8 @@ impl Tank {
     /// follow local time). At the default time ratio, or with location sync
     /// on, the minute is applied directly. Otherwise the first call seeds the
     /// scaled clock and later calls leave it running, so a faster or slower
-    /// day isn't snapped back to wall-clock time. Asks for a frame only if
-    /// the tint changes, so a host can call this every minute.
+    /// day isn't snapped back to wall-clock time. A host can call this every
+    /// minute; the render state only changes with the tint or sun.
     pub fn update_local_time(&mut self, minute: u16) {
         let minute = minute % daylight::MINUTES_PER_DAY;
         if self.day_clock.location_sync || !self.clock_scaled() {
@@ -421,7 +429,7 @@ impl Tank {
     /// sunset at the user's location
     /// ([`daylight::DaylightSchedule::solar_schedule`]). The world gets it
     /// too, so creatures wake and settle with the sun. Asks for a frame only
-    /// if the tint at the current time of day changes, so a host can call
+    /// if the tint or sun at the current time of day changes, so a host can call
     /// this every minute. Default: [`daylight::DaylightSchedule::FIXED`].
     pub fn set_daylight_schedule(&mut self, schedule: daylight::DaylightSchedule) {
         let bits = |s| daylight::tint_with_schedule(self.time_of_day, s).map(f32::to_bits);
@@ -430,6 +438,33 @@ impl Tank {
         }
         self.world.set_daylight_schedule(schedule);
         self.daylight_schedule = schedule;
+        self.update_sun();
+    }
+
+    /// Sets the render-only directional lighting mode.
+    pub fn set_lighting(&mut self, lighting: Lighting) {
+        if self.lighting != lighting {
+            self.lighting = lighting;
+            self.update_sun();
+        }
+    }
+
+    /// The directional lighting preference.
+    #[must_use]
+    pub fn lighting(&self) -> Lighting {
+        self.lighting
+    }
+
+    /// The current quantized sun direction and daylight state, when enabled.
+    #[must_use]
+    pub fn sun(&self) -> Option<Sun> {
+        self.sun
+    }
+
+    fn update_sun(&mut self) {
+        let sun = Sun::at(self.lighting, self.time_of_day, self.daylight_schedule);
+        self.needs_frame |= sun != self.sun;
+        self.sun = sun;
     }
 
     /// The day's lighting and rest times.
@@ -454,8 +489,7 @@ impl Tank {
         (self.world.time_ratio() - DEFAULT_TIME_RATIO).abs() >= f32::EPSILON
     }
 
-    /// Applies `minute` to the world and the tint, asking for a frame only
-    /// if the tint changed.
+    /// Applies `minute` to the world, its tint and the quantized sun.
     fn apply_minute(&mut self, minute: u16) {
         let minute = minute % daylight::MINUTES_PER_DAY;
         self.world.set_time_of_day(minute);
@@ -465,6 +499,7 @@ impl Tank {
             self.needs_frame = true;
         }
         self.time_of_day = minute;
+        self.update_sun();
     }
 
     /// Catches the world up by `seconds` ([`World::catch_up`]) and, when the
@@ -1622,7 +1657,7 @@ impl Tank {
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };
-        renderer.upload(gpu, &self.world, &mut self.dirty);
+        renderer.upload(gpu, &self.world, &mut self.dirty, self.sun, self.building);
         renderer.upload_sprites(
             gpu,
             &self.world,
@@ -3542,12 +3577,37 @@ mod tests {
     }
 
     #[test]
+    fn solar_lighting_redraws_on_a_step_without_touching_the_world() {
+        let mut tank = clock_tank(1.0);
+        assert_eq!(tank.lighting(), Lighting::Solar);
+        tank.set_time_of_day(800);
+        tank.mark_drawn();
+        tank.set_time_of_day(801);
+        assert!(!tank.needs_frame);
+        tank.set_time_of_day(950);
+        assert!(tank.needs_frame);
+        tank.mark_drawn();
+
+        let before = desktank_sim::save::encode(tank.world());
+        let awake = tank.world().awake_chunks();
+        let fields = tank.world().fields_version();
+        tank.set_lighting(Lighting::Off);
+        assert!(tank.needs_frame);
+        assert_eq!(tank.sun(), None);
+        tank.set_lighting(Lighting::Fixed);
+        assert!(tank.sun().is_some());
+        assert_eq!(desktank_sim::save::encode(tank.world()), before);
+        assert_eq!(tank.world().awake_chunks(), awake);
+        assert_eq!(tank.world().fields_version(), fields);
+    }
+
+    #[test]
     fn a_scaled_clock_requests_no_frames_on_a_daylight_plateau() {
         let mut tank = clock_tank(60.0);
-        tank.update_local_time(600);
+        tank.update_local_time(800);
         tank.mark_drawn();
         step_minutes_at_60(&mut tank, 30);
-        assert_eq!(tank.time_of_day(), 630);
+        assert_eq!(tank.time_of_day(), 830);
         assert!(!tank.needs_frame, "same tint, no frame wanted");
     }
 
@@ -3634,7 +3694,7 @@ mod tests {
         // 10:00 is full day under the fixed schedule.
         tank.update_local_time(600);
         tank.mark_drawn();
-        let same_day = daylight::DaylightSchedule::from_sun_times(5 * 60, 22 * 60);
+        let same_day = daylight::DaylightSchedule::from_sun_times(6 * 60, 21 * 60);
         tank.set_daylight_schedule(same_day);
         assert_eq!(tank.daylight_schedule(), same_day);
         assert_eq!(tank.world().daylight_schedule(), same_day);
@@ -3652,6 +3712,7 @@ mod tests {
     #[test]
     fn apply_minute_follows_the_active_schedule() {
         let mut tank = clock_tank(1.0);
+        tank.set_lighting(Lighting::Fixed);
         tank.update_local_time(7 * 60);
         tank.mark_drawn();
         tank.set_daylight_schedule(daylight::DaylightSchedule::from_sun_times(4 * 60, 22 * 60));
@@ -3685,6 +3746,7 @@ mod tests {
     #[test]
     fn set_time_of_day_requests_a_frame_only_when_the_tint_changes() {
         let mut tank = clock_tank(1.0);
+        tank.set_lighting(Lighting::Fixed);
         tank.set_time_of_day(600);
         tank.mark_drawn();
         tank.set_time_of_day(700);

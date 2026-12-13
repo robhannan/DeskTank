@@ -5,7 +5,7 @@
 
 use std::sync::OnceLock;
 
-use desktank_render::{Gpu, GpuOptions, Tank, TankConfig, UiSize, wgpu};
+use desktank_render::{Gpu, GpuOptions, Lighting, Tank, TankConfig, UiSize, wgpu};
 use desktank_sim::{Brush, MaterialTable, World, WorldConfig};
 
 #[path = "../../src/testing.rs"]
@@ -1603,6 +1603,64 @@ fn pitched_blinker_keeps_its_art_and_halo_in_both_directions() {
         tank.set_time_of_day(720);
     }
     panic!("fish did not reach all required poses: {poses:?}");
+}
+
+#[test]
+fn cast_shadows_follow_water_alpha_and_the_active_build_band() {
+    use desktank_render::FrontBands::{Ghost, Hide};
+
+    let size = (160, 160);
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    for split_grid in [false, true] {
+        let Some(gpu) = gpu_with(GpuOptions {
+            split_grid: Some(split_grid),
+            ..GpuOptions::default()
+        }) else {
+            return;
+        };
+        let mut world = World::new(
+            WorldConfig {
+                width: 40,
+                height: 40,
+                seed: 7,
+                water_level: 0.8,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        let rock = world.materials().id("rock").unwrap();
+        world.set_build_band(Some(0));
+        world.paint(20, 15, 5, rock, Brush::Replace).unwrap();
+        let mut tank = Tank::new(world, TankConfig::default());
+        tank.set_time_of_day(13 * 60 + 30);
+        let draw = |tank: &mut Tank| render_sized(gpu, tank, format, size);
+        let shadowed = draw(&mut tank);
+        let shadow = px_at(&shadowed, size.0, 80, 112);
+        let lit = px_at(&shadowed, size.0, 120, 112);
+        assert!(
+            lit[2] > shadow[2] + 8,
+            "split={split_grid}: visible rock shadow"
+        );
+        for front in [Hide, Ghost] {
+            tank.set_building(Some(building(7, front)));
+            let water = draw(&mut tank);
+            assert!(max_diff(&px_at(&water, size.0, 80, 112), &lit) <= 2);
+        }
+        tank.set_building(None);
+        let index = ((112 * size.0 + 80) * 4) as usize;
+        for (opacity, alpha) in [(0.0, 0), (0.25, 64)] {
+            tank.set_overlay_water_alpha(Some(opacity));
+            let water = draw(&mut tank);
+            assert_eq!(water[index + 3], alpha);
+            for (value, base) in water[index..index + 3].iter().zip(shadow) {
+                assert!((f32::from(*value) - f32::from(base) * opacity).abs() <= 1.0);
+            }
+        }
+        tank.set_overlay_water_alpha(None);
+        tank.set_oled(true);
+        let oled = draw(&mut tank);
+        assert_eq!(&oled[index..index + 4], &[0, 0, 0, 255]);
+    }
 }
 
 #[test]
@@ -3241,7 +3299,10 @@ fn building_hides_and_ghosts_what_is_in_front_of_the_active_band() {
                     })
                     .expect("a tetra in front of the back band");
             }
-            Tank::new(world, TankConfig::default())
+            let mut tank = Tank::new(world, TankConfig::default());
+            // Isolate the colour blend from the change in cast shadows.
+            tank.set_lighting(Lighting::Off);
+            tank
         };
         let back = desktank_sim::DEPTH_BANDS - 1;
         let mut tank = make(true, true);
@@ -3725,7 +3786,10 @@ fn substrate_bands_cue_depth_and_follow_building_visibility() {
                     );
                 }
             }
-            Tank::new(world, TankConfig::default())
+            let mut tank = Tank::new(world, TankConfig::default());
+            // Isolate the colour blend from the change in cast shadows.
+            tank.set_lighting(Lighting::Off);
+            tank
         };
         let mut water = make(None);
         let mut front = make(Some(0));
@@ -3831,7 +3895,8 @@ fn banded_debris_draws_behind_nearer_plant_art() {
         };
         let draw = |world, mode| {
             let mut tank = Tank::new(world, TankConfig::default());
-            tank.set_sway(false);
+            // These pixel comparisons isolate the geometry and depth haze.
+            tank.set_lighting(Lighting::Off);
             tank.set_building(mode);
             render_sized(gpu, &mut tank, wgpu::TextureFormat::Rgba8Unorm, size)
         };
