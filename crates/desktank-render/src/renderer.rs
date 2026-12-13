@@ -1600,6 +1600,7 @@ impl Renderer {
     }
 
     /// Draws the grid and creature sprites with `bind_group`.
+    #[allow(clippy::too_many_arguments)] // one view's target, bounds and shafts
     fn draw_view(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
