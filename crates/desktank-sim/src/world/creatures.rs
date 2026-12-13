@@ -165,7 +165,7 @@ const HOLD_TICKS: u64 = 2;
 /// Creature random streams: above every chunk id, below the life stream.
 const CREATURE_STREAM: u64 = 1 << 48;
 /// Distance from the target within which a creature slows down.
-const ARRIVE: i64 = 4 * ONE as i64;
+const ARRIVE: i32 = 4 * ONE;
 /// Distance from a wander target that counts as arrived.
 const REACHED: i64 = 2 * ONE as i64;
 /// Wander targets last this many ticks at most (a random span from here).
@@ -700,6 +700,8 @@ pub(super) struct Creatures {
     /// Reused start-of-tick list of open water at the surface (empty
     /// while no air-breather is searching for air).
     gaps: Vec<breathing::Gap>,
+    previous_gaps: Vec<breathing::Gap>,
+    air_routes: breathing::Routes,
     next_id: u32,
     kinds: Vec<Option<Kind>>,
     /// Per material: a creature's body may overlap it.
@@ -880,6 +882,8 @@ impl Creatures {
             scared: false,
             substrate_moved: false,
             gaps: Vec::new(),
+            previous_gaps: Vec::new(),
+            air_routes: breathing::Routes::default(),
             near: Vec::new(),
             next_id: 1,
             kinds,
@@ -2342,7 +2346,11 @@ impl World {
                 k.cruise
             };
         }
-        self.apply_current(c, bottom_walking);
+        // The final approach to a surfacing waypoint compensates for the
+        // current so the body can line up precisely with the next edge.
+        if speed != ARRIVE {
+            self.apply_current(c, bottom_walking);
+        }
 
         // Move, sliding along whatever blocks one axis; a plant in the way
         // sends it to another band.
@@ -2622,13 +2630,15 @@ impl World {
     /// terrace (to follow a wander target, or in the air of a hop or a
     /// swim) would land on the front band's bed, with the front band's few
     /// plants. To come forward it must still stand in the new band, or be
-    /// going for food (which a film on the near side of a rock may need). It
-    /// may go back a band, climbing the step of the bed there if need be
+    /// going for food (which a film on the near side of a rock may need)
+    /// or swimming for air. It may go back a band, climbing the step of
+    /// the bed there if need be
     /// (see [`World::walker_climb`]), so a meal never strands it in front.
     /// Where the bed is level across the bands, nothing changes.
     fn walker_may_shift(&self, k: &Kind, c: &Creature, band: u8) -> bool {
         k.zone != Zone::Bottom
             || band > c.band()
+            || c.needs.action == needs::Action::Surface
             || c.food.is_some()
             || c.turn != 0
             || !self.fits(k, c.turn, c.x, c.y + ONE, band)
@@ -3288,6 +3298,10 @@ impl World {
         let Some(b) = body_extent(wide, tall, x, y, self.width, self.height) else {
             return false;
         };
+        self.fits_rect(b, band, soft)
+    }
+
+    fn fits_rect(&self, b: Rect, band: Option<u8>, soft: bool) -> bool {
         let mut memo = None;
         (b.y0..b.y1).all(|row| {
             (row * self.width + b.x0..row * self.width + b.x1)
@@ -3430,8 +3444,8 @@ fn steer(k: &Kind, c: &mut Creature, tx: i32, ty: i32, speed: i32, darting: bool
     let (dx, dy) = (i64::from(tx - c.x), i64::from(ty - c.y));
     let d = dist(tx - c.x, ty - c.y);
     let speed = i64::from(speed);
-    let want = if d < ARRIVE {
-        speed * d / ARRIVE
+    let want = if d < i64::from(ARRIVE) {
+        speed * d / i64::from(ARRIVE)
     } else {
         speed
     };

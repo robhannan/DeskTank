@@ -7,14 +7,13 @@
 //!   before diving again.
 //! - **Finding air.** While a breath is due the breather rises straight
 //!   up if the water above is clear to the surface in its own band (a
-//!   floating plant in another band is no obstacle). Else it heads for the
-//!   nearest *gap*: a run of surface columns whose first cell below the
-//!   air is open water (not a floating leaf, rock or wood). A gap with a
-//!   clear [`SHAFT`] below it comes first: it swims across below the
-//!   shaft, clear of the roots a floating-plant mat hangs, then up. Else
-//!   the nearest gap its body fits in at the top, else any. The gaps are found once a tick, and only while some breather is
-//!   searching, by following each column's air–water interface from the
-//!   surface row: a cell or two per column, not a scan of the water.
+//!   floating plant in another band is no obstacle). Otherwise it follows
+//!   a coarse route towards a reachable gap, swimming down or changing
+//!   depth bands if necessary. Searchers with the same body dimensions
+//!   and band range share a distance field, cached across ticks while
+//!   the obstacles and surface gaps stay the same. If the field finds no
+//!   route, the fish still tries nearby gaps, preferring a clear [`SHAFT`].
+//!   The gaps and fields are only needed while some breather is searching.
 //! - **Giving up.** A search lasts [`SEEK`] of every [`RETRY`] after the
 //!   breath fell due; in between, and while there is no gap at all, it
 //!   wanders and feeds as usual, so it never freezes under a mat.
@@ -53,6 +52,9 @@ use super::quirks::salt;
 use super::{Creature, Kind, ONE, TICKS_PER_SECOND, World, centre_of, to_i64};
 use crate::STRESS_LIMIT;
 
+mod routes;
+pub(super) use routes::Cache as Routes;
+
 /// Ticks it skims the surface for floating food after a breath.
 const SKIM: u64 = 3 * TICKS_PER_SECOND as u64;
 /// Ticks of each [`RETRY`] cycle, from the breath falling due, that it
@@ -70,7 +72,7 @@ const CARRY: u64 = 40 * TICKS_PER_SECOND as u64;
 const GULP_RETRY: u64 = 150 * TICKS_PER_SECOND as u64;
 /// Ticks a breath may be overdue before it suffocates: long enough to
 /// rise through the tallest water column.
-const GRACE: u64 = 45 * TICKS_PER_SECOND as u64;
+pub(super) const GRACE: u64 = 45 * TICKS_PER_SECOND as u64;
 /// Ticks a breath may be overdue before an air-breather with the Air need
 /// stops weighing surfacing against its other needs and goes up. Well short
 /// of [`GRACE`], so a fish held up by a meal still has the time to rise.
@@ -237,7 +239,7 @@ impl World {
     /// Refreshes the surface gaps if any of `list` is searching for air,
     /// else clears them.
     pub(super) fn refresh_air_gaps(&mut self, list: &[Creature]) {
-        let mut gaps = core::mem::take(&mut self.creatures.gaps);
+        let mut gaps = core::mem::take(&mut self.creatures.previous_gaps);
         gaps.clear();
         if list
             .iter()
@@ -245,7 +247,40 @@ impl World {
         {
             self.surface_gaps(&mut gaps);
         }
-        self.creatures.gaps = gaps;
+        // Reuse both gap buffers so we can compare the actual runs.
+        core::mem::swap(&mut self.creatures.gaps, &mut gaps);
+        let mut routes = core::mem::take(&mut self.creatures.air_routes);
+        self.refresh_air_routes(list, &gaps, &mut routes);
+        self.creatures.air_routes = routes;
+        self.creatures.previous_gaps = gaps;
+    }
+
+    fn refresh_air_routes(&self, list: &[Creature], previous: &[Gap], routes: &mut Routes) {
+        let mut keys = [None; routes::MAX_FIELDS];
+        let mut len = 0;
+        if !self.creatures.gaps.is_empty() {
+            for c in list {
+                let Some(k) = self.kind(c.species).filter(|k| self.seeking_air(k, c)) else {
+                    continue;
+                };
+                if k.zone == crate::species::Zone::Surfaces || c.held_until >= self.tick {
+                    continue;
+                }
+                let Some(k) = self.grown_kind(c) else {
+                    continue;
+                };
+                let key = routes::Body::of(&k, c);
+                if !keys[..len].contains(&Some(key)) && !self.clear_rise(&k, c) {
+                    keys[len] = Some(key);
+                    len += 1;
+                    if len == keys.len() {
+                        break;
+                    }
+                }
+            }
+        }
+        let keys = keys.into_iter().flatten().collect::<Vec<_>>();
+        routes.refresh(self, &keys, previous != self.creatures.gaps);
     }
 
     /// Every gap at the surface, left to right.
@@ -362,13 +397,20 @@ impl World {
         None
     }
 
-    /// Where to swim for air: the nearest spot in a gap where `c`'s body
+    /// Where to swim for air: directly up or along the shared field first.
+    /// As a fallback, the nearest spot in a gap where `c`'s body
     /// sits with its top row in the water's top row. A gap with a clear
     /// shaft [`SHAFT`] rows down below it comes first: it swims across
     /// below the shaft (clear of hanging roots), then straight up. Else the
     /// nearest gap its body fits in at the top, else the nearest at all,
     /// swum to directly. `None` with no gap: the surface is covered.
-    pub(super) fn gap_target(&self, k: &Kind, c: &Creature) -> Option<(i32, i32, i32)> {
+    pub(super) fn gap_target(&self, k: &Kind, c: &mut Creature) -> Option<(i32, i32, i32)> {
+        if self.clear_rise(k, c) {
+            return Some(self.rise(k, c));
+        }
+        if let Some(target) = self.creatures.air_routes.target(self, k, c) {
+            return Some(target);
+        }
         let (half_w, half_h) = (k.w * ONE / 2, k.h * ONE / 2);
         let spot = |g: &Gap| {
             // Half a cell in from each edge where the gap allows, so a
@@ -400,20 +442,7 @@ impl World {
             }
             fits(x, bottom)
         };
-        // Clear water straight up to the surface in its own band (where a
-        // floating plant in another band is no obstacle): rise.
         let cell = usize::try_from(c.x.div_euclid(ONE)).unwrap_or(0);
-        if let Some(row) = self.interface(cell.min(self.width - 1)) {
-            let top = cell_fixed(row) + half_h;
-            let bottom = c.y.min(top + SHAFT * ONE);
-            let mut at = top;
-            while at < bottom && self.fits(k, c.turn, c.x, at, c.band()) {
-                at += k.h.max(1) * ONE;
-            }
-            if at >= bottom {
-                return Some(self.rise(k, c));
-            }
-        }
         // Else nearest first, walking out both ways from the gaps around it.
         let gaps = &self.creatures.gaps;
         let split = gaps.partition_point(|g| g.x1 <= cell);
@@ -454,6 +483,25 @@ impl World {
         } else {
             (tx, ty, k.top)
         })
+    }
+
+    /// Checks the whole column from the fish to the air, in its own band.
+    /// Consecutive boxes touch, so they cover every row swept by the body.
+    fn clear_rise(&self, k: &Kind, c: &Creature) -> bool {
+        let cell = usize::try_from(c.x.div_euclid(ONE)).unwrap_or(0);
+        let Some(row) = self.interface(cell.min(self.width - 1)) else {
+            return false;
+        };
+        let (_, tall) = super::extent(k, c.turn);
+        let top = cell_fixed(row) + tall * ONE / 2;
+        let mut at = (c.y - tall * ONE).max(top);
+        while self.fits(k, c.turn, c.x, at, c.band()) {
+            if at == top {
+                return true;
+            }
+            at = (at - tall * ONE).max(top);
+        }
+        false
     }
 
     /// Straight up for air, sliding along a ledge overhead towards the

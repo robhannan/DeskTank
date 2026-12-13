@@ -179,19 +179,20 @@
       distance discount, against the same scores for food, cover and
       driving off a rival. A fed fish with a breath due goes up, a starving
       one beside food finishes its meal, and a betta drives off a rival
-      first. Surfacing still needs a gap in the surface (a covered tank has
-      none) and searches in the usual windows. A fish at the surface when a
-      breath falls due takes it at once, and after a breath it skims the
-      surface for floating food for a few seconds unless a chase is on.
+      first. Surfacing searches in the usual windows when there is a gap in
+      the surface. If the way straight up is blocked, a fish looks for a
+      route to a reachable gap that fits its body. It may swim farther down
+      or change depth bands to get around an obstacle. A fish at the surface
+      when a breath falls due takes it at once, and after a breath it skims
+      the surface for floating food for a few seconds unless a chase is on.
       Once a breath is 30 s overdue, short of the 45 s that starts
-      suffocation, the emergency surfacing takes over and goes up whatever
-      else the fish wants, so a mixed tank with a gap never drowns its
-      air-breathers. A species that weights no Air surfaces the moment a
-      breath is due, as before. A newly placed fish's first breath falls
-      due a whole time between breaths away, as after a breath, so its bar
-      starts full like its other needs. Loading a save keeps the scheduled
-      breath's due tick. When it breathes, the species interval schedules
-      the next breath.
+      suffocation, the emergency trip to the surface takes priority over
+      the fish's other needs. A species that weights no Air surfaces the
+      moment a breath is due, as before. A newly placed fish's first breath
+      falls due a whole time between breaths away, as after a breath, so its
+      bar starts full like its other needs. Loading a save keeps the scheduled
+      breath's due tick. When it breathes, the species interval schedules the
+      next breath.
     - **Facultative gulpers** (`gulps_air`, the axolotl) breathe through
       their gills and swim up for air now and then. The flag is separate
       from `breathes_air`, which keeps meaning "must reach air or die", and

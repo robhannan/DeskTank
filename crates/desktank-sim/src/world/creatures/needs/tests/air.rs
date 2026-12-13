@@ -439,6 +439,60 @@ fn keep_half_fed(world: &mut World, ids: &[CreatureId]) {
 }
 
 #[test]
+fn a_wide_breather_swims_down_to_get_around_a_narrow_slot() {
+    use super::super::super::breathing::GRACE;
+
+    let mut world = World::new(
+        WorldConfig {
+            width: 135,
+            height: 300,
+            seed: 11,
+            water_level: 0.96,
+        },
+        MaterialTable::builtin().unwrap(),
+    )
+    .unwrap();
+    let gourami = world.species().id("honey_gourami").unwrap();
+    let id = world.add_creature(gourami, 57, 81).unwrap();
+    let rock = world.materials().id("rock").unwrap();
+    world.set_build_band(Some(0));
+    // An 8-cell slot in the roof, and room to swim down and round the
+    // right wall. Each block spans all bands, so shifting alone cannot help.
+    for (x0, y0, x1, y1) in [
+        (0, 40, 53, 75),
+        (61, 40, 101, 75),
+        (0, 73, 48, 106),
+        (66, 73, 106, 106),
+    ] {
+        world
+            .fill_rect(Rect { x0, y0, x1, y1 }, rock, Brush::Replace)
+            .unwrap();
+        let body = world.body_at(x0, y1 - 1).unwrap();
+        assert!(world.set_anchored(body, true));
+    }
+    let fish = world.creature_mut(id).unwrap();
+    fish.next_breath = 0;
+    let kind = world.grown_kind(world.creature(id).unwrap()).unwrap();
+    assert!(kind.w > 8);
+    let mut deepest = 81;
+    // A reachable route should be found on the first search, well before
+    // suffocation. The fish must go down far enough to round the right wall.
+    for _ in 0..GRACE {
+        world.tick();
+        let fish = world.creature(id).unwrap();
+        deepest = deepest.max(fish.cell().1);
+        if fish.next_breath > world.tick {
+            assert!(deepest >= 106, "the fish must have rounded the wall");
+            return;
+        }
+    }
+    panic!(
+        "the fish never escaped the pocket: {:?}",
+        world.creature(id)
+    );
+}
+
+#[test]
 fn obligate_breathers_do_not_drown_in_a_long_mixed_run() {
     let mut world = lidded_tank(240, 0..70);
     let s = i64::try_from(world.surface_row()).unwrap();
