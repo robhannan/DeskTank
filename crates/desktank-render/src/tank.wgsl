@@ -5651,13 +5651,18 @@ fn caustic_ground(style: i32) -> bool {
         || style == STYLE_DRAGON_STONE || style == STYLE_SEIRYU;
 }
 
-// A net of bright ripple lines, in cell units `q`. `t` only changes with the
-// phase step, so a settled tank holds one pattern between redraws.
-fn caustic_level(q: vec2<f32>, t: f32) -> f32 {
-    let a = sin(q.x * 1.9 + t * 0.9 + 1.4 * sin(q.y * 1.3 - t * 0.5));
-    let b = sin(q.y * 2.7 - t * 0.7 + 1.1 * sin(q.x * 1.1 + t * 0.6));
-    let v = 1.0 - abs(a + b) * 0.5;
-    return floor(pow(v, 4.0) * 3.99) / 3.0;
+// Dappled ripple light, in cell units `q`: thin, broken filaments (x: 0, 0.5
+// or 1) where two slow waves cancel, and the slightly dimmer patches between
+// the drifting low-frequency gate's lit parts (y: 0 to 1, soft), so the filaments
+// read on pale sand as well as dark rock. `t` only changes with the phase
+// step, so a settled tank holds one pattern between redraws.
+fn caustic_level(q: vec2<f32>, t: f32) -> vec2<f32> {
+    let a = sin(q.x * 1.7 + t * 0.9 + 1.5 * sin(q.y * 1.1 - t * 0.5));
+    let b = sin(q.y * 2.3 - t * 0.7 + 1.2 * sin(q.x * 0.9 + t * 0.6));
+    let core = smoothstep(0.80, 0.95, 1.0 - abs(a + b) * 0.5);
+    let gate = sin(q.x * 0.55 + t * 0.3 + sin(q.y * 0.7)) * sin(q.y * 0.9 - t * 0.25 + q.x * 0.2);
+    let strength = core * smoothstep(-0.3, 0.3, gate);
+    return vec2<f32>((step(0.12, strength) + step(0.5, strength)) * 0.5, smoothstep(0.1, -0.6, gate));
 }
 
 // Rippling light on the exposed tops of ground, added after the ground and
@@ -5696,17 +5701,34 @@ fn fs_caustics(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if below < 0.5 {
         discard;
     }
+    // Light ripples on flat upward faces: a bed's top or a flat stone, not
+    // the shoulder of a round one. Each of the two neighbours either side
+    // counts when it is the same material with open water above it, as the
+    // topmost cell is.
+    let top = at - vec2<i32>(0, i32(below) - 1);
+    var flat_face = 0.0;
+    for (var side = -1; side <= 1; side += 2) {
+        for (var reach = 1; reach <= 2; reach++) {
+            let beside = top + vec2<i32>(reach * side, 0);
+            if same_mat(beside, mat) && !same_mat(beside - vec2<i32>(0, 1), mat) {
+                flat_face += 0.25;
+            }
+        }
+    }
+    let flatness = 0.16 + 0.84 * smoothstep(0.2, 0.7, flat_face);
     let texels = beam_texels_per_cell();
     let q = (floor(grid_pos * texels) + 0.5) / texels;
     let level = caustic_level(q, view.caustics.y * 0.45);
-    // The light reaching the open cell above the face, fading down the cell.
+    // The light reaching the open cell above the face, fading down the cell
+    // and softer at the bed's depth.
     let visibility = textureSampleLevel(lightmap, light_sampler, (q - vec2<f32>(0.0, below)) * view.light_dir.zw, 0.0).a;
-    let face = 1.0 - (below - 1.0 + fract(grid_pos.y)) / f32(CAUSTIC_DEPTH);
-    // Blend toward warm light on the crests and a little toward the dark
-    // water in the troughs, so the pattern reads on pale sand and dark rock.
-    let amount = view.caustics.x * face * smoothstep(0.10, 0.90, visibility);
-    let crest = level > 0.0;
-    let colour = select(vec3<f32>(0.03, 0.09, 0.17), vec3<f32>(1.0, 0.95, 0.78) * view.daylight.rgb, crest);
-    let alpha = amount * select(0.22, 0.34 + 0.6 * level, crest);
+    let face = 1.0 - 0.9 * (below - 1.0 + fract(grid_pos.y)) / f32(CAUSTIC_DEPTH);
+    let softer = mix(1.0, 0.7, clamp((q.y - view.surface_row) / max(view.grid.y - view.surface_row, 1.0), 0.0, 1.0));
+    // A low-contrast blend: warm light along the filaments and a faint dim
+    // in the patches between them.
+    let amount = view.caustics.x * face * softer * flatness * smoothstep(0.10, 0.90, visibility);
+    let bright = level.x > 0.0;
+    let colour = select(vec3<f32>(0.04, 0.10, 0.18), vec3<f32>(1.0, 0.95, 0.80) * view.daylight.rgb, bright);
+    let alpha = amount * select(0.07 * level.y, 0.40 + 0.35 * level.x, bright);
     return vec4<f32>(out(colour).rgb, alpha);
 }

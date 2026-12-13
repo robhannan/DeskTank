@@ -72,15 +72,19 @@ them in OLED or the overlay and none touching `desktank-sim`:
   blue-white over a bluer shade. A grade step re-colours the lightmap
   like a sun bucket does and is no more frequent than the buckets.
   At midday the grade is neutral, so lighting Off and midday are unchanged.
-- *Caustics.* A fragment-only additive pass after the ground (`fs_caustics`,
-  on the shared bind layout, built on first use) blends quantized ripple lines
-  over the top four cells of exposed substrate, hardscape and wood. Direct
-  visibility from the lightmap's alpha keeps shadowed tops plain, and the sun's
-  height and the daylight scale them. The pattern animates by world time in
-  half-second steps but **never requests a frame**: it shifts whenever another
-  redraw (creatures, a beam, a glint) happens and is otherwise frozen at the
-  last drawn phase, so a settled tank still draws zero frames. Animating them
-  alone would need continuous redraws, which the resource budget forbids.
+- *Caustics.* A fragment-only blend pass after the ground (`fs_caustics`, on
+  the shared bind layout, built on first use) draws thin, broken filaments of
+  warm light, with faint dim patches between them, over the top four cells of
+  exposed substrate, hardscape and wood. They are strongest on flat upward
+  faces (a bed's top, a flat stone) and fade on the shoulders of round ones,
+  judged from the neighbours either side of the topmost cell, and they soften
+  with depth. Direct visibility from the lightmap's alpha keeps shadowed tops
+  plain, and the sun's height and the daylight scale them. The pattern
+  animates by world time in half-second steps but **never requests a frame**:
+  it shifts whenever another redraw (creatures, a beam, a glint) happens and
+  is otherwise frozen at the last drawn phase, so a settled tank still draws
+  zero frames. Animating them alone would need continuous redraws, which the
+  resource budget forbids.
 - *Glints.* One-texel twinkles (a run of up to three, or a small cross) on the
   surface row, in the beam pass's instance buffer (no new binding or pipeline).
   They share the burst scheduler of the shafts, at 6–12 s every 40–120 s, and

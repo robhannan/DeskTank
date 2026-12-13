@@ -1591,9 +1591,8 @@ impl Tank {
         // burst clear.
         self.beams.pause();
         self.glints.pause();
-        self.needs_frame |= self.light_beams_drawn
-            && self.beams.frame().is_none()
-            && self.glints.frame().is_none();
+        self.needs_frame |=
+            self.light_beams_drawn && self.beams.frame().is_none() && self.glints.frame().is_none();
     }
 
     /// Asks for a frame even if the world hasn't changed (resize, expose).
