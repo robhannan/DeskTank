@@ -4476,8 +4476,11 @@ fn health_tint(rgb: vec3<f32>, health: f32) -> vec3<f32> {
 // An sRGB-encoded colour as the target expects it. Shading happens in
 // encoded space on every target, so captures, windows and the web agree.
 fn out(c: vec3<f32>) -> vec4<f32> {
-    let linear = select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
-    return vec4<f32>(select(c, linear, view.srgb_target > 0.5), 1.0);
+    return vec4<f32>(select(c, srgb_to_linear(c), view.srgb_target > 0.5), 1.0);
+}
+
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
 }
 
 fn overlay_enabled() -> bool {
@@ -5567,6 +5570,9 @@ struct LightBeamVertex {
     @location(1) @interpolate(flat) light: vec3<f32>,
 };
 
+// Typical encoded brightness of lit open water, where the shafts show.
+const LIGHT_BEAM_WATER: f32 = 0.6;
+
 fn beam_texels_per_cell() -> f32 {
     return select(select(1.0, 2.0, u32(view.scale) % 2u == 0u), 4.0, fine_scale());
 }
@@ -5604,19 +5610,24 @@ fn fs_light_beams(v: LightBeamVertex) -> @location(0) vec4<f32> {
         || outside_lens(v.pos.xy) || hud_at(v.pos.xy).a > 0.5 {
         discard;
     }
-    let srgb = view.srgb_target > 0.5;
-    var strength = select(0.42, 0.22, srgb);
+    var strength = 0.42;
     if v.light.z < 0.5 {
         let depth = cell.y - v.shape.y;
         let fraction = clamp(depth / v.shape.w, 0.0, 1.0);
         let width = v.light.x * (1.0 + 0.45 * fraction);
         let across = abs(cell.x - v.shape.x - v.shape.z * depth) / width;
         let edges = 1.0 - smoothstep(0.09, 1.0, across);
-        strength = select(0.105, 0.036, srgb) * edges * (1.0 - smoothstep(0.05, 1.0, fraction));
+        strength = 0.105 * edges * (1.0 - smoothstep(0.05, 1.0, fraction));
     }
     // Same UVs as tank_light, using the direct visibility channel. Dim
     // penumbras stay soft and an opaque caster cuts the shaft off below it.
     let visibility = textureSampleLevel(lightmap, light_sampler, cell * view.light_dir.zw, 0.0).a;
     let gain = strength * v.light.y * smoothstep(0.10, 0.90, visibility);
-    return vec4<f32>(vec3<f32>(1.0, 0.91, 0.71) * gain, 0.0);
+    // `strength` is the lift in encoded space, as on the web canvas. An sRGB
+    // target adds in linear light, so give it the linear amount that lifts
+    // the encoded value over open water the same distance.
+    let encoded = vec3<f32>(1.0, 0.91, 0.71) * gain;
+    let base = vec3<f32>(LIGHT_BEAM_WATER);
+    let linear = srgb_to_linear(base + encoded) - srgb_to_linear(base);
+    return vec4<f32>(select(encoded, linear, view.srgb_target > 0.5), 0.0);
 }
