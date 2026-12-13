@@ -203,11 +203,15 @@ fn a_betta_drives_off_a_rival_before_a_due_breath_and_surfaces_when_it_is_urgent
     waiting.next_breath = world.tick - URGENT + 1;
     let mut urgent = waiting.clone();
     urgent.next_breath = world.tick - URGENT;
-    let (_, y, _) = world.steering_target(&k, &mut waiting, &mut None, &mut rng);
+    let (_, y, _) = world
+        .steering_target(&k, &mut waiting, &mut None, &mut rng)
+        .motion;
     assert_eq!(waiting.needs.action, Action::Patrol);
     assert_eq!(waiting.quarry, Some(rival));
     assert_eq!(y, world.creature(rival).unwrap().y, "still after the rival");
-    let (_, y, _) = world.steering_target(&k, &mut urgent, &mut None, &mut rng);
+    let (_, y, _) = world
+        .steering_target(&k, &mut urgent, &mut None, &mut rng)
+        .motion;
     assert!(y < urgent.y, "an urgent breath is taken first");
     assert_eq!(urgent.needs.action, Action::Idle);
 }
@@ -224,14 +228,18 @@ fn a_breather_with_air_to_spare_surfaces_by_choice_and_by_the_urgent_mark() {
         c.next_breath = world.tick;
         let mut rng = chunk_stream(world.seed, world.tick, 99);
         assert!(!world.must_surface(&k, &c), "{name} can still wait");
-        let (_, y, speed) = world.steering_target(&k, &mut c, &mut None, &mut rng);
+        let (_, y, speed) = world
+            .steering_target(&k, &mut c, &mut None, &mut rng)
+            .motion;
         assert_eq!(c.needs.action, Action::Surface, "{name}");
         assert!(y < c.y && speed == k.top, "{name} rises at top speed");
         // ...and once it is overdue it goes up without any choice.
         let mut urgent = world.creature(id).unwrap().clone();
         urgent.next_breath = world.tick - URGENT;
         assert!(world.must_surface(&k, &urgent), "{name}");
-        let (_, y, _) = world.steering_target(&k, &mut urgent, &mut None, &mut rng);
+        let (_, y, _) = world
+            .steering_target(&k, &mut urgent, &mut None, &mut rng)
+            .motion;
         assert!(y < urgent.y, "{name}");
         // A species without the need would not have waited for either.
         let mut legacy = k;
@@ -438,10 +446,7 @@ fn keep_half_fed(world: &mut World, ids: &[CreatureId]) {
     }
 }
 
-#[test]
-fn a_wide_breather_swims_down_to_get_around_a_narrow_slot() {
-    use super::super::super::breathing::GRACE;
-
+fn breather_under_narrow_slot() -> (World, CreatureId) {
     let mut world = World::new(
         WorldConfig {
             width: 135,
@@ -474,6 +479,14 @@ fn a_wide_breather_swims_down_to_get_around_a_narrow_slot() {
     fish.next_breath = 0;
     let kind = world.grown_kind(world.creature(id).unwrap()).unwrap();
     assert!(kind.w > 8);
+    (world, id)
+}
+
+#[test]
+fn a_wide_breather_swims_down_to_get_around_a_narrow_slot() {
+    use super::super::super::breathing::GRACE;
+
+    let (mut world, id) = breather_under_narrow_slot();
     let mut deepest = 81;
     // A reachable route should be found on the first search, well before
     // suffocation. The fish must go down far enough to round the right wall.
@@ -490,6 +503,57 @@ fn a_wide_breather_swims_down_to_get_around_a_narrow_slot() {
         "the fish never escaped the pocket: {:?}",
         world.creature(id)
     );
+}
+
+#[test]
+fn a_breather_saved_mid_escape_follows_the_same_route_after_load() {
+    let (mut world, id) = breather_under_narrow_slot();
+    // Save while it is swimming down the pocket, before it can round the wall.
+    for _ in 0..40 {
+        world.tick();
+    }
+    let fish = world.creature(id).unwrap();
+    assert!(fish.cell().1 > 81 && fish.cell().0 < 106);
+    assert!(fish.next_breath <= world.tick);
+    let rock = world.materials().id("rock").unwrap();
+    world
+        .fill_rect(
+            Rect {
+                x0: 106,
+                y0: 108,
+                x1: 112,
+                y1: 125,
+            },
+            rock,
+            Brush::Replace,
+        )
+        .unwrap();
+    let ledge = world.body_at(106, 108).unwrap();
+    assert!(world.set_anchored(ledge, true));
+
+    let mut loaded = crate::save::decode(
+        &crate::save::encode(&world),
+        MaterialTable::builtin().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(world.state_hash(), loaded.state_hash());
+
+    for _ in 0..super::super::super::breathing::GRACE {
+        world.tick();
+        loaded.tick();
+        let pose = |w: &World| {
+            let fish = w.creature(id).unwrap();
+            (fish.x, fish.y, fish.z)
+        };
+        assert_eq!(pose(&world), pose(&loaded), "tick {}", world.tick);
+        assert_eq!(
+            world.state_hash(),
+            loaded.state_hash(),
+            "tick {}",
+            world.tick
+        );
+    }
+    assert!(world.creature(id).unwrap().next_breath > world.tick);
 }
 
 #[test]

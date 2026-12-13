@@ -9,14 +9,13 @@
 //!   up if the water above is clear to the surface in its own band (a
 //!   floating plant in another band is no obstacle). Otherwise it follows
 //!   a coarse route towards a reachable gap, swimming down or changing
-//!   depth bands if necessary. Searchers with the same body dimensions
-//!   and band range share a distance field. Small ripples and bubbles
-//!   leave it cached. Rebuilds are spaced by at least three world seconds
-//!   per body, with at most one field built per tick. A fish checks each
-//!   step against current obstacles and aims at the live waterline. If the
-//!   field finds no route, it tries nearby gaps, preferring a clear [`SHAFT`].
-//!   The gaps and fields are only refreshed while a breather is searching.
-//! - **Giving up.** A search lasts [`SEEK`] of every [`RETRY`] after the
+//!   depth bands if necessary. Searchers in the same body size class,
+//!   zone and band range share a distance field. It follows the obstacles
+//!   and nominal waterline, with air, water and bubbles all treated as open.
+//!   A fish checks each step and the final approach against the live tank.
+//!   If there is no route, it tries nearby gaps, preferring a clear [`SHAFT`].
+//!   The cache is released after three seconds without a route search.
+////! - **Giving up.** A search lasts [`SEEK`] of every [`RETRY`] after the
 //!   breath fell due; in between, and while there is no gap at all, it
 //!   wanders and feeds as usual, so it never freezes under a mat.
 //! - **Suffocation.** Once a breath is [`GRACE`] overdue (time to rise
@@ -56,6 +55,22 @@ use crate::STRESS_LIMIT;
 
 mod routes;
 pub(super) use routes::Cache as Routes;
+
+/// A centre and speed, with current compensation on a precise approach.
+#[derive(Clone, Copy)]
+pub(super) struct Target {
+    pub(super) motion: (i32, i32, i32),
+    pub(super) precise: bool,
+}
+
+impl From<(i32, i32, i32)> for Target {
+    fn from(motion: (i32, i32, i32)) -> Self {
+        Self {
+            motion,
+            precise: false,
+        }
+    }
+}
 
 /// Ticks it skims the surface for floating food after a breath.
 const SKIM: u64 = 3 * TICKS_PER_SECOND as u64;
@@ -256,31 +271,34 @@ impl World {
     }
 
     fn refresh_air_routes(&self, list: &[Creature], routes: &mut Routes) {
-        let mut keys = [None; routes::MAX_FIELDS];
+        routes.start_tick(self.tick);
+        if self.creatures.gaps.is_empty() {
+            return;
+        }
+        let mut keys = [routes::Body::EMPTY; routes::MAX_FIELDS];
         let mut len = 0;
-        if !self.creatures.gaps.is_empty() {
-            for c in list {
-                let Some(k) = self.kind(c.species).filter(|k| self.seeking_air(k, c)) else {
-                    continue;
-                };
-                if k.zone == crate::species::Zone::Surfaces || c.held_until >= self.tick {
-                    continue;
-                }
-                let Some(k) = self.grown_kind(c) else {
-                    continue;
-                };
-                let key = routes::Body::of(&k, c);
-                if !keys[..len].contains(&Some(key)) && !self.clear_rise(&k, c) {
-                    keys[len] = Some(key);
-                    len += 1;
-                    if len == keys.len() {
-                        break;
-                    }
+        // The creature list gives a stable priority if more distinct classes
+        // are blocked than the cache can hold.
+        for c in list {
+            if c.held_until >= self.tick
+                || !self.kind(c.species).is_some_and(|k| self.seeking_air(k, c))
+            {
+                continue;
+            }
+            let Some(k) = self.grown_kind(c) else {
+                continue;
+            };
+            let body = routes::Body::of(&k, c);
+            let key = body.bucket(self);
+            if !keys[..len].contains(&key) && !self.clear_rise(routes, body, c) {
+                keys[len] = key;
+                len += 1;
+                if len == keys.len() {
+                    break;
                 }
             }
         }
-        let keys = keys.into_iter().flatten().collect::<Vec<_>>();
-        routes.refresh(self, &keys);
+        routes.refresh(self, &keys[..len]);
     }
 
     /// Every gap at the surface, left to right.
@@ -373,7 +391,7 @@ impl World {
         c: &mut Creature,
         skip_skim: bool,
         seek: bool,
-    ) -> Option<(i32, i32, i32)> {
+    ) -> Option<Target> {
         if self.tick >= c.next_breath && !self.breathe(k, c) {
             let target = if seek && self.seeking_air(k, c) {
                 self.gap_target(k, c)
@@ -392,7 +410,7 @@ impl World {
                 .food
                 .map_or(c.tx, |i| centre_of(to_i64(i as usize % self.width)));
             c.doing.steer = Steer::Skim;
-            return Some((tx, c.y - ONE, k.top));
+            return Some((tx, c.y - ONE, k.top).into());
         }
         None
     }
@@ -404,9 +422,9 @@ impl World {
     /// below the shaft (clear of hanging roots), then straight up. Else the
     /// nearest gap its body fits in at the top, else the nearest at all,
     /// swum to directly. `None` with no gap: the surface is covered.
-    pub(super) fn gap_target(&self, k: &Kind, c: &mut Creature) -> Option<(i32, i32, i32)> {
-        if self.clear_rise(k, c) {
-            return Some(self.rise(k, c));
+    pub(super) fn gap_target(&self, k: &Kind, c: &mut Creature) -> Option<Target> {
+        if self.clear_rise(&self.creatures.air_routes, routes::Body::of(k, c), c) {
+            return Some(self.rise(k, c).into());
         }
         let gaps = &self.creatures.gaps;
         if gaps.is_empty() {
@@ -473,7 +491,7 @@ impl World {
                 } else {
                     y
                 };
-                return Some((x, depth, k.top));
+                return Some((x, depth, k.top).into());
             }
             nearest = nearest.or(Some(next));
             if fitting.is_none() && fits(next.0, next.1) {
@@ -481,30 +499,25 @@ impl World {
             }
         };
         let (tx, ty) = direct;
-        Some(if (tx - c.x).abs() < ONE {
+        let target = if (tx - c.x).abs() < ONE {
             self.rise(k, c)
         } else {
             (tx, ty, k.top)
-        })
+        };
+        Some(target.into())
     }
 
-    /// Checks the whole column from the fish to the air, in its own band.
-    /// Consecutive boxes touch, so they cover every row swept by the body.
-    fn clear_rise(&self, k: &Kind, c: &Creature) -> bool {
+    /// Consecutive boxes touch, covering every row from the body to the air.
+    fn clear_rise(&self, routes: &Routes, body: routes::Body, c: &Creature) -> bool {
         let cell = usize::try_from(c.x.div_euclid(ONE)).unwrap_or(0);
         let Some(row) = self.interface(cell.min(self.width - 1)) else {
             return false;
         };
-        let (_, tall) = super::extent(k, c.turn);
-        let top = cell_fixed(row) + tall * ONE / 2;
-        let mut at = (c.y - tall * ONE).max(top);
-        while self.fits(k, c.turn, c.x, at, c.band()) {
-            if at == top {
-                return true;
-            }
-            at = (at - tall * ONE).max(top);
-        }
-        false
+        let tall = body.tall * ONE;
+        let top = cell_fixed(row) + tall / 2;
+        let at = (c.y - tall).max(top);
+        body.sweep(self, (c.x, at), (c.x, top))
+            .is_some_and(|rect| routes.clear_rise(self, rect, body, c.band()))
     }
 
     /// Straight up for air, sliding along a ledge overhead towards the

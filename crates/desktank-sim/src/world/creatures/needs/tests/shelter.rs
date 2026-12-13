@@ -798,7 +798,9 @@ fn a_species_without_needs_still_goes_straight_to_the_sponge() {
     let mut sponge = world.sponge_graze_target(&kind, &creature, creature.hungry());
     let (gx, gy, _) = sponge.expect("the sponge is in reach");
     let mut rng = crate::rng::chunk_stream(1, world.tick, 99);
-    let (tx, ty, _) = world.steering_target(&kind, &mut creature, &mut sponge, &mut rng);
+    let (tx, ty, _) = world
+        .steering_target(&kind, &mut creature, &mut sponge, &mut rng)
+        .motion;
     assert_eq!((tx, ty), (gx, gy));
     assert!(sponge.is_some());
 }

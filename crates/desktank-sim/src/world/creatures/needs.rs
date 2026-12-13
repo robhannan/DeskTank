@@ -2764,7 +2764,12 @@ mod tests {
         );
         c.fear = 1;
         let flee = super::super::pursuit::flee_target(&k, &c).unwrap();
-        assert_eq!(world.steering_target(&k, &mut c, &mut None, &mut rng), flee);
+        assert_eq!(
+            world
+                .steering_target(&k, &mut c, &mut None, &mut rng)
+                .motion,
+            flee
+        );
         assert_eq!(c.needs.remaining, 0);
 
         c.fear = 0;
@@ -3176,7 +3181,9 @@ mod tests {
         let mut c = world.creature(fish).unwrap().clone();
         let k = world.grown_kind(&c).unwrap();
         let mut rng = crate::rng::chunk_stream(1, world.tick, 99);
-        let target = world.steering_target(&k, &mut c, &mut None, &mut rng);
+        let target = world
+            .steering_target(&k, &mut c, &mut None, &mut rng)
+            .motion;
         assert!(target.0 > c.x);
         assert_eq!(target.2, k.cruise);
 
@@ -3373,7 +3380,9 @@ mod tests {
         scared.fear = 1;
         let flee = super::super::pursuit::flee_target(&k, &scared).unwrap();
         assert_eq!(
-            world.steering_target(&k, &mut scared, &mut None, &mut rng),
+            world
+                .steering_target(&k, &mut scared, &mut None, &mut rng)
+                .motion,
             flee
         );
         assert_eq!(scared.needs.action, Action::Idle);
@@ -3383,14 +3392,18 @@ mod tests {
         // keeps on for cover.
         let mut due = c.clone();
         due.next_breath = world.tick;
-        let target = world.steering_target(&k, &mut due, &mut None, &mut rng);
+        let target = world
+            .steering_target(&k, &mut due, &mut None, &mut rng)
+            .motion;
         assert_eq!(due.needs.action, Action::Cover);
         assert_eq!((target.0, target.1), spot);
         // Once it is overdue enough that nothing outweighs it, it takes
         // the breath at once, as it would any gourami.
         let mut gasping = c.clone();
         gasping.next_breath = world.tick - super::super::breathing::URGENT;
-        let (_, y, _) = world.steering_target(&k, &mut gasping, &mut None, &mut rng);
+        let (_, y, _) = world
+            .steering_target(&k, &mut gasping, &mut None, &mut rng)
+            .motion;
         assert!(y < gasping.y, "swims up for air");
         assert_eq!((gasping.tx, gasping.ty), spot, "then returns to its cover");
         assert_eq!(gasping.needs.action, Action::Cover);
@@ -3398,7 +3411,9 @@ mod tests {
         // The cursor too: it shies from it and forgets the commitment.
         world.set_creature_cursor(Some((i64::from((c.x - ONE) >> 8), i64::from(c.y >> 8))));
         let mut shy = c.clone();
-        let target = world.steering_target(&k, &mut shy, &mut None, &mut rng);
+        let target = world
+            .steering_target(&k, &mut shy, &mut None, &mut rng)
+            .motion;
         assert_eq!(shy.needs.action, Action::Idle);
         assert!(target.0 > c.x || target.1 != c.y);
     }

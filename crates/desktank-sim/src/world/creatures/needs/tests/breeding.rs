@@ -1217,7 +1217,7 @@ fn court_beside_a_mate(name: &str, seed: u64, seconds: u64, gap: i32) -> Courtsh
     for t in 0..seconds * TPS {
         world.tick = 3 * COURT_CYCLE + t;
         let target = world.court_target(&k, &mut c);
-        let moved = world.step_toward(&k, &mut c, target, true, false);
+        let moved = world.step_toward(&k, &mut c, target.into(), true, false);
         looks.push((c.x, c.y, moved));
     }
     Courtship {

@@ -1122,7 +1122,9 @@ fn a_curious_claim_holder_on_a_roam_keeps_the_cursor_inside_its_claim() {
         c.needs.remaining = 9;
         (c.tx, c.ty, c.retarget) = (c.x + 20 * ONE, c.y, 400);
         let mut rng = chunk_stream(world.seed, world.tick, 99);
-        let (x, y, speed) = world.steering_target(&k, &mut c, &mut None, &mut rng);
+        let (x, y, speed) = world
+            .steering_target(&k, &mut c, &mut None, &mut rng)
+            .motion;
         assert_eq!(c.needs.action, Action::Roam, "{name}");
         assert!(dist(c.x - home.0, c.y - home.1) > radius, "{name}");
         assert!(

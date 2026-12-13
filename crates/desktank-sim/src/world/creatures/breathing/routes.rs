@@ -1,160 +1,241 @@
 //! Shared distance fields for surfacing when the direct column is blocked.
 //! Each vertex is a body position in one depth band. The flood starts at
-//! the surface and crosses only edges whose entire swept box is open.
+//! the nominal surface and crosses only edges whose swept box is open.
+//! Fields are derived from current collision masks and the surface row.
 
 use super::super::{
-    ARRIVE, Creature, DEPTH_BANDS, Kind, ONE, TICKS_PER_SECOND, World, body_box, extent, z_of,
+    ARRIVE, Creature, DEPTH_BANDS, Kind, ONE, TICKS_PER_SECOND, World, Zone, body_box, extent, z_of,
 };
-use super::{Gap, cell_fixed};
+use super::{Target, cell_fixed};
 use crate::grid::Rect;
 use crate::world::plants::PlantDepth;
+use core::cell::RefCell;
 
-/// Two-cell steps in ordinary tanks. Larger grids use a wider spacing
-/// to keep the number of vertices and amount of work bounded.
+/// Two-cell steps in ordinary tanks. Wider steps bound work in larger worlds.
 const STEP: i32 = 2 * ONE;
 const MAX_POINTS: usize = 16_384;
-pub(super) const MAX_FIELDS: usize = 4;
-/// Minimum time between builds for one body size, and between full mask scans.
-const REFRESH_TICKS: u64 = 3 * TICKS_PER_SECOND as u64;
-/// A gap's edges and waterline can move a little with the surface ripple.
-const GAP_TOLERANCE: usize = 2;
-/// Keep one byte per cell to distinguish collision edits from visual edits.
-/// Larger worlds read collision directly during the flood and refresh on a timer.
+const MAX_UNMASKED_POINTS: usize = 1_024;
+pub(super) const MAX_FIELDS: usize = 16;
+const IDLE_TICKS: u64 = 3 * TICKS_PER_SECOND as u64;
+/// Larger worlds read collision directly, avoiding a world-sized allocation.
 const MAX_MASKS: usize = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Body {
     wide: i32,
-    tall: i32,
+    pub(super) tall: i32,
     bands: (u8, u8),
+    zone: Zone,
 }
 
 impl Body {
+    pub(super) const EMPTY: Self = Self {
+        wide: 0,
+        tall: 0,
+        bands: (0, 0),
+        zone: Zone::Mid,
+    };
+
     pub(super) fn of(k: &Kind, c: &Creature) -> Self {
         let (wide, tall) = extent(k, c.turn);
         Self {
             wide,
             tall,
             bands: k.bands,
+            zone: k.zone,
         }
+    }
+
+    /// Keep single-cell clearance for common adult sizes (7–12 cells).
+    /// Round other sides up to even sizes through 16, then to multiples of
+    /// four. Preserve clearance in tanks smaller than a bucket.
+    pub(super) fn bucket(self, w: &World) -> Self {
+        let round = |size: i32, limit: i32| {
+            let step = match size {
+                7..=12 => 1,
+                ..=16 => 2,
+                _ => 4,
+            };
+            ((size + step - 1) / step * step).min(limit).max(size)
+        };
+        Self {
+            wide: round(self.wide, cell_fixed(w.width) / ONE),
+            tall: round(self.tall, cell_fixed(w.height) / ONE),
+            ..self
+        }
+    }
+
+    fn soft(self) -> bool {
+        self.zone != Zone::Surfaces
+    }
+
+    fn bands(self) -> u8 {
+        (self.bands.0..=self.bands.1).fold(0, |bits, band| bits | (1 << band))
     }
 
     /// The rectangle swept by the body between positions. For diagonal
     /// moves it includes both corners, so shortcuts can't cut past a wall.
-    fn sweep(self, w: &World, from: (i32, i32), to: (i32, i32)) -> Option<Rect> {
+    pub(super) fn sweep(self, w: &World, from: (i32, i32), to: (i32, i32)) -> Option<Rect> {
         let rect = |(x, y)| body_box(self.wide, self.tall, x, y, w.width, w.height);
         Some(rect(from)?.union(rect(to)?))
     }
 
     fn clear(self, w: &World, from: (i32, i32), to: (i32, i32), band: u8) -> bool {
         self.sweep(w, from, to)
-            .is_some_and(|rect| w.fits_rect(rect, Some(band), true))
+            .is_some_and(|rect| w.fits_rect(rect, Some(band), self.soft()))
     }
+}
+
+/// An open vertical prefix of an exact cell footprint, shared this tick.
+/// The same footprint may come from different subcell positions or sizes.
+#[derive(Clone, Debug)]
+struct Rise {
+    rect: Rect,
+    band: u8,
+    soft: bool,
+    blocked: bool,
 }
 
 #[derive(Clone, Debug, Default)]
 pub(in crate::world::creatures) struct Cache {
     fields: Vec<Field>,
-    gaps: Vec<Gap>,
-    masks: Vec<u8>,
+    masks: Vec<u16>,
     masks_tick: Option<u64>,
-    last_full_scan: Option<u64>,
-    last_build: Option<u64>,
+    surface_row: usize,
     plants_version: u64,
+    last_search: Option<u64>,
+    rises: RefCell<Vec<Rise>>,
+    dirty: Vec<Rect>,
 }
 
 impl Cache {
-    pub(super) fn refresh(&mut self, w: &World, keys: &[Body]) {
-        if keys.is_empty() || !self.refresh_masks(w) {
-            return;
-        }
-        let gaps = &w.creatures.gaps;
-        if !same_gaps(&self.gaps, gaps) {
-            self.gaps.clone_from(gaps);
-            self.mark_stale();
-        }
-        if self.last_build == Some(w.tick) {
-            return;
-        }
-        // Missing fields come first. Retain inactive fields until they can
-        // be evicted without losing the cooldown for their body key.
-        if let Some(&key) = keys
-            .iter()
-            .find(|&&key| self.fields.iter().all(|field| field.body != key))
+    pub(in crate::world::creatures) fn start_tick(&mut self, tick: u64) {
+        if self
+            .last_search
+            .is_some_and(|last| tick.saturating_sub(last) >= IDLE_TICKS)
         {
-            let slot = if self.fields.len() < MAX_FIELDS {
-                Some(self.fields.len())
-            } else {
-                self.fields
-                    .iter()
-                    .position(|f| !keys.contains(&f.body) && f.ready(w.tick))
-            };
-            if let Some(slot) = slot {
-                self.build(w, key, slot);
-                return;
-            }
+            *self = Self::default();
         }
-        if let Some(slot) = self.fields.iter().position(|f| {
-            keys.contains(&f.body) && f.ready(w.tick) && (f.stale || self.masks.is_empty())
-        }) {
-            self.build(w, self.fields[slot].body, slot);
-        }
+        self.clear_rises();
     }
 
-    fn build(&mut self, w: &World, key: Body, slot: usize) {
-        let field = Field::build(w, key, &self.masks);
-        if slot == self.fields.len() {
-            self.fields.push(field);
-        } else {
-            self.fields[slot] = field;
-        }
-        self.last_build = Some(w.tick);
+    pub(in crate::world::creatures) fn clear_rises(&mut self) {
+        self.rises.get_mut().clear();
     }
 
-    fn mark_stale(&mut self) {
-        for field in &mut self.fields {
-            field.stale = true;
+    pub(super) fn clear_rise(&self, w: &World, rect: Rect, body: Body, band: u8) -> bool {
+        let soft = body.soft();
+        if w.creatures.substrate_moved {
+            return w.fits_rect(rect, Some(band), soft);
         }
-    }
-
-    /// Whether the collision snapshot is current enough to build from.
-    fn refresh_masks(&mut self, w: &World) -> bool {
-        if w.cells.len() > MAX_MASKS {
-            return true;
-        }
-        // A change at a stem's base can affect leaf bands far from the edit.
-        // Coalesce plant updates and gaps in mask tracking into a single scan.
-        let scan_all = self
-            .masks_tick
-            .is_none_or(|tick| w.tick.saturating_sub(tick) > 1)
-            || self.plants_version != w.plants_version();
-        if scan_all {
-            if self
-                .last_full_scan
-                .is_some_and(|tick| w.tick.saturating_sub(tick) < REFRESH_TICKS)
-            {
-                return false;
-            }
-            self.last_full_scan = Some(w.tick);
-            self.plants_version = w.plants_version();
-            self.masks.resize(w.cells.len(), 0);
-        }
-        self.masks_tick = Some(w.tick);
-        let dirty = || {
-            w.chunks
-                .iter()
-                .map(|c| c.changed.union(c.changed_next))
-                .filter(|r| !r.is_empty())
+        let mut rises = self.rises.borrow_mut();
+        let same_column = |rise: &Rise| {
+            (
+                rise.rect.x0,
+                rise.rect.x1,
+                rise.rect.y0,
+                rise.band,
+                rise.soft,
+            ) == (rect.x0, rect.x1, rect.y0, band, soft)
         };
-        let mut changed = false;
-        let mut memo = None;
-        let full = Rect {
+        let index = rises.iter().position(same_column).unwrap_or(rises.len());
+        if index == rises.len() {
+            rises.push(Rise {
+                rect: Rect {
+                    y1: rect.y0,
+                    ..rect
+                },
+                band,
+                soft,
+                blocked: false,
+            });
+        }
+        let rise = &mut rises[index];
+        if !rise.blocked {
+            let mut memo = None;
+            for y in rise.rect.y1..rect.y1 {
+                if (rect.x0..rect.x1)
+                    .any(|x| w.blocks_with(y * w.width + x, Some(band), soft, &mut memo))
+                {
+                    rise.blocked = true;
+                    break;
+                }
+                rise.rect.y1 = y + 1;
+            }
+        }
+        rect.y1 <= rise.rect.y1
+    }
+
+    pub(super) fn refresh(&mut self, w: &World, keys: &[Body]) {
+        if keys.is_empty() {
+            return;
+        }
+        self.last_search = Some(w.tick);
+        self.refresh_masks(w);
+        self.fields.retain(|field| keys.contains(&field.body));
+        for &key in keys {
+            let slot = self.fields.iter().position(|field| field.body == key);
+            if slot.is_some_and(|i| !self.fields[i].stale) {
+                continue;
+            }
+            let field = Field::build(w, key, &self.masks);
+            if let Some(i) = slot {
+                self.fields[i] = field;
+            } else {
+                self.fields.push(field);
+            }
+        }
+    }
+
+    /// Dirty rectangles cover local changes, including edits and creature
+    /// movement since the preceding snapshot. A plant's base can change
+    /// the bands of cells far away, so a plant version change scans all rows.
+    fn refresh_masks(&mut self, w: &World) {
+        if self.masks_tick == Some(w.tick) {
+            return;
+        }
+        let first_row = w.surface_row.saturating_sub(1);
+        let all = Rect {
             x0: 0,
-            y0: 0,
+            y0: first_row,
             x1: w.width,
             y1: w.height,
         };
-        for rect in Some(full)
+        let scan_all = self
+            .masks_tick
+            .is_none_or(|tick| w.tick.saturating_sub(tick) > 1)
+            || self.plants_version != w.plants_version()
+            || self.surface_row != w.surface_row;
+        let dirty = || {
+            w.chunks
+                .iter()
+                .map(|c| c.changed.union(c.changed_next).intersect(all))
+                .filter(|r| !r.is_empty())
+        };
+        self.masks_tick = Some(w.tick);
+        self.plants_version = w.plants_version();
+        let surface_changed = self.surface_row != w.surface_row;
+        self.surface_row = w.surface_row;
+
+        if w.cells.len() > MAX_MASKS {
+            self.dirty.clear();
+            self.dirty.extend(
+                Some(all)
+                    .into_iter()
+                    .filter(|_| scan_all)
+                    .chain(dirty().filter(|_| !scan_all)),
+            );
+            for field in &mut self.fields {
+                field.stale |= surface_changed || field.inputs_changed(w, &self.dirty);
+            }
+            return;
+        }
+
+        self.masks.resize(w.cells.len(), 0);
+        let mut changed = 0;
+        let mut surface_masks_changed = false;
+        let mut memo = None;
+        for rect in Some(all)
             .into_iter()
             .filter(|_| scan_all)
             .chain(dirty().filter(|_| !scan_all))
@@ -162,53 +243,74 @@ impl Cache {
             for y in rect.y0..rect.y1 {
                 let start = y * w.width + rect.x0;
                 let end = y * w.width + rect.x1;
+                let mut row_changed = 0;
                 for (offset, cached) in self.masks[start..end].iter_mut().enumerate() {
                     let mask = collision_mask(w, start + offset, &mut memo);
-                    changed |= *cached != mask;
+                    row_changed |= *cached ^ mask;
                     *cached = mask;
                 }
+                changed |= row_changed;
+                surface_masks_changed |= y <= w.surface_row && row_changed != 0;
             }
         }
-        if changed {
-            self.mark_stale();
+        for field in &mut self.fields {
+            field.stale |= surface_changed
+                || surface_masks_changed
+                || select_mask(changed, field.body.soft()) & field.body.bands() != 0;
         }
-        true
     }
 
-    pub(super) fn target(&self, w: &World, k: &Kind, c: &mut Creature) -> Option<(i32, i32, i32)> {
+    pub(super) fn target(&self, w: &World, k: &Kind, c: &mut Creature) -> Option<Target> {
+        if self.last_search != Some(w.tick) {
+            return None;
+        }
         let body = Body::of(k, c);
+        let key = body.bucket(w);
         self.fields
             .iter()
-            .find(|field| field.body == body)?
-            .target(w, c, k.top)
+            .find(|field| field.body == key)?
+            .target(w, c, body, k.top)
     }
 }
 
-fn same_gaps(previous: &[Gap], current: &[Gap]) -> bool {
-    previous.len() == current.len()
-        && previous.iter().zip(current).all(|(a, b)| {
-            a.x0.abs_diff(b.x0) <= GAP_TOLERANCE
-                && a.x1.abs_diff(b.x1) <= GAP_TOLERANCE
-                && a.row.abs_diff(b.row) <= GAP_TOLERANCE
-        })
+fn select_mask(mask: u16, soft: bool) -> u8 {
+    mask.to_le_bytes()[usize::from(!soft)]
 }
 
-fn collision_mask(w: &World, i: usize, memo: &mut Option<PlantDepth>) -> u8 {
+fn collision_mask(w: &World, i: usize, memo: &mut Option<PlantDepth>) -> u16 {
     let m = w.cells[i].material;
-    // Water, bubbles (swimmable) and air are equivalent to the flood.
-    // The next waypoint still has to pass the live water collision check.
-    if (m == w.creatures.air || w.creatures.swim[usize::from(m.0)])
-        && w.covered_substrate(i).is_none()
-    {
-        return 0;
+    // Water, bubbles and air are equivalent to the flood. Waypoints
+    // still have to pass the live water collision check.
+    if m == w.creatures.air || w.creatures.swim[usize::from(m.0)] {
+        let mask = w
+            .covered_substrate(i)
+            .map_or(0, |(_, front)| u8::MAX << front);
+        return u16::from_le_bytes([mask; 2]);
     }
-    (0..DEPTH_BANDS).fold(0, |bits, band| {
-        bits | (u8::from(w.blocks_with(i, Some(band), true, memo)) << band)
-    })
+    if let Some(front) = w.substrate_front_band(i) {
+        return u16::from_le_bytes([u8::MAX << front; 2]);
+    }
+    if w.is_rigid(i) {
+        let (front, back) = w.body_bands_at(i);
+        let mask = (u8::MAX << front) & (u8::MAX >> (DEPTH_BANDS - 1 - back));
+        return u16::from_le_bytes([mask; 2]);
+    }
+    let (soft, hard) = (0..DEPTH_BANDS).fold((0, 0), |(soft, hard), band| {
+        let bit = 1 << band;
+        if w.blocks_with(i, Some(band), true, memo) {
+            (soft | bit, hard | bit)
+        } else {
+            (
+                soft,
+                hard | (u8::from(w.blocks_with(i, Some(band), false, memo)) << band),
+            )
+        }
+    });
+    u16::from_le_bytes([soft, hard])
 }
 
 /// Starts with the candidate bands and removes any blocked by the box.
-fn open_bands(w: &World, masks: &[u8], rect: Rect, mut bands: u8) -> u8 {
+fn open_bands(w: &World, masks: &[u16], rect: Rect, mut bands: u8, soft: bool) -> u8 {
     let mut memo = None;
     for y in rect.y0..rect.y1 {
         let row = y * w.width + rect.x0..y * w.width + rect.x1;
@@ -217,7 +319,7 @@ fn open_bands(w: &World, masks: &[u8], rect: Rect, mut bands: u8) -> u8 {
         } else {
             masks[row].iter().fold(0, |blocked, mask| blocked | mask)
         };
-        bands &= !blocked;
+        bands &= !select_mask(blocked, soft);
         if bands == 0 {
             break;
         }
@@ -257,7 +359,7 @@ impl Axis {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Path {
     steps: u32,
     next: u32,
@@ -270,23 +372,45 @@ impl Path {
     };
 }
 
+/// On large grids keep only the collision queries read by the flood.
+/// Rechecking the queries touched by edits avoids rescanning open cells
+/// or building a new field when their collision result is unchanged.
+#[derive(Clone, Copy, Debug)]
+struct Input {
+    rect: Rect,
+    open: u8,
+    surface: bool,
+}
+
+impl Input {
+    fn read(self, w: &World, masks: &[u16], body: Body) -> u8 {
+        let (bands, soft) = if self.surface {
+            (u8::MAX, false)
+        } else {
+            (body.bands(), body.soft())
+        };
+        open_bands(w, masks, self.rect, bands, soft)
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Field {
     body: Body,
-    built_at: u64,
     stale: bool,
     x: Axis,
     y: Axis,
     paths: Vec<Path>,
+    inputs: Vec<Input>,
 }
 
 impl Field {
-    fn ready(&self, tick: u64) -> bool {
-        tick.saturating_sub(self.built_at) >= REFRESH_TICKS
-    }
-
-    fn build(w: &World, body: Body, masks: &[u8]) -> Self {
+    fn build(w: &World, body: Body, masks: &[u16]) -> Self {
         let (half_w, half_h) = (body.wide * ONE / 2, body.tall * ONE / 2);
+        let max_points = if masks.is_empty() {
+            MAX_UNMASKED_POINTS
+        } else {
+            MAX_POINTS
+        };
         let mut step = STEP;
         let (x, y) = loop {
             let x = Axis::new(half_w, cell_fixed(w.width) - half_w, step);
@@ -295,58 +419,83 @@ impl Field {
                 cell_fixed(w.height) - half_h,
                 step,
             );
-            if x.len * y.len <= MAX_POINTS {
+            if x.len * y.len <= max_points {
                 break (x, y);
             }
             step *= 2;
         };
         let mut field = Self {
             body,
-            built_at: w.tick,
             stale: false,
             x,
             y,
+            inputs: Vec::new(),
             paths: vec![
                 Path::UNREACHED;
                 x.len * y.len * usize::from(body.bands.1 - body.bands.0 + 1)
             ],
         };
-        field.flood(w, masks, (half_w, half_h));
+        field.flood(w, masks);
         field
     }
 
-    fn flood(&mut self, w: &World, masks: &[u8], (half_w, half_h): (i32, i32)) {
+    fn inputs_changed(&self, w: &World, dirty: &[Rect]) -> bool {
+        if dirty.is_empty() {
+            return false;
+        }
+        self.inputs.iter().any(|&input| {
+            dirty
+                .iter()
+                .any(|&rect| !rect.intersect(input.rect).is_empty())
+                && input.read(w, &[], self.body) != input.open
+        })
+    }
+
+    fn read_input(&mut self, w: &World, masks: &[u16], rect: Rect, surface: bool) -> u8 {
+        let mut input = Input {
+            rect,
+            surface,
+            open: 0,
+        };
+        input.open = input.read(w, masks, self.body);
+        if masks.is_empty() {
+            self.inputs.push(input);
+        }
+        input.open
+    }
+
+    fn flood(&mut self, w: &World, masks: &[u16]) {
         let (lo, hi) = self.body.bands;
-        let bands = (lo..=hi).fold(0, |bits, b| bits | (1 << b));
         let mut queue = Vec::new();
-        let mut gap = w.creatures.gaps.iter().peekable();
+        if w.surface_row == 0 {
+            return;
+        }
+        // Seed at an opening in the nominal waterline. The body's top
+        // row and the one above it are clear across all bands, like the
+        // live surface gaps. Below that it only needs room in its own band.
+        // Air, water and bubbles have the same mask, so ripples cannot
+        // move the seeds.
+        let y = self.y.at(0);
         for col in 0..self.x.len {
             let x = self.x.at(col);
-            while gap.peek().is_some_and(|g| cell_fixed(g.x1) < x + half_w) {
-                gap.next();
-            }
-            let Some(&Gap { x0, x1, row }) = gap.peek().copied() else {
-                break;
-            };
-            if !(cell_fixed(x0) + half_w..=cell_fixed(x1) - half_w).contains(&x) {
-                continue;
-            }
-            let y = cell_fixed(row) + half_h;
-            let row_at = self.y.near(y).find(|&row| self.y.at(row) >= y);
-            let Some(row_at) = row_at else { continue };
-            let Some(rect) = self.body.sweep(w, (x, y), (x, self.y.at(row_at))) else {
+            let Some(rect) = self.body.sweep(w, (x, y), (x, y)) else {
                 continue;
             };
-            if rect.y0 == 0
-                || !(rect.x0..rect.x1)
-                    .any(|x| w.cells[(rect.y0 - 1) * w.width + x].material == w.creatures.air)
-            {
+            if rect.y0 != w.surface_row {
                 continue;
             }
-            let open = open_bands(w, masks, rect, bands);
+            let top = Rect {
+                y0: rect.y0 - 1,
+                y1: rect.y0 + 1,
+                ..rect
+            };
+            if self.read_input(w, masks, top, true) != u8::MAX {
+                continue;
+            }
+            let open = self.read_input(w, masks, rect, false);
             for band in lo..=hi {
                 if open & (1 << band) != 0 {
-                    let i = self.index(col, row_at, band);
+                    let i = self.index(col, 0, band);
                     self.paths[i] = Path {
                         steps: 0,
                         next: node_id(i),
@@ -380,7 +529,7 @@ impl Field {
                     let to = (self.x.at(nx), self.y.at(ny));
                     self.body
                         .sweep(w, from, to)
-                        .map_or(0, |rect| open_bands(w, masks, rect, bands))
+                        .map_or(0, |rect| self.read_input(w, masks, rect, false))
                 });
                 if open & (1 << next_band) != 0 {
                     self.paths[next] = Path {
@@ -403,32 +552,52 @@ impl Field {
         (i % self.x.len, row % self.y.len, band)
     }
 
-    fn target(&self, w: &World, c: &mut Creature, speed: i32) -> Option<(i32, i32, i32)> {
+    fn target(&self, w: &World, c: &mut Creature, body: Body, speed: i32) -> Option<Target> {
         let band = c.band();
-        if !(self.body.bands.0..=self.body.bands.1).contains(&band) {
+        if !(body.bands.0..=body.bands.1).contains(&band) {
             return None;
         }
-        let from = (c.x, c.y);
-        let mut best = None;
+        let mut candidates = [(i64::MAX, 0); 4];
+        let mut len = 0;
         for y in self.y.near(c.y) {
             for x in self.x.near(c.x) {
-                let i = self.index(x, y, band);
-                let at = (self.x.at(x), self.y.at(y));
-                let steps = self.paths[i].steps;
-                let distance = (at.0 - c.x).abs() + (at.1 - c.y).abs();
-                let score = i64::from(steps) * i64::from(self.x.step) + i64::from(distance);
-                if steps != u32::MAX
-                    && best.is_none_or(|(found, _)| score < found)
-                    && self.body.clear(w, from, at, band)
-                {
-                    best = Some((score, i));
+                let node = self.index(x, y, band);
+                let steps = self.paths[node].steps;
+                if steps == u32::MAX {
+                    continue;
                 }
+                let distance = (self.x.at(x) - c.x).abs() + (self.y.at(y) - c.y).abs();
+                candidates[len] = (
+                    i64::from(steps) * i64::from(self.x.step) + i64::from(distance),
+                    node,
+                );
+                len += 1;
             }
         }
-        let (_, mut node) = best?;
+        candidates[..len].sort_unstable();
+        for &(_, node) in &candidates[..len] {
+            if let Some(target) = self.follow(w, c, body, speed, node) {
+                return Some(target);
+            }
+        }
+        None
+    }
+
+    fn follow(
+        &self,
+        w: &World,
+        c: &mut Creature,
+        body: Body,
+        speed: i32,
+        mut node: usize,
+    ) -> Option<Target> {
+        let band = c.band();
+        let from = (c.x, c.y);
         let (x, y, _) = self.decode(node);
-        let mut aim = (self.x.at(x), self.y.at(y));
-        c.tz = z_of(band);
+        let mut aim = self.waypoint(w, body, node, x, y)?;
+        if !body.clear(w, from, aim, band) {
+            return None;
+        }
         // Look ahead along the field to carry speed through open water.
         // Keep the last confirmed waypoint at a corner or band change.
         for _ in 0..4 {
@@ -436,43 +605,56 @@ impl Field {
             let next_node = path.next as usize;
             let (x, y, next_band) = self.decode(next_node);
             if next_band != band {
-                if self.body.clear(w, from, aim, next_band) {
+                if body.clear(w, from, aim, next_band) {
                     c.tz = z_of(next_band);
-                    return Some((c.x, c.y, 0));
+                    return Some((c.x, c.y, 0).into());
                 }
                 break;
             }
-            let reached_air = path.steps == 0;
-            let x = self.x.at(x);
-            let next = if reached_air {
-                let Some(y) = self.air_y(w, x) else { break };
-                (x, y)
-            } else {
-                (x, self.y.at(y))
+            let Some(next) = self.waypoint(w, body, next_node, x, y) else {
+                break;
             };
-            if !self.body.clear(w, from, next, band) {
+            if !body.clear(w, from, next, band) {
                 break;
             }
             aim = next;
             node = next_node;
-            if reached_air {
+            if self.paths[node].steps == 0 {
                 break;
             }
         }
-        // Close to a waypoint, ask the easing in `steer` for the full
-        // remaining distance, subject to the creature's speed limit.
-        // Rounding the speed to zero early can leave the next edge blocked.
         let remaining = (aim.0 - c.x).abs() + (aim.1 - c.y).abs();
-        let speed = if remaining <= ONE { ARRIVE } else { speed };
-        (remaining > 0).then_some((aim.0, aim.1, speed))
+        if remaining == 0 {
+            return None;
+        }
+        c.tz = z_of(band);
+        // Ask easing for the full remaining distance on the final approach.
+        let precise = remaining <= ONE;
+        let speed = if precise { ARRIVE } else { speed };
+        Some(Target {
+            motion: (aim.0, aim.1, speed),
+            precise,
+        })
     }
 
-    /// Aim at the current waterline when approaching a cached gap.
-    fn air_y(&self, w: &World, x: i32) -> Option<i32> {
-        let half_w = self.body.wide * ONE / 2;
-        let gaps = &w.creatures.gaps;
-        let gap = gaps.get(gaps.partition_point(|g| cell_fixed(g.x1) < x + half_w))?;
-        (cell_fixed(gap.x0) <= x - half_w).then(|| cell_fixed(gap.row) + self.body.tall * ONE / 2)
+    /// Aim at the current waterline instead of the nominal seed position.
+    fn waypoint(
+        &self,
+        w: &World,
+        body: Body,
+        node: usize,
+        x: usize,
+        y: usize,
+    ) -> Option<(i32, i32)> {
+        let x = self.x.at(x);
+        if self.paths[node].steps == 0 {
+            let half_w = body.wide * ONE / 2;
+            let gaps = &w.creatures.gaps;
+            let gap = gaps.get(gaps.partition_point(|g| cell_fixed(g.x1) < x + half_w))?;
+            return (cell_fixed(gap.x0) <= x - half_w)
+                .then(|| (x, cell_fixed(gap.row) + body.tall * ONE / 2));
+        }
+        Some((x, self.y.at(y)))
     }
 }
 
@@ -486,106 +668,180 @@ mod tests {
     use super::*;
     use crate::{Brush, MaterialTable, WorldConfig};
 
-    fn tank() -> World {
-        let mut w = World::new(
+    fn tank(width: usize, height: usize) -> World {
+        World::new(
             WorldConfig {
-                width: 40,
-                height: 40,
+                width,
+                height,
                 seed: 0,
                 water_level: 0.75,
             },
             MaterialTable::builtin().unwrap(),
         )
-        .unwrap();
-        w.creatures.gaps.push(Gap {
-            x0: 0,
-            x1: w.width,
-            row: w.surface_row,
-        });
-        w
+        .unwrap()
     }
 
     fn body(wide: i32) -> Body {
         Body {
             wide,
-            tall: 3,
+            tall: 4,
             bands: (0, 2),
+            zone: Zone::Mid,
         }
     }
 
     #[test]
     fn surface_ripples_and_bubbles_keep_the_cached_field() {
-        let mut w = tank();
+        let mut w = tank(40, 40);
         let mut cache = Cache::default();
         let key = body(4);
         cache.refresh(&w, &[key]);
-        let built_at = w.tick;
-        let air = w.creatures.air;
-        let water = w.creatures.water;
+        let paths = cache.fields[0].paths.as_ptr();
+        let i = w.surface_row * w.width + 1;
         let bubble = w.materials().id("air_bubble").unwrap();
-
-        let gap = w.creatures.gaps[0];
-        let i = gap.row * w.width + 1;
-        for tick in 1..=2 * REFRESH_TICKS {
-            w.tick = tick;
-            let material = [air, water, bubble][usize::try_from(tick % 3).unwrap()];
+        for material in [w.creatures.air, bubble, w.creatures.water] {
+            w.tick += 1;
             w.cells[i].material = material;
-            w.mark_changed(1, gap.row);
-            let rippled = material == air;
-            w.creatures.gaps[0].row = gap.row + usize::from(rippled);
-            w.creatures.gaps[0].x0 = gap.x0 + usize::from(rippled);
+            w.mark_changed(1, w.surface_row);
             cache.refresh(&w, &[key]);
-            assert_eq!(cache.fields[0].built_at, built_at);
-            assert!(!cache.fields[0].stale);
+            assert_eq!(paths, cache.fields[0].paths.as_ptr());
         }
-
-        w.tick += 1;
-        w.creatures.gaps[0].x1 -= GAP_TOLERANCE + 1;
-        cache.refresh(&w, &[key]);
-        assert_eq!(cache.fields[0].built_at, w.tick);
     }
 
     #[test]
-    fn cache_staggers_builds_and_keeps_fields_until_their_cooldown_ends() {
-        let mut w = tank();
+    fn filling_a_gap_changes_the_field_on_the_next_tick() {
+        let mut w = tank(40, 40);
+        let key = body(4);
+        let rock = w.materials().id("rock").unwrap();
+        let water = w.creatures.water;
         let mut cache = Cache::default();
-        let keys = [body(4), body(5), body(6), body(7)];
-        for (i, _) in keys.iter().enumerate() {
-            w.tick = u64::try_from(i).unwrap();
-            cache.refresh(&w, &keys);
-            cache.refresh(&w, &keys);
-            assert_eq!(cache.fields.len(), i + 1);
-        }
+        let y = w.surface_row;
+        let lid = Rect {
+            x0: 10,
+            y0: y,
+            x1: 30,
+            y1: y + 3,
+        };
+        let mut gaps = Vec::new();
+        w.surface_gaps(&mut gaps);
+        assert_eq!(gaps.len(), 1);
+        cache.refresh(&w, &[key]);
+        let node = cache.fields[0].index(8, 0, 0);
+        assert_eq!(cache.fields[0].paths[node].steps, 0);
 
         w.tick += 1;
-        let extra = body(8);
-        cache.refresh(&w, &[extra]);
-        assert!(cache.fields.iter().all(|field| field.body != extra));
+        w.fill_rect(lid, rock, Brush::Replace).unwrap();
+        gaps.clear();
+        w.surface_gaps(&mut gaps);
+        assert_eq!(gaps.len(), 2);
+        cache.refresh(&w, &[key]);
+        assert_ne!(cache.fields[0].paths[node].steps, 0);
 
+        w.tick += 1;
+        w.fill_rect(lid, water, Brush::Replace).unwrap();
+        cache.refresh(&w, &[key]);
+        assert_eq!(cache.fields[0].paths[node].steps, 0);
+    }
+
+    #[test]
+    fn six_body_sizes_get_fields_in_the_same_tick() {
+        let w = tank(40, 40);
+        let keys = [3, 5, 7, 9, 10, 11].map(|wide| body(wide).bucket(&w));
+        let mut cache = Cache::default();
+        cache.refresh(&w, &keys);
+        assert_eq!(cache.fields.len(), keys.len());
+        for (field, key) in cache.fields.iter().zip(keys) {
+            assert_eq!(field.body, key);
+            assert!(field.paths.iter().any(|path| path.steps == 0));
+        }
+        cache.start_tick(w.tick + IDLE_TICKS);
+        assert!(cache.fields.is_empty() && cache.masks.is_empty());
+        assert_eq!(cache.masks.capacity(), 0);
+    }
+
+    #[test]
+    fn the_coarse_grid_covers_the_far_wall_and_floor() {
+        let w = tank(512, 500);
+        let mut cache = Cache::default();
+        cache.refresh(&w, &[body(6)]);
+        let field = &cache.fields[0];
+        assert!(field.x.step > STEP);
+        assert!(field.x.len * field.y.len <= MAX_POINTS);
+        assert_eq!(field.x.at(field.x.len - 1), cell_fixed(w.width - 3));
+        assert_eq!(field.y.at(field.y.len - 1), cell_fixed(w.height - 2));
+        let corner = field.index(field.x.len - 1, field.y.len - 1, 0);
+        assert_ne!(field.paths[corner].steps, u32::MAX);
+    }
+
+    #[test]
+    fn a_large_tank_checks_edited_inputs_without_a_cell_mask() {
+        let mut w = tank(800, 500);
+        let mut cache = Cache::default();
+        let key = body(6);
+        cache.refresh(&w, &[key]);
+        let field = &cache.fields[0];
+        assert_eq!(cache.masks, [] as [u16; 0]);
+        assert!(field.x.len * field.y.len <= MAX_UNMASKED_POINTS);
+        let node = field.index(0, 0, 0);
+        let paths = field.paths.as_ptr();
+        assert_eq!(field.paths[node].steps, 0);
+
+        w.tick += 1;
         let rock = w.materials().id("rock").unwrap();
+        let y = w.surface_row;
+        w.cells[y * w.width].material = w.creatures.air;
+        w.mark_changed(0, y);
+        cache.refresh(&w, &[key]);
+        assert_eq!(cache.fields[0].paths.as_ptr(), paths);
+
+        w.tick += 1;
         w.fill_rect(
             Rect {
-                x0: 10,
-                y0: 20,
-                x1: 14,
-                y1: 23,
+                x0: 0,
+                y0: y,
+                x1: 8,
+                y1: y + 3,
             },
             rock,
             Brush::Replace,
         )
         .unwrap();
-        for tick in (w.tick + 1)..REFRESH_TICKS {
-            w.tick = tick;
-            cache.refresh(&w, &keys);
-            assert!(cache.fields.iter().all(|field| field.stale));
-        }
+        cache.refresh(&w, &[key]);
+        assert_ne!(cache.fields[0].paths[node].steps, 0);
+        let fresh = Field::build(&w, key, &[]);
+        assert_eq!(cache.fields[0].paths, fresh.paths);
+    }
 
-        for (i, key) in keys.into_iter().enumerate() {
-            w.tick = REFRESH_TICKS + u64::try_from(i).unwrap();
-            cache.refresh(&w, &keys);
-            assert_eq!(cache.fields[i].body, key);
-            assert_eq!(cache.fields[i].built_at, w.tick);
-            assert!(!cache.fields[i].stale);
-        }
+    #[test]
+    fn a_blocked_next_edge_tries_another_candidate() {
+        let mut w = tank(40, 40);
+        let kind = w.species().id("honey_gourami").unwrap();
+        let id = w.add_creature(kind, 10, 22).unwrap();
+        let mut c = w.creature(id).unwrap().clone();
+        (c.x, c.y, c.z) = (10 * ONE, 22 * ONE, z_of(0));
+        let key = body(4);
+        let mut cache = Cache::default();
+        cache.refresh(&w, &[key]);
+        let field = &cache.fields[0];
+        let rock = w.materials().id("rock").unwrap();
+        w.cells[19 * w.width + 8].material = rock;
+        let start = field.index(4, 5, 0);
+        assert!(field.follow(&w, &mut c, key, ONE, start).is_none());
+        let target = field.target(&w, &mut c, key, ONE).unwrap();
+        assert_eq!(target.motion, (12 * ONE, 22 * ONE, ONE));
+    }
+
+    #[test]
+    fn a_body_wider_than_the_tank_has_no_route() {
+        let w = tank(16, 40);
+        let mut cache = Cache::default();
+        let key = body(17).bucket(&w);
+        cache.refresh(&w, &[key]);
+        assert!(
+            cache.fields[0]
+                .paths
+                .iter()
+                .all(|path| path.steps == u32::MAX)
+        );
     }
 }

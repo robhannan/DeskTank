@@ -1734,6 +1734,7 @@ impl World {
             && self.creatures.corpses.is_empty()
             && self.creatures.clutches.is_empty()
         {
+            self.creatures.air_routes.start_tick(self.tick);
             return;
         }
         // Water quality matters once a second, and not in easy mode.
@@ -1783,6 +1784,7 @@ impl World {
             changed |= self.predation(&mut list);
         }
         self.snapshot_near(&list);
+        self.creatures.substrate_moved = false;
         self.refresh_air_gaps(&list);
         for mates in &mut self.creatures.school {
             mates.clear();
@@ -1815,7 +1817,6 @@ impl World {
                 school::divide(mates, self.seed, self.tick);
             }
         }
-        self.creatures.substrate_moved = false;
         for c in &mut list {
             let pose = (c.z, c.pitch);
             changed |= self.update_creature(c) || (c.z, c.pitch) != pose;
@@ -2034,10 +2035,10 @@ impl World {
             // Leave the contour to swim directly to the foam perch.
             self.let_go(k, c);
         }
-        let (tx, ty, speed) = self.steering_target(k, c, &mut sponge, rng);
+        let target = self.steering_target(k, c, &mut sponge, rng);
         // Hovering at the cursor (curious): it holds station, even
         // against the current, but still eats what is under its mouth.
-        if speed == 0 {
+        if target.motion.2 == 0 {
             (c.vx, c.vy, c.dodging) = (0, 0, 0);
             level_off(c);
             if hungry && self.anything_to_eat(k) && self.eat(k, c) {
@@ -2075,7 +2076,7 @@ impl World {
         let moved = self.step_toward(
             k,
             c,
-            (tx, ty, speed),
+            target,
             // A walker swimming up for air doesn't sink back as it goes.
             sponge.is_none() && c.needs.action != needs::Action::Surface,
             flipping,
@@ -2316,11 +2317,11 @@ impl World {
         &self,
         k: &Kind,
         c: &mut Creature,
-        target: (i32, i32, i32),
+        target: breathing::Target,
         walking: bool,
         flipping: bool,
     ) -> Move {
-        let (tx, ty, speed) = target;
+        let (tx, ty, speed) = target.motion;
         if flipping {
             flip_kick(c, tx, ty, speed);
         } else {
@@ -2346,7 +2347,7 @@ impl World {
         }
         // The final approach to a surfacing waypoint compensates for the
         // current so the body can line up precisely with the next edge.
-        if speed != ARRIVE {
+        if !target.precise {
             self.apply_current(c, bottom_walking);
         }
 
@@ -2357,7 +2358,7 @@ impl World {
             && c.fear == 0
             && c.food.is_some_and(|i| {
                 self.food_on_hardscape(i, Some(c.band()))
-                    && target == self.food_steering_target(k, c, i)
+                    && target.motion == self.food_steering_target(k, c, i)
             });
         let mut moved = self.try_move_with_slide(k, c, foraging, true);
         if moved == Move::Blocked
@@ -2816,6 +2817,12 @@ impl World {
         let cell = self.cells[y * self.width + x];
         if self.plants.part(cell.material).is_some() {
             self.graze_plant(cell.state);
+        }
+        if to == self.creatures.air
+            || !self.creatures.swim[usize::from(cell.material.0)]
+            || self.covered_substrate(y * self.width + x).is_some()
+        {
+            self.creatures.air_routes.clear_rises();
         }
         self.write_cell(x, y, to, &mut None);
         Self::feed_bite(c, BITE, 100);
@@ -4390,7 +4397,9 @@ mod tests {
             world.set_creature_cursor(Some((40 + i64::from(4 * kind.w), 25)));
             (fish.tx, fish.ty, fish.retarget) = (centre_of(60), fish.y, 10);
             let mut rng = chunk_stream(world.seed, world.tick, CREATURE_STREAM);
-            let (target, _, speed) = world.steering_target(&kind, &mut fish, &mut None, &mut rng);
+            let (target, _, speed) = world
+                .steering_target(&kind, &mut fish, &mut None, &mut rng)
+                .motion;
             assert_eq!(target < fish.x && speed == kind.top, shy);
         }
     }
@@ -4424,12 +4433,16 @@ mod tests {
             let px = 40 + separation * length;
             world.set_creature_cursor(Some((px, 25)));
             (fish.tx, fish.ty, fish.retarget) = (centre_of(20), fish.y, 10);
-            let (tx, ty, speed) = world.steering_target(&kind, &mut fish, &mut None, &mut rng);
+            let (tx, ty, speed) = world
+                .steering_target(&kind, &mut fish, &mut None, &mut rng)
+                .motion;
             let stop = i32::try_from(length).unwrap() * ONE * 3 / 2;
             assert_eq!((tx, ty, speed), (centre_of(px) - stop, fish.y, kind.cruise));
         }
         kind.curious = false;
-        let (tx, _, speed) = world.steering_target(&kind, &mut fish, &mut None, &mut rng);
+        let (tx, _, speed) = world
+            .steering_target(&kind, &mut fish, &mut None, &mut rng)
+            .motion;
         assert!(tx < fish.x);
         assert_eq!(speed, kind.top);
     }
@@ -5247,7 +5260,7 @@ mod tests {
         let mut c = w.creature(id).unwrap().clone();
         c.food = Some(u32::try_from((surf - 1) * w.width + 30).unwrap());
         let mut rng = chunk_stream(w.seed, w.tick, CREATURE_STREAM + u64::from(id.0));
-        let (tx, ty, _) = w.steering_target(&k, &mut c, &mut None, &mut rng);
+        let (tx, ty, _) = w.steering_target(&k, &mut c, &mut None, &mut rng).motion;
         assert!(w.fits(&k, c.turn, tx, ty, c.band()));
         (c.x, c.y) = (tx, ty);
         assert!(w.eat(&k, &mut c));
