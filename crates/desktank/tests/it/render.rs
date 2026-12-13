@@ -4,7 +4,8 @@
 //!
 //! Each scene is also captured with the split grid (`--split-grid`, the
 //! webOS build's smaller shaders in more passes), which must match the
-//! one-pass capture within ΔE 2 at every pixel.
+//! one-pass capture within ΔE 2 at every pixel, or one level per channel
+//! (see `ROUNDING_SLACK`).
 //!
 //! Update the references deliberately with
 //! `DESKTANK_BLESS=1 cargo test -p desktank --test it render::`.
@@ -25,6 +26,13 @@ const SIZE_X4: &str = "640x360";
 const SEED: &str = "7";
 const MAX_DELTA_E: f64 = 2.0;
 const MAX_FRACTION: f64 = 0.005;
+/// The split grid rounds the ground to its 8-bit attachment before the algae
+/// film and the plants blend over it, where one pass blends in float and
+/// rounds once, so the two can differ by one level in a channel. In the
+/// dark water at the foot of a lit tank one level in each channel is already
+/// about ΔE 1.9 (and the GPU's own fixed-point blending can add to it), so a
+/// pixel within one level per channel passes whatever its ΔE.
+const ROUNDING_SLACK: u8 = 1;
 
 fn manifest() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -103,13 +111,14 @@ fn check_named(scene: &str, name: &str, time: Option<&str>, size: &str) {
         eprintln!("blessed {}", reference.display());
         return;
     }
-    compare_with(name, &got_path, &reference, MAX_FRACTION);
+    compare_with(name, &got_path, &reference, MAX_FRACTION, 0);
     check_split(scene, name, time, size, &[], &got_path);
 }
 
 /// Captures `scene` with the split grid and asserts it matches `one_pass`,
-/// the same capture drawn in one pass, within ΔE 2 at every pixel: the
-/// passes differ only by rounding where a translucent plant texel blends.
+/// the same capture drawn in one pass, within ΔE 2 or one level per channel
+/// at every pixel: the passes differ only by rounding where a translucent
+/// plant texel or the algae film blends.
 fn check_split(
     scene: &str,
     name: &str,
@@ -122,12 +131,18 @@ fn check_split(
     let Some(split) = capture(scene, &format!("{name}_split"), time, size, &args) else {
         return;
     };
-    compare_with(&format!("{name} (split grid)"), &split, one_pass, 0.0);
+    compare_with(
+        &format!("{name} (split grid)"),
+        &split,
+        one_pass,
+        0.0,
+        ROUNDING_SLACK,
+    );
 }
 
 /// Asserts the capture at `got_path` matches `reference`: at most
 /// `max_fraction` of pixels differ by more than ΔE 2.
-fn compare_with(name: &str, got_path: &Path, reference: &Path, max_fraction: f64) {
+fn compare_with(name: &str, got_path: &Path, reference: &Path, max_fraction: f64, slack: u8) {
     let (gw, gh, got) = read_png(got_path);
     let (rw, rh, want) = read_png(reference);
     assert_eq!(
@@ -135,7 +150,7 @@ fn compare_with(name: &str, got_path: &Path, reference: &Path, max_fraction: f64
         (rw, rh),
         "{name}: size differs from the reference"
     );
-    let diff = support::compare(&got, &want, MAX_DELTA_E);
+    let diff = support::compare(&got, &want, MAX_DELTA_E, slack);
     eprintln!(
         "{name}: {} of {} pixels over ΔE {MAX_DELTA_E} ({:.3}%), max ΔE {:.2}",
         diff.over,
@@ -143,9 +158,17 @@ fn compare_with(name: &str, got_path: &Path, reference: &Path, max_fraction: f64
         diff.fraction() * 100.0,
         diff.max
     );
+    let (x, y) = (diff.worst % gw as usize, diff.worst / gw as usize);
+    let rgb =
+        |image: &[u8]| <[u8; 3]>::try_from(&image[diff.worst * 4..diff.worst * 4 + 3]).unwrap();
+    eprintln!(
+        "{name}: worst pixel ({x}, {y}): {:?} against {:?}",
+        rgb(&got),
+        rgb(&want)
+    );
     assert!(
         diff.fraction() <= max_fraction,
-        "{name}: {:.3}% of pixels differ by more than ΔE {MAX_DELTA_E} (max ΔE {:.2}); \
+        "{name}: {:.3}% of pixels differ by more than ΔE {MAX_DELTA_E} (max ΔE {:.2} at ({x}, {y})); \
          capture at {}, reference at {}; if the change is intended, rerun with DESKTANK_BLESS=1",
         diff.fraction() * 100.0,
         diff.max,
