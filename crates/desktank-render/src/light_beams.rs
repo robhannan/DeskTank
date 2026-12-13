@@ -358,8 +358,11 @@ impl BeamFrame {
     /// Writes the glints on the surface's top texel row, one to three
     /// texels wide. Each slot twinkles for a window of steps, then rolls
     /// again for a new place, so a pattern depends only on the seed and the
-    /// step. A higher sun makes more of them. The shader keeps only glints
-    /// where the lightmap shows the sun reaching the surface.
+    /// step. A higher sun makes more of them. `open` says per column whether
+    /// the surface cell is open water, so none twinkle on a floating plant;
+    /// the shader keeps only glints where the lightmap shows the sun reaching
+    /// the surface. Fish at the surface are drawn before the glints and can
+    /// be crossed by one.
     #[allow(clippy::cast_precision_loss)] // grid sizes and small counts
     pub(crate) fn glints(
         self,
@@ -367,6 +370,7 @@ impl BeamFrame {
         surface: usize,
         direction: [f32; 2],
         daylight: f32,
+        open: &[bool],
         out: &mut Instances<'_>,
     ) {
         let elapsed = self.age.as_secs_f32();
@@ -391,6 +395,10 @@ impl BeamFrame {
                 continue;
             }
             let centre = rng.range((0.03 * width, 0.97 * width));
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // in the grid
+            if !open.get(centre as usize).copied().unwrap_or(true) {
+                continue;
+            }
             let texels = 1 + rng.below(GLINT_MAX_RUN);
             let bright = rng.range((0.7, 1.0)) * GLINT_ENVELOPE[phase];
             // The ends of the twinkle are one texel, the middle spreads into
@@ -738,7 +746,7 @@ mod tests {
         };
         let mut bytes = [0; BUFFER_BYTES];
         let mut out = Instances::new(&mut bytes);
-        frame.glints((160, 90), 6, direction, daylight, &mut out);
+        frame.glints((160, 90), 6, direction, daylight, &[], &mut out);
         let count = out.count() as usize;
         ((0..count).map(|n| read(&bytes, n)).collect(), count)
     }
@@ -763,6 +771,35 @@ mod tests {
             }
         }
         assert!(seen > 60, "{seen} glints over 7.5 s");
+    }
+
+    #[test]
+    fn no_glint_twinkles_over_a_closed_surface_column() {
+        let frame = BeamFrame {
+            seed: 11,
+            age: Duration::from_millis(3_000),
+            length: Duration::from_secs(9),
+        };
+        let count = |open: &[bool]| {
+            let mut bytes = [0; BUFFER_BYTES];
+            let mut out = Instances::new(&mut bytes);
+            frame.glints((160, 90), 6, [0.0, 1.0], 1.0, open, &mut out);
+            out.count()
+        };
+        assert!(count(&[]) > 0, "no mask means open water everywhere");
+        assert!(count(&[true; 160]) > 0);
+        assert_eq!(
+            count(&[false; 160]),
+            0,
+            "a floating plant across the surface"
+        );
+        // Half the columns closed leaves only glints over the open half.
+        let mut half = [true; 160];
+        half[..80].fill(false);
+        let mut bytes = [0; BUFFER_BYTES];
+        let mut out = Instances::new(&mut bytes);
+        frame.glints((160, 90), 6, [0.0, 1.0], 1.0, &half, &mut out);
+        assert!((0..out.count() as usize).all(|n| read(&bytes, n)[0] >= 80.0));
     }
 
     #[test]

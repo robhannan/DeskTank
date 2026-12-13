@@ -110,6 +110,16 @@ fn render_sized(
         .collect()
 }
 
+/// Asserts two frames agree to within one colour level. The split grid
+/// blends the caustics into the attachment's rounded colour and the one-pass
+/// grid before the conversion, so a level of rounding can differ.
+#[track_caller]
+fn assert_frames_match(a: &[u8], b: &[u8], message: &str) {
+    assert_eq!(a.len(), b.len(), "{message}: sizes");
+    let worst = a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max();
+    assert!(worst.is_none_or(|w| w <= 1), "{message}: off by {worst:?}");
+}
+
 fn px(img: &[u8], x: u32, y: u32) -> [u8; 3] {
     let i = ((y * W + x) * 4) as usize;
     [img[i], img[i + 1], img[i + 2]]
@@ -935,122 +945,129 @@ fn magnifier_zooms_cells_and_sprites_in_single_and_split_grid() {
         let i = ((y * tw + x) * 4) as usize;
         [img[i], img[i + 1], img[i + 2]]
     };
-    let mut single_2x: Option<Vec<u8>> = None;
-    for split_grid in [false, true] {
-        let Some(gpu) = gpu_with(GpuOptions {
-            split_grid: Some(split_grid),
-            ..GpuOptions::default()
-        }) else {
-            return;
-        };
-        let materials = MaterialTable::builtin().unwrap();
-        let rock = materials.id("rock").unwrap();
-        let rock_colour = materials.get(rock).unwrap().colour;
-        let config = WorldConfig {
-            width: 80,
-            height: 45,
-            seed: 7,
-            water_level: 1.0,
-        };
-        let mut world = World::new(config, materials).unwrap();
-        // Single rock cell at (40, 22) and a creature beside it at (47, 22).
-        world.set_cell(40, 22, rock).unwrap();
-        let tetra = world.species().id("neon_tetra").unwrap();
-        world.add_creature(tetra, 47, 22).unwrap();
-        let mut tank = Tank::new(world, TankConfig::default());
-        // The rock's colour is the material's own, not rippled by caustics.
-        tank.set_lighting(Lighting::Off);
-        let plain = render_sized(gpu, &mut tank, format, (tw, th));
-
-        let layout = tank.layout((tw, th));
-        assert_eq!(layout.scale, 4);
-
-        for zoom in [2u32, 4u32] {
-            let mag = desktank_render::Magnifier {
-                cell: (40, 22),
-                zoom,
+    for lighting in [Lighting::Off, Lighting::Solar] {
+        let mut single_2x: Option<Vec<u8>> = None;
+        for split_grid in [false, true] {
+            let Some(gpu) = gpu_with(GpuOptions {
+                split_grid: Some(split_grid),
+                ..GpuOptions::default()
+            }) else {
+                return;
             };
-            let ml = desktank_render::MagnifierLayout::fit((tw, th), &layout, mag, UiSize::Normal)
-                .unwrap();
-            tank.set_magnifier(Some(mag));
-            let zoomed = render_sized(gpu, &mut tank, format, (tw, th));
+            let materials = MaterialTable::builtin().unwrap();
+            let rock = materials.id("rock").unwrap();
+            let rock_colour = materials.get(rock).unwrap().colour;
+            let config = WorldConfig {
+                width: 80,
+                height: 45,
+                seed: 7,
+                water_level: 1.0,
+            };
+            let mut world = World::new(config, materials).unwrap();
+            // Single rock cell at (40, 22) and a creature beside it at (47, 22).
+            world.set_cell(40, 22, rock).unwrap();
+            let tetra = world.species().id("neon_tetra").unwrap();
+            world.add_creature(tetra, 47, 22).unwrap();
+            let mut tank = Tank::new(world, TankConfig::default());
+            // Off shows the rock's own colour; Solar adds caustics and shade, and
+            // the split grid must still match the one-pass grid.
+            tank.set_lighting(lighting);
+            let plain = render_sized(gpu, &mut tank, format, (tw, th));
 
-            // Pixels outside the magnifying glass frame rect are byte-identical
-            // to the plain frame.
-            for y in 0..th {
-                for x in 0..tw {
-                    let in_frame = x >= ml.frame_origin.0
-                        && x < ml.frame_origin.0 + ml.frame_size.0
-                        && y >= ml.frame_origin.1
-                        && y < ml.frame_origin.1 + ml.frame_size.1;
-                    if !in_frame {
-                        assert_eq!(
-                            px_at(&zoomed, x, y),
-                            px_at(&plain, x, y),
-                            "split={split_grid} zoom={zoom}: outside frame ({x},{y}) changed"
+            let layout = tank.layout((tw, th));
+            assert_eq!(layout.scale, 4);
+
+            for zoom in [2u32, 4u32] {
+                let mag = desktank_render::Magnifier {
+                    cell: (40, 22),
+                    zoom,
+                };
+                let ml =
+                    desktank_render::MagnifierLayout::fit((tw, th), &layout, mag, UiSize::Normal)
+                        .unwrap();
+                tank.set_magnifier(Some(mag));
+                let zoomed = render_sized(gpu, &mut tank, format, (tw, th));
+
+                // Pixels outside the magnifying glass frame rect are byte-identical
+                // to the plain frame.
+                for y in 0..th {
+                    for x in 0..tw {
+                        let in_frame = x >= ml.frame_origin.0
+                            && x < ml.frame_origin.0 + ml.frame_size.0
+                            && y >= ml.frame_origin.1
+                            && y < ml.frame_origin.1 + ml.frame_size.1;
+                        if !in_frame {
+                            assert_eq!(
+                                px_at(&zoomed, x, y),
+                                px_at(&plain, x, y),
+                                "split={split_grid} zoom={zoom}: outside frame ({x},{y}) changed"
+                            );
+                        }
+                    }
+                }
+
+                // Roundness check: the top-left corner of the frame bounding box is
+                // outside the circular bezel, so the plain tank shows through there.
+                assert_eq!(
+                    px_at(&zoomed, ml.frame_origin.0, ml.frame_origin.1),
+                    px_at(&plain, ml.frame_origin.0, ml.frame_origin.1),
+                    "split={split_grid} zoom={zoom}: top-left corner outside circular rim must stay untouched"
+                );
+
+                // Inside the circular lens, cell (40, 22) covers an exact
+                // (4 * zoom)^2 block centred at `ml.centre`.
+                let cell_px = layout.scale * zoom;
+                let (cx, cy) = ml.centre;
+                let x0 = cx - cell_px / 2;
+                let y0 = cy - cell_px / 2;
+                for y in y0..y0 + cell_px {
+                    for x in x0..x0 + cell_px {
+                        let p = px_at(&zoomed, x, y);
+                        // Lit rock is shaded; only Off keeps the material's colour.
+                        let tolerance = if lighting == Lighting::Off { 40 } else { 255 };
+                        for (got, base) in p.iter().zip(rock_colour) {
+                            assert!(
+                                got.abs_diff(base) <= tolerance,
+                                "split={split_grid} zoom={zoom}: magnified rock at ({x},{y}) {p:?} vs {rock_colour:?}"
+                            );
+                        }
+                    }
+                }
+
+                // The circular bezel is drawn just outside `ml.radius` (top edge).
+                let rim_y = cy - ml.radius - 2 * ml.step;
+                assert_ne!(
+                    px_at(&zoomed, cx, rim_y),
+                    px_at(&plain, cx, rim_y),
+                    "split={split_grid} zoom={zoom}: expected visible circular bezel"
+                );
+
+                // The diagonal handle is drawn extending down-right from the rim.
+                let diag = ((ml.radius + 10 * ml.step) * 707) / 1000;
+                let (hx, hy) = (cx + diag, cy + diag);
+                assert_ne!(
+                    px_at(&zoomed, hx, hy),
+                    px_at(&plain, hx, hy),
+                    "split={split_grid} zoom={zoom}: expected visible magnifying-glass handle at ({hx},{hy})"
+                );
+
+                if zoom == 2 {
+                    if !split_grid {
+                        single_2x = Some(zoomed);
+                    } else if let Some(ref single) = single_2x {
+                        assert_frames_match(
+                            &zoomed,
+                            single,
+                            "split-grid magnified output must match single-pass",
                         );
                     }
                 }
             }
 
-            // Roundness check: the top-left corner of the frame bounding box is
-            // outside the circular bezel, so the plain tank shows through there.
-            assert_eq!(
-                px_at(&zoomed, ml.frame_origin.0, ml.frame_origin.1),
-                px_at(&plain, ml.frame_origin.0, ml.frame_origin.1),
-                "split={split_grid} zoom={zoom}: top-left corner outside circular rim must stay untouched"
-            );
-
-            // Inside the circular lens, cell (40, 22) covers an exact
-            // (4 * zoom)^2 block centred at `ml.centre`.
-            let cell_px = layout.scale * zoom;
-            let (cx, cy) = ml.centre;
-            let x0 = cx - cell_px / 2;
-            let y0 = cy - cell_px / 2;
-            for y in y0..y0 + cell_px {
-                for x in x0..x0 + cell_px {
-                    let p = px_at(&zoomed, x, y);
-                    for (got, base) in p.iter().zip(rock_colour) {
-                        assert!(
-                            got.abs_diff(base) <= 40,
-                            "split={split_grid} zoom={zoom}: magnified rock at ({x},{y}) {p:?} vs {rock_colour:?}"
-                        );
-                    }
-                }
-            }
-
-            // The circular bezel is drawn just outside `ml.radius` (top edge).
-            let rim_y = cy - ml.radius - 2 * ml.step;
-            assert_ne!(
-                px_at(&zoomed, cx, rim_y),
-                px_at(&plain, cx, rim_y),
-                "split={split_grid} zoom={zoom}: expected visible circular bezel"
-            );
-
-            // The diagonal handle is drawn extending down-right from the rim.
-            let diag = ((ml.radius + 10 * ml.step) * 707) / 1000;
-            let (hx, hy) = (cx + diag, cy + diag);
-            assert_ne!(
-                px_at(&zoomed, hx, hy),
-                px_at(&plain, hx, hy),
-                "split={split_grid} zoom={zoom}: expected visible magnifying-glass handle at ({hx},{hy})"
-            );
-
-            if zoom == 2 {
-                if !split_grid {
-                    single_2x = Some(zoomed);
-                } else if let Some(ref single) = single_2x {
-                    assert_eq!(
-                        zoomed, *single,
-                        "split-grid magnified output must match single-pass"
-                    );
-                }
-            }
+            // Turning the magnifier off restores the plain frame identically.
+            tank.set_magnifier(None);
+            assert_eq!(plain, render_sized(gpu, &mut tank, format, (tw, th)));
         }
-
-        // Turning the magnifier off restores the plain frame identically.
-        tank.set_magnifier(None);
-        assert_eq!(plain, render_sized(gpu, &mut tank, format, (tw, th)));
     }
 }
 
@@ -1137,9 +1154,10 @@ fn waterlogged_driftwood_renders_darker_than_dry_in_single_and_split_grid() {
         if !split_grid {
             single_frame = Some(frame);
         } else if let Some(ref single) = single_frame {
-            assert_eq!(
-                frame, *single,
-                "split-grid driftwood must match single-pass"
+            assert_frames_match(
+                &frame,
+                single,
+                "split-grid driftwood must match single-pass",
             );
         }
     }
@@ -1859,6 +1877,119 @@ fn caustics_ripple_on_lit_ground_tops_and_stop_in_shadow_at_night_and_in_oled() 
     }
 }
 
+/// The sum of absolute byte differences between two frames over `rows` of cells.
+fn frame_delta(a: &[u8], b: &[u8], width: u32, scale: u32, rows: std::ops::Range<u32>) -> u64 {
+    let (lo, hi) = (
+        (rows.start * scale * width * 4) as usize,
+        (rows.end * scale * width * 4) as usize,
+    );
+    a[lo..hi]
+        .iter()
+        .zip(&b[lo..hi])
+        .map(|(x, y)| u64::from(x.abs_diff(*y)))
+        .sum()
+}
+
+#[test]
+fn the_front_film_covers_the_caustics_on_the_default_srgb_surface() {
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let (width, scale) = (120_u32, 4);
+    let size = (width * scale, 32 * scale);
+    let Some(gpu) = gpu_with(GpuOptions {
+        split_grid: Some(false),
+        ..GpuOptions::default()
+    }) else {
+        return;
+    };
+    // How much the caustics add to the sand, with and without a heavy film
+    // on the front glass, in the same world at the same moment.
+    let added = |film: bool| {
+        let draw = |caustics: bool| {
+            let mut tank = bed_under_a_slab(width as usize);
+            tank.set_caustics(caustics);
+            tank.set_time_of_day(720);
+            if film {
+                let world = tank.world_mut();
+                let diatoms = world.algae_variety("diatoms").unwrap();
+                for fx in 0..15 {
+                    assert!(world.set_algae_glass(
+                        desktank_sim::GlassPane::Front,
+                        fx,
+                        3,
+                        diatoms,
+                        15
+                    ));
+                }
+            }
+            render_sized(gpu, &mut tank, format, size)
+        };
+        let (lit, plain) = (draw(true), draw(false));
+        frame_delta(&lit, &plain, size.0, scale, 24..28)
+    };
+    let (bare, filmed) = (added(false), added(true));
+    assert!(bare > 0, "the caustics show on the bare glass");
+    // A film of alpha a leaves (1 - a) of the caustics under it. The front
+    // film is faint (a few per cent), but drawn over the caustics it would
+    // leave all of them.
+    assert!(
+        filmed * 1000 < bare * 995,
+        "film over the ground covers the caustics under it: {filmed} against {bare}"
+    );
+}
+
+#[test]
+fn plant_art_covers_the_caustics_on_both_grids_and_srgb() {
+    let (width, scale) = (120_u32, 4_u32);
+    let size = (width * scale, 32 * scale);
+    for (split, format) in [
+        (false, wgpu::TextureFormat::Rgba8Unorm),
+        (false, wgpu::TextureFormat::Rgba8UnormSrgb),
+        (true, wgpu::TextureFormat::Rgba8Unorm),
+    ] {
+        let Some(gpu) = gpu_with(GpuOptions {
+            split_grid: Some(split),
+            ..GpuOptions::default()
+        }) else {
+            continue;
+        };
+        let draw = |leaves: bool, caustics: bool| {
+            let mut tank = bed_under_a_slab(width as usize);
+            if leaves {
+                // Leaf cells in the slab's top row, among its bare rock.
+                let leaf = tank.world().materials().id("leaf").unwrap();
+                for x in 10..30 {
+                    tank.world_mut().set_cell(x, 6, leaf).unwrap();
+                }
+            }
+            tank.set_caustics(caustics);
+            tank.set_time_of_day(720);
+            render_sized(gpu, &mut tank, format, size)
+        };
+        // Pixels the caustics change on the slab's top row in cells `x`.
+        let changed = |leaves: bool, x: std::ops::Range<u32>| {
+            let (a, b) = (draw(leaves, true), draw(leaves, false));
+            let mut n = 0;
+            for row in 6 * scale..7 * scale {
+                for col in x.start * scale..x.end * scale {
+                    let i = ((row * size.0 + col) * 4) as usize;
+                    n += usize::from(a[i..i + 3] != b[i..i + 3]);
+                }
+            }
+            n
+        };
+        let rock = changed(false, 10..30);
+        let leaves = changed(true, 10..30);
+        assert!(
+            rock > 40,
+            "split={split} {format:?}: the bare top ripples: {rock}"
+        );
+        assert!(
+            leaves * 2 < rock,
+            "split={split} {format:?}: leaf art covers the caustics: {leaves} against {rock}"
+        );
+    }
+}
+
 #[test]
 fn the_grade_warms_lit_ground_at_dawn_and_cools_the_shade_and_moonlight() {
     let format = wgpu::TextureFormat::Rgba8Unorm;
@@ -2251,7 +2382,7 @@ fn clown_vomit_gravel_renders_multiple_saturated_pebble_colours() {
         let mut tank = Tank::new(world, TankConfig::default());
         let img = render_sized(gpu, &mut tank, format, (tw, th));
         if let Some(prev) = &single {
-            assert_eq!(&img, prev, "split-grid must match single-grid");
+            assert_frames_match(&img, prev, "split-grid must match single-grid");
         } else {
             single = Some(img.clone());
         }
@@ -3701,7 +3832,11 @@ fn epiphyte_leaves_hide_creatures_the_same_in_both_grids() {
     for seed in 1..=12 {
         let one = render_sized(single, &mut make(seed), format, size);
         let two = render_sized(split, &mut make(seed), format, size);
-        differing += one.iter().zip(&two).filter(|(a, b)| a != b).count();
+        differing += one
+            .iter()
+            .zip(&two)
+            .filter(|(a, b)| a.abs_diff(**b) > 1)
+            .count();
     }
     assert_eq!(
         differing, 0,
@@ -3946,10 +4081,7 @@ fn building_stops_a_hidden_or_ghosted_rock_hiding_a_fish_behind_it() {
                 world.paint(40, 24, 12, water, Brush::Replace).unwrap();
             }
             let band = world.creature(fish).unwrap().band();
-            let mut tank = Tank::new(world, TankConfig::default());
-            // Caustics would ripple on the rock's top; this is about occlusion.
-            tank.set_lighting(Lighting::Off);
-            (tank, band, back)
+            (Tank::new(world, TankConfig::default()), band, back)
         };
         let (mut tank, band, back) = make(true);
         // The rock must cover the fish for the test to mean anything.
@@ -4074,10 +4206,7 @@ fn rock_beside_leaves(stone: &str, rock: bool) -> (Tank, u8) {
     } else {
         0
     };
-    let mut tank = Tank::new(world, TankConfig::default());
-    // Caustics would ripple on the rock's top; this is about what hides it.
-    tank.set_lighting(Lighting::Off);
-    (tank, rock_front)
+    (Tank::new(world, TankConfig::default()), rock_front)
 }
 
 #[test]

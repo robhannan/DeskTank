@@ -671,6 +671,14 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         var under = 1.0;
         let film = ground_film(at, ground_at, ground_texel, quarter, water_behind, buried, fade, &under);
         bg = vec4<f32>(mix(bg.rgb, film.rgb * light, film.a), bg.a);
+        // Caustics fall on this pixel's own ground cell, as the split grid's
+        // pass puts them: over whatever the ground shows here, under the
+        // plant art and the front film.
+        if view.caustics.x > 0.0 {
+            let caustic = caustic_light(at, grid_pos, texel, packed);
+            let caustic_fade = terrain_fade(at, visual_ground_depth(packed), texel, quarter);
+            bg = vec4<f32>(mix(bg.rgb, caustic.rgb, caustic.a * caustic_fade), bg.a);
+        }
         if overlay_enabled() && plant_alpha > 0.0 {
             // Match the split passes: blend in the attachment's colour space.
             let under = layer_out(grid_post(bg.rgb, cell, vec3<f32>(1.0)), bg.a);
@@ -5638,7 +5646,7 @@ fn fs_light_beams(v: LightBeamVertex) -> @location(0) vec4<f32> {
     // `strength` is the lift in encoded space, as on the web canvas. An sRGB
     // target adds in linear light, so give it the linear amount that lifts
     // the encoded value over open water the same distance.
-    let encoded = colour * view.daylight.rgb * gain;
+    let encoded = colour * tint_hue() * gain;
     let linear = srgb_to_linear(LIGHT_BEAM_WATER + encoded) - srgb_to_linear(LIGHT_BEAM_WATER);
     return vec4<f32>(select(encoded, linear, view.srgb_target > 0.5), 0.0);
 }
@@ -5665,21 +5673,43 @@ fn caustic_level(q: vec2<f32>, t: f32) -> vec2<f32> {
     return vec2<f32>((step(0.12, strength) + step(0.5, strength)) * 0.5, smoothstep(0.1, -0.6, gate));
 }
 
-// Rippling light on the exposed tops of ground, added after the ground and
-// before the creatures. The lightmap's direct visibility keeps shadowed tops
-// dark, and `view.caustics.x` is zero when the sun is down or lighting is off.
-@fragment
-fn fs_caustics(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let grid_pos = (pos.xy - view.offset) / view.scale;
-    let at = vec2<i32>(floor(grid_pos));
-    if oled() || overlay_enabled() || outside_lens(pos.xy) || !inside(at)
-        || f32(at.y) < view.surface_row || hud_at(pos.xy).a > 0.5 {
-        discard;
+// The daylight tint's hue at full brightness. The scalar daylight is already
+// in an effect's own fade, so only the colour should come from the tint.
+fn tint_hue() -> vec3<f32> {
+    return view.daylight.rgb / max(max(view.daylight.r, view.daylight.g), max(view.daylight.b, 1e-3));
+}
+
+// Typical ground behind a caustic, to match a blend in linear light to one in
+// encoded space (see `caustic_alpha`).
+const CAUSTIC_GROUND = vec3<f32>(0.55, 0.50, 0.40);
+
+// An sRGB target blends in linear light, the web canvas and other targets in
+// encoded space. Give the linear blend the alpha that moves the encoded
+// ground colour as far as the encoded blend does, as the beams do for water.
+fn caustic_alpha(alpha: f32, colour: vec3<f32>) -> f32 {
+    if view.srgb_target < 0.5 {
+        return alpha;
     }
-    let texel = textureLoad(cells, at, 0);
+    let linear_ground = srgb_to_linear(CAUSTIC_GROUND);
+    let moved = srgb_to_linear(mix(CAUSTIC_GROUND, colour, alpha)).g - linear_ground.g;
+    let span = srgb_to_linear(colour).g - linear_ground.g;
+    return select(alpha, clamp(moved / span, 0.0, 1.0), abs(span) > 1e-4);
+}
+
+// The caustic light on the ground texel `texel` (with bands `packed`) at
+// `grid_pos`: an encoded colour and the alpha to blend it over the ground, or
+// zero alpha where none falls. The lightmap's direct visibility keeps shadowed
+// tops plain, and `view.caustics.x` is zero when the sun is down or lighting
+// is off. Advanced building's fade multiplies the alpha in the caller.
+fn caustic_light(at: vec2<i32>, grid_pos: vec2<f32>, texel: vec4<f32>, packed: vec4<f32>) -> vec4<f32> {
+    let none = vec4<f32>(0.0);
+    if view.caustics.x <= 0.0 || oled() || overlay_enabled() || f32(at.y) < view.surface_row
+        || packed.a > 0.0 {
+        return none;
+    }
     let flags = material_flags(texel);
     if !caustic_ground(flags & 127) {
-        discard;
+        return none;
     }
     // Only the texels the ground is drawn in: a round stone's cell and a
     // substrate's trimmed top are partly water.
@@ -5687,7 +5717,7 @@ fn fs_caustics(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let quarter = quarter_of(grid_pos, floor(grid_pos));
     if select(!substrate_drawn(at, mat, quarter),
         !rigid_drawn(at, mat, outline_of(texel), quarter, fine_scale()), (flags & 128) != 0) {
-        discard;
+        return none;
     }
     // How far below open water this cell is, up to CAUSTIC_DEPTH cells: the
     // light dapples the top of a bed or rock and fades as it goes down.
@@ -5699,7 +5729,7 @@ fn fs_caustics(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
     }
     if below < 0.5 {
-        discard;
+        return none;
     }
     // Light ripples on flat upward faces: a bed's top or a flat stone, not
     // the shoulder of a round one. Each of the two neighbours either side
@@ -5728,7 +5758,36 @@ fn fs_caustics(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // in the patches between them.
     let amount = view.caustics.x * face * softer * flatness * smoothstep(0.10, 0.90, visibility);
     let bright = level.x > 0.0;
-    let colour = select(vec3<f32>(0.04, 0.10, 0.18), vec3<f32>(1.0, 0.95, 0.80) * view.daylight.rgb, bright);
+    let colour = select(vec3<f32>(0.04, 0.10, 0.18), vec3<f32>(1.0, 0.95, 0.80) * tint_hue(), bright);
     let alpha = amount * select(0.07 * level.y, 0.40 + 0.35 * level.x, bright);
-    return vec4<f32>(out(colour).rgb, alpha);
+    return vec4<f32>(colour, alpha);
+}
+
+// The split grid's caustics, blended over the ground pass and before the
+// plant passes, the sprites and the front film, which cover them. The
+// one-pass grid blends `caustic_light` into the ground inside `fs_main`.
+@fragment
+fn fs_caustics(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let grid_pos = (pos.xy - view.offset) / view.scale;
+    let at = vec2<i32>(floor(grid_pos));
+    if outside_lens(pos.xy) || !inside(at) || hud_at(pos.xy).a > 0.5 {
+        discard;
+    }
+    let texel = textureLoad(cells, at, 0);
+    let packed = textureLoad(bands, at, 0);
+    let light = caustic_light(at, grid_pos, texel, packed);
+    if light.a <= 0.0 {
+        discard;
+    }
+    // Advanced building hides or ghosts the ground and its caustics with it.
+    let fade = terrain_fade(at, visual_ground_depth(packed), texel, quarter_of(grid_pos, floor(grid_pos)));
+    let alpha = light.a * fade;
+    if alpha <= 0.002 {
+        discard;
+    }
+    // The ground pass already carries the debug tint and brush outline, which
+    // are affine in the colour, so tint the caustic colour the same way and
+    // the blend commutes with them.
+    let tinted = grid_post(light.rgb, floor(grid_pos), vec3<f32>(1.0));
+    return vec4<f32>(out(tinted).rgb, caustic_alpha(alpha, tinted));
 }

@@ -1219,7 +1219,7 @@ impl Renderer {
         surface_ripple_threshold: f32,
         overlay: Overlay,
         oled: bool,
-        fx: LightFx,
+        fx: &LightFx,
         timer: Option<&GpuTimer>,
     ) -> bool {
         let camera = camera.filter(|v| v.is_valid() && size.0 > 0 && size.1 > 0);
@@ -1452,7 +1452,7 @@ impl Renderer {
     fn upload_beams(
         &mut self,
         gpu: &Gpu,
-        fx: LightFx,
+        fx: &LightFx,
         surface_row: usize,
         daylight: [f32; 3],
     ) -> u32 {
@@ -1466,7 +1466,14 @@ impl Renderer {
             frame.instances(self.grid, surface_row, self.light_dir, sunlight, &mut out);
         }
         if let Some(frame) = fx.glints {
-            frame.glints(self.grid, surface_row, self.light_dir, sunlight, &mut out);
+            frame.glints(
+                self.grid,
+                surface_row,
+                self.light_dir,
+                sunlight,
+                &fx.glint_open,
+                &mut out,
+            );
         }
         let count = out.count();
         if count > 0 {
@@ -1489,10 +1496,12 @@ impl Renderer {
         count
     }
 
-    /// Makes the caustics pass the first time its strength is
-    /// above zero, on the shared bind layout like the other tank passes.
+    /// Makes the split grid's caustics pass the first time its strength is
+    /// above zero, on the shared bind layout like the other tank passes. The
+    /// one-pass grid blends the caustics into the ground in `fs_main`, under
+    /// the plants and the front film, so it needs no pass of its own.
     fn create_caustic_pipeline(&mut self, gpu: &Gpu) {
-        if self.caustics[0] > 0.0 && self.caustic_pipeline.is_none() {
+        if gpu.split_grid && self.caustics[0] > 0.0 && self.caustic_pipeline.is_none() {
             self.caustic_pipeline = Some(create_tank_pipeline(
                 &gpu.device,
                 &self.pipeline_layout,
@@ -1752,10 +1761,12 @@ struct Draw {
 
 /// One frame's render-only light effects, all zero or `None` when nothing
 /// shows. Built by the tank, which owns the schedules and the gates.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct LightFx {
     pub(crate) beams: Option<BeamFrame>,
     pub(crate) glints: Option<BeamFrame>,
+    /// Per column, whether the surface cell is open water for a glint.
+    pub(crate) glint_open: Vec<bool>,
     /// Caustic strength, 0 to 1, and the pattern's phase in steps.
     pub(crate) caustics: f32,
     pub(crate) caustic_phase: f32,
