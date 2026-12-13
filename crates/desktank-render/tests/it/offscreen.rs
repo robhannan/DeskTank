@@ -1664,6 +1664,98 @@ fn cast_shadows_follow_water_alpha_and_the_active_build_band() {
 }
 
 #[test]
+fn directional_light_shades_the_bed_and_turns_the_hardscape_bevels() {
+    use desktank_sim::Rect;
+
+    let size = (256, 160);
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    for split_grid in [false, true] {
+        let Some(gpu) = gpu_with(GpuOptions {
+            split_grid: Some(split_grid),
+            ..GpuOptions::default()
+        }) else {
+            return;
+        };
+        let mut world = World::new(
+            WorldConfig {
+                width: 64,
+                height: 40,
+                seed: 7,
+                water_level: 1.0,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        for (name, area) in [
+            (
+                "sand",
+                Rect {
+                    x0: 0,
+                    y0: 32,
+                    x1: 64,
+                    y1: 40,
+                },
+            ),
+            (
+                "rock",
+                Rect {
+                    x0: 10,
+                    y0: 10,
+                    x1: 22,
+                    y1: 20,
+                },
+            ),
+            (
+                "driftwood",
+                Rect {
+                    x0: 42,
+                    y0: 10,
+                    x1: 54,
+                    y1: 20,
+                },
+            ),
+        ] {
+            let material = world.materials().id(name).unwrap();
+            world.fill_rect(area, material, Brush::Replace).unwrap();
+        }
+        let mut tank = Tank::new(world, TankConfig::default());
+        let draw = |tank: &mut Tank| render_sized(gpu, tank, format, size);
+        let brightness = |pixels: &[u8], x, y| -> u16 {
+            px_at(pixels, size.0, x, y).into_iter().map(u16::from).sum()
+        };
+        tank.set_time_of_day(13 * 60 + 30);
+        tank.set_lighting(Lighting::Off);
+        let flat = draw(&mut tank);
+        tank.set_lighting(Lighting::Solar);
+        let midday = draw(&mut tank);
+        let shadow = brightness(&midday, 64, 148) * 100 / brightness(&flat, 64, 148);
+        assert!(
+            (65..=75).contains(&shadow),
+            "shadow keeps {shadow}% of the sand colour"
+        );
+        let open = brightness(&midday, 124, 148) * 100 / brightness(&flat, 124, 148);
+        assert!(
+            open >= 94,
+            "sand outside the shadow keeps {open}% of the light"
+        );
+        let water = brightness(&midday, 64, 112) * 100 / brightness(&flat, 64, 112);
+        assert!(
+            (81..=91).contains(&water),
+            "shadow keeps {water}% of the water colour"
+        );
+
+        tank.set_time_of_day(8 * 60);
+        let morning = draw(&mut tank);
+        tank.set_time_of_day(19 * 60);
+        let afternoon = draw(&mut tank);
+        for (left, right) in [(10 * 4, 22 * 4 - 1), (42 * 4, 54 * 4 - 1)] {
+            assert!(brightness(&morning, left, 60) > brightness(&afternoon, left, 60) + 24);
+            assert!(brightness(&afternoon, right, 60) > brightness(&morning, right, 60) + 24);
+        }
+    }
+}
+
+#[test]
 fn overlay_aligns_to_the_floor_and_composites_water_and_sprites() {
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let size = (W, 40);
@@ -3981,6 +4073,8 @@ fn banded_food_fades_in_building_mode_and_occludes_only_farther_sprites() {
         };
         let draw = |world, mode| {
             let mut tank = Tank::new(world, TankConfig::default());
+            // Compare the ghost blend independently of the pellets' cast shadow.
+            tank.set_lighting(Lighting::Off);
             tank.set_building(mode);
             render_sized(gpu, &mut tank, wgpu::TextureFormat::Rgba8Unorm, size)
         };
@@ -4061,7 +4155,11 @@ fn half_buried_rock_shows_the_nearer_bed_on_both_grid_paths() {
             })
             .collect::<Vec<_>>()
     };
-    let draw = |gpu, tank: &mut Tank| render_sized(gpu, tank, format, size);
+    let draw = |gpu, tank: &mut Tank| {
+        // Compare the depth cue and grain art without the rock's cast shadow.
+        tank.set_lighting(Lighting::Off);
+        render_sized(gpu, tank, format, size)
+    };
     for split_grid in [false, true] {
         let Some(gpu) = gpu_with(GpuOptions {
             split_grid: Some(split_grid),
@@ -4119,8 +4217,9 @@ fn half_buried_rock_shows_the_nearer_bed_on_both_grid_paths() {
         assert_ne!(ghosted_top, visible_top);
 
         buried.set_building(None);
+        buried.set_lighting(Lighting::Solar);
         buried.step();
-        let before_edit = draw(gpu, &mut buried);
+        let before_edit = render_sized(gpu, &mut buried, format, size);
         let water = buried.world().materials().id("water").unwrap();
         buried
             .world_mut()
@@ -4136,11 +4235,11 @@ fn half_buried_rock_shows_the_nearer_bed_on_both_grid_paths() {
             )
             .unwrap();
         buried.step();
-        let partial = draw(gpu, &mut buried);
+        let partial = render_sized(gpu, &mut buried, format, size);
         assert_ne!(patch(&partial, 31), patch(&before_edit, 31));
         buried.cells_edited();
         assert!(
-            partial == draw(gpu, &mut buried),
+            partial == render_sized(gpu, &mut buried, format, size),
             "split={split_grid}: a flank edit must match a full upload"
         );
     }
@@ -4283,31 +4382,21 @@ fn covered_rear_grains_show_through_plant_sway_and_building_fades() {
         )
         .unwrap();
         let soil = world.materials().id("aquasoil").unwrap();
-        world
-            .fill_rect(
-                Rect {
-                    x0: 0,
-                    x1: 80,
-                    y0: 40,
-                    y1: 48,
-                },
-                soil,
-                Brush::Replace,
-            )
-            .unwrap();
-        world.set_build_band(Some(6));
-        world
-            .fill_rect(
-                Rect {
-                    x0: 0,
-                    x1: 80,
-                    y0: 18,
-                    y1: 40,
-                },
-                soil,
-                Brush::Replace,
-            )
-            .unwrap();
+        for (band, y0, y1) in [(None, 40, 48), (Some(6), 18, 40)] {
+            world.set_build_band(band);
+            world
+                .fill_rect(
+                    Rect {
+                        x0: 0,
+                        x1: 80,
+                        y0,
+                        y1,
+                    },
+                    soil,
+                    Brush::Replace,
+                )
+                .unwrap();
+        }
         world
     };
     let size = (320, 192);
@@ -4338,6 +4427,9 @@ fn covered_rear_grains_show_through_plant_sway_and_building_fades() {
 
         let mut tank = Tank::new(planted, TankConfig::default());
         let mut bare = Tank::new(build(), TankConfig::default());
+        // These comparisons isolate the grain art exposed by sway and fades.
+        tank.set_lighting(Lighting::Off);
+        bare.set_lighting(Lighting::Off);
         let rear = render_sized(gpu, &mut bare, format, size);
         tank.set_sway(false);
         let still = render_sized(gpu, &mut tank, format, size);

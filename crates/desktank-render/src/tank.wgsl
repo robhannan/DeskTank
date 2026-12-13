@@ -448,10 +448,20 @@ fn tank_light(cell: vec2<f32>) -> vec3<f32> {
         * view.daylight.rgb;
 }
 
+// The water carries a softer shadow than objects in the same cell. This
+// multiplier still preserves OLED black and the overlay's existing alpha.
+fn medium_light(light: vec3<f32>) -> vec3<f32> {
+    return mix(view.daylight.rgb, light, 0.45);
+}
+
+fn is_medium(texel: vec4<f32>) -> bool {
+    let mat = round(texel.r * 255.0);
+    return mat == view.plant_parts.w || mat == view.plant_parts2.w;
+}
+
 // What every grid colour gets last: directional light and daylight, the field overlay and
-// the brush outline. Each is affine in `rgb` with weights that depend only
-// on the cell, so it commutes with blending a plant over the ground (the
-// split grid relies on this).
+// the brush outline. The overlays are affine in the lit colour, so they
+// commute with blending a plant over the ground (the split grid relies on this).
 fn grid_post(rgb_in: vec3<f32>, cell: vec2<f32>, light: vec3<f32>) -> vec3<f32> {
     var rgb = rgb_in * light;
     // Debug overlay: tint by a field's value.
@@ -619,6 +629,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         var ground_texel = texel;
         var depth = 0.0;
         var buried = false;
+        var medium = true;
         if !water_behind {
             // All plant paths choose the source first, then fetch it here.
             var ground_packed = packed;
@@ -631,6 +642,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             buried = ground_packed.a > 0.0;
             depth = visual_ground_depth(ground_packed);
             ground_texel = visual_ground_texel(ground_texel, ground_packed);
+            medium = is_medium(ground_texel);
             let style = style_of(ground_texel);
             if view.scale >= 2.0 && has_ground_detail(style) {
                 bg = ground_detail(at, depth, ground_texel, quarter, style);
@@ -640,7 +652,10 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
         if bg.a < 0.0 {
             bg = vec4<f32>(water_bg(at, quarter, fine_scale()), water_opacity());
+            medium = true;
         }
+        let open_light = medium_light(light);
+        bg = vec4<f32>(bg.rgb * select(light, open_light, medium), bg.a);
         var fade = 1.0;
         if !water_behind {
             // Advanced building: terrain in front of the active band
@@ -648,22 +663,24 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             fade = terrain_fade(at, depth, ground_texel, quarter);
             if fade < 1.0 {
                 let open = open_bg(at, quarter, true);
-                bg = vec4<f32>(mix(open.rgb, bg.rgb, fade), mix(open.a, bg.a, fade));
+                bg = vec4<f32>(mix(open.rgb * open_light, bg.rgb, fade), mix(open.a, bg.a, fade));
             }
         }
         var under = 1.0;
         let film = ground_film(at, ground_at, ground_texel, quarter, water_behind, buried, fade, &under);
-        bg = vec4<f32>(mix(bg.rgb, film.rgb, film.a), bg.a);
+        bg = vec4<f32>(mix(bg.rgb, film.rgb * light, film.a), bg.a);
         if overlay_enabled() && plant_alpha > 0.0 {
             // Match the split passes: blend in the attachment's colour space.
-            let under = layer_out(grid_post(bg.rgb, cell, light), bg.a);
+            let under = layer_out(grid_post(bg.rgb, cell, vec3<f32>(1.0)), bg.a);
             let plant = out(grid_post(plant_rgb, cell, light)).rgb;
             return vec4<f32>(mix(under.rgb, plant, plant_alpha), mix(bg.a, 1.0, plant_alpha));
         }
-        rgb = mix(bg.rgb, plant_rgb, plant_alpha);
+        rgb = mix(bg.rgb, plant_rgb * light, plant_alpha);
         alpha = bg.a;
+    } else {
+        rgb = rgb * light;
     }
-    return layer_out(grid_post(front_over(rgb, grid_pos, vec3<f32>(1.0)), cell, light), alpha);
+    return layer_out(grid_post(front_over(rgb, grid_pos, light), cell, vec3<f32>(1.0)), alpha);
 }
 
 // The split grid (`GpuOptions::split_grid`, for GPUs that can't compile
@@ -720,15 +737,19 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let quarter = quarter_of(grid_pos, cell);
     let source = split_ground_source(grid_pos, at, texel, quarter);
     var bg = GROUND_HOLE;
+    var medium = true;
     if source.x >= 0 {
         let packed = textureLoad(bands, source, 0);
         let ground_texel = visual_ground_texel(textureLoad(cells, source, 0), packed);
+        medium = is_medium(ground_texel);
         bg = ground(at, visual_ground_depth(packed), ground_texel, quarter);
     }
     if bg.a < 0.0 {
         bg = vec4<f32>(water_bg(at, quarter, fine_scale()), water_opacity());
+        medium = true;
     }
-    return layer_out(grid_post(bg.rgb, cell, tank_light(cell)), bg.a);
+    let light = tank_light(cell);
+    return layer_out(grid_post(bg.rgb, cell, select(light, medium_light(light), medium)), bg.a);
 }
 
 // Draw procedural hardscape and gravel before algae and plant art. The
@@ -757,10 +778,12 @@ fn fs_ground_detail(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32>
         discard;
     }
     var bg = ground_detail(at, visual_ground_depth(packed), ground_texel, quarter, style);
-    if bg.a < 0.0 {
+    let hole = bg.a < 0.0;
+    if hole {
         bg = vec4<f32>(water_bg(at, quarter, fine_scale()), water_opacity());
     }
-    return layer_out(grid_post(bg.rgb, cell, tank_light(cell)), bg.a);
+    let light = tank_light(cell);
+    return layer_out(grid_post(bg.rgb, cell, select(light, medium_light(light), hole)), bg.a);
 }
 
 // Advanced building on the split grid, drawn only while a band is active and
@@ -793,7 +816,7 @@ fn fs_building_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f3
         }
     }
     let open = open_bg(at, quarter, source.x >= 0);
-    return layer_out(grid_post(open.rgb, cell, tank_light(cell)), open.a) * share;
+    return layer_out(grid_post(open.rgb, cell, medium_light(tank_light(cell))), open.a) * share;
 }
 
 // Pass 2, drawn only while a coat shows: the algae over what fs_ground drew
@@ -1816,15 +1839,15 @@ fn rigid_edges(at: vec2<i32>, mat: i32, own: u32, q: vec2<i32>) -> vec4<i32> {
     } else {
         n.y = outline_at(at + vec2<i32>(0, 1), mat);
     }
-    if q.x == 0 {
+    if q.x < 2 {
         n.z = outline_at(at + vec2<i32>(-1, 0), mat);
-    } else if q.x == 3 {
+    } else {
         n.w = outline_at(at + vec2<i32>(1, 0), mat);
     }
     let up = select(select(3, 2, !rigid_cover(own, n, q + vec2<i32>(0, -2))), 1, !rigid_cover(own, n, q + vec2<i32>(0, -1)));
     let down = select(select(3, 2, !rigid_cover(own, n, q + vec2<i32>(0, 2))), 1, !rigid_cover(own, n, q + vec2<i32>(0, 1)));
-    let left = select(3, 1, !rigid_cover(own, n, q + vec2<i32>(-1, 0)));
-    let right = select(3, 1, !rigid_cover(own, n, q + vec2<i32>(1, 0)));
+    let left = select(select(3, 2, !rigid_cover(own, n, q + vec2<i32>(-2, 0))), 1, !rigid_cover(own, n, q + vec2<i32>(-1, 0)));
+    let right = select(select(3, 2, !rigid_cover(own, n, q + vec2<i32>(2, 0))), 1, !rigid_cover(own, n, q + vec2<i32>(1, 0)));
     return vec4<i32>(up, down, left, right);
 }
 
@@ -2044,6 +2067,9 @@ fn seiryu_colour(w: vec2<f32>, grain: u32, base: vec3<f32>, at: vec2<i32>, mat: 
 fn stone_bevel(at: vec2<i32>, mat: i32, own: u32, quarter: vec2<i32>, fine: bool, shade: f32) -> f32 {
     let sub = quarter / 2;
     let dir = view.light_dir.xy;
+    let painted = dir.x == 1.0;
+    let side = dir.x * 0.40;
+    let inner = select(0.42, 0.0, painted);
     var k = shade;
     if fine {
         // Bevels along the outline: lit top, shadowed underside.
@@ -2051,27 +2077,27 @@ fn stone_bevel(at: vec2<i32>, mat: i32, own: u32, quarter: vec2<i32>, fine: bool
         if e.x <= 2 {
             k = k * (1.0 + dir.y * select(0.06, 0.15, e.x == 1));
         }
-        if e.z == 1 {
-            k = k * (1.0 + 0.08 * dir.x);
+        if e.z <= 2 {
+            k = k * (1.0 + select(side, 0.08, painted) * select(inner, 1.0, e.z == 1));
         }
         if e.y <= 2 {
             k = k * (1.0 + dir.y * select(-0.08, -0.18, e.y == 1));
         }
-        if e.w == 1 {
-            k = k * (1.0 - 0.12 * dir.x);
+        if e.w <= 2 {
+            k = k * (1.0 - select(side, 0.12, painted) * select(inner, 1.0, e.w == 1));
         }
     } else {
         if sub.y == 0 && !same_mat(at + vec2<i32>(0, -1), mat) {
             k = k * (1.0 + 0.12 * dir.y);
         }
         if sub.x == 0 && !same_mat(at + vec2<i32>(-1, 0), mat) {
-            k = k * (1.0 + 0.06 * dir.x);
+            k = k * (1.0 + select(side, 0.06, painted));
         }
         if sub.y == 1 && !same_mat(at + vec2<i32>(0, 1), mat) {
             k = k * (1.0 - 0.14 * dir.y);
         }
         if sub.x == 1 && !same_mat(at + vec2<i32>(1, 0), mat) {
-            k = k * (1.0 - 0.10 * dir.x);
+            k = k * (1.0 - select(side, 0.10, painted));
         }
     }
     return k;
@@ -2083,7 +2109,7 @@ fn stone_variety(at: vec2<i32>, t: vec4<f32>, quarter: vec2<i32>, style: i32) ->
     let fine = fine_scale();
     let own = outline_of(t);
     if own != 0xffffu && !rigid_drawn(at, mat, own, quarter, fine) {
-        return vec4<f32>(water_bg(at, quarter, fine), water_opacity());
+        return GROUND_HOLE;
     }
     let base = textureLoad(palette, vec2<i32>(mat, i32(v & 1u)), 0).rgb;
     let p = select(at * 2 + quarter / 2, at * 4 + quarter, fine);
@@ -2172,7 +2198,9 @@ fn ground_detail(at: vec2<i32>, depth_tag: f32, t: vec4<f32>, quarter: vec2<i32>
         // Keep the painted ends in flat lighting; otherwise the end that
         // faces the source catches the light.
         let dir = view.light_dir.xy;
-        let end_l = select(dir.x, -1.0, dir.x == 1.0);
+        let painted = dir.x == 1.0;
+        let side = 0.40 * dir.x;
+        let inner = select(0.42, 0.0, painted);
         if fine {
             let e = rigid_edges(at, mat, own, quarter);
             if e.x <= 2 {
@@ -2181,8 +2209,10 @@ fn ground_detail(at: vec2<i32>, depth_tag: f32, t: vec4<f32>, quarter: vec2<i32>
             if e.y <= 2 {
                 k = k * (1.0 - dir.y * select(0.10, 0.22, e.y == 1));
             }
-            if e.z == 1 || e.w == 1 {
-                k = k * (1.0 + 0.12 * select(-dir.x, end_l, e.z == 1));
+            let edge = min(e.z, e.w);
+            if edge <= 2 {
+                let end = select(-side, side, e.z <= e.w);
+                k = k * (1.0 + select(end, -0.12, painted) * select(inner, 1.0, edge == 1));
             }
         } else {
             if sub.y == 0 && !same_mat(at + vec2<i32>(0, -1), mat) {
@@ -2192,9 +2222,9 @@ fn ground_detail(at: vec2<i32>, depth_tag: f32, t: vec4<f32>, quarter: vec2<i32>
                 k = k * (1.0 - 0.18 * dir.y);
             }
             if sub.x == 0 && !same_mat(at + vec2<i32>(-1, 0), mat) {
-                k = k * (1.0 + 0.10 * end_l);
+                k = k * (1.0 + select(side, -0.10, painted));
             } else if sub.x == 1 && !same_mat(at + vec2<i32>(1, 0), mat) {
-                k = k * (1.0 - 0.10 * dir.x);
+                k = k * (1.0 - select(side, 0.10, painted));
             }
         }
         let rgb = clamp(wood_base * k, vec3<f32>(0.0), vec3<f32>(1.0));

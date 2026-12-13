@@ -27,7 +27,10 @@ visibility in `a` (usable for future caustics or local shading):
   It runs the sweep after those edits, a light direction step, or a change
   to the active build layer.
   The lightmap adds no GPU render pass (important on SwiftShader and Android
-  TV's Mali-G31) and no work on settled frames.
+  TV's Mali-G31) and no work on settled frames. The exposed face of the bed
+  takes its RGB lighting from the surface above it, so shadows are visible
+  across the depth of the sand. Underlying cells still stop the rays and
+  retain their direct-light visibility in alpha.
 - **Phase 2 (future placed lamps):** Each active lamp device accumulates its
   shadowed cone (`lamp.colour * cone_falloff * visibility`) into the same
   `RGBA8Unorm` lightmap. Whether a tank has zero lamps or several, the fragment

@@ -6,10 +6,15 @@ use desktank_sim::daylight::{DaylightSchedule, MINUTES_PER_DAY, PolarDaylight};
 use desktank_sim::ecology::LightConfig;
 use desktank_sim::{ALGAE_DENSITY_MASK, DEPTH_BANDS, MaterialId, Rect, World};
 
+use crate::palette::GroundStyle;
+
 pub(crate) const SCALE: u32 = 4;
 const MAX_BUCKET: i8 = 8;
 const SLOPE_STEPS: i32 = 4;
-const AMBIENT: [f32; 3] = [0.67, 0.71, 0.77];
+const AMBIENT: [f32; 3] = [0.62, 0.65, 0.71];
+/// The palette already darkens deep water. Leave most direct light intact
+/// along an open ray so a caster still reads clearly on the bed.
+const WATER_ABSORPTION_SCALE: f32 = 0.10;
 
 /// Directional lighting preference, independent of the simulation's light field.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -105,14 +110,22 @@ pub(crate) fn size((width, height): (u32, u32)) -> (u32, u32) {
     (width.div_ceil(SCALE), height.div_ceil(SCALE))
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct MaterialLight {
+    opacity: u8,
+    watery: bool,
+    substrate: bool,
+}
+
 /// CPU storage shared by the dirty-cell path and the light-angle updates.
 #[derive(Debug)]
 pub(crate) struct Lightmap {
     width: usize,
     height: usize,
     clear: Vec<f32>,
+    bed: Vec<bool>,
     // Cache the per-material light input from the sim without touching its field.
-    materials: [(u8, bool); 256],
+    materials: [MaterialLight; 256],
     coat_version: Option<u64>,
     build_band: u8,
     depths: Vec<u8>,
@@ -122,6 +135,8 @@ pub(crate) struct Lightmap {
     rays: Vec<f32>,
     next: Vec<f32>,
     row: Vec<f32>,
+    bed_surface: Vec<Option<f32>>,
+    received: Vec<f32>,
     pixels: Vec<u8>,
     colours: [[u8; 4]; 256],
 }
@@ -133,7 +148,8 @@ impl Lightmap {
             width,
             height,
             clear: vec![1.0; width * height],
-            materials: [(0, false); 256],
+            bed: vec![false; width * height],
+            materials: [MaterialLight::default(); 256],
             coat_version: None,
             build_band: 0,
             depths: Vec::new(),
@@ -143,6 +159,8 @@ impl Lightmap {
             rays: vec![1.0; width],
             next: vec![1.0; width],
             row: vec![1.0; width],
+            bed_surface: vec![None; width],
+            received: vec![1.0; width],
             pixels: vec![255; width * height * 4],
             colours: std::array::from_fn(|level| {
                 let alpha = u8::try_from(level).unwrap_or_default();
@@ -183,8 +201,19 @@ impl Lightmap {
         if let Some(bucket) = bucket {
             if self.coat_version.is_none() {
                 for id in 0..=u8::MAX {
-                    self.materials[usize::from(id)] =
-                        world.material_light_attenuation(MaterialId(id));
+                    let material = MaterialId(id);
+                    let (opacity, watery) = world.material_light_attenuation(material);
+                    let substrate = world.materials().get(material).is_some_and(|m| {
+                        matches!(
+                            GroundStyle::for_material(m),
+                            GroundStyle::Sand | GroundStyle::Gravel | GroundStyle::Aquasoil
+                        )
+                    });
+                    self.materials[usize::from(id)] = MaterialLight {
+                        opacity,
+                        watery,
+                        substrate,
+                    };
                 }
             }
             if self.coat_version != Some(world.coat_version()) {
@@ -241,6 +270,7 @@ impl Lightmap {
                 let mut opaque = 0u16;
                 let mut water = 0u8;
                 let mut film = 0u8;
+                let mut substrate = 0u8;
                 for y in y0..y1 {
                     let start = y * world.width() + x0;
                     let end = start + x1 - x0;
@@ -253,17 +283,19 @@ impl Lightmap {
                             .enumerate()
                         {
                             let i = start + dx;
-                            let (o, w, f) =
+                            let (material, density) =
                                 self.build_cell(world, i, cell.material, tag, y >= surface);
-                            opaque += u16::from(o);
-                            water += u8::from(w);
-                            film += f;
+                            opaque += u16::from(material.opacity);
+                            water += u8::from(material.watery);
+                            substrate += u8::from(material.substrate);
+                            film += density;
                         }
                     } else {
                         for cell in &world.cells()[start..end] {
-                            let (opacity, watery) = self.materials[usize::from(cell.material.0)];
-                            opaque += u16::from(opacity);
-                            water += u8::from(watery);
+                            let material = self.materials[usize::from(cell.material.0)];
+                            opaque += u16::from(material.opacity);
+                            water += u8::from(material.watery);
+                            substrate += u8::from(material.substrate);
                         }
                         if let Some(coats) = coats {
                             film += coats[start..end]
@@ -273,9 +305,12 @@ impl Lightmap {
                         }
                     }
                 }
+                let area = (x1 - x0) * (y1 - y0);
+                let index = by * self.width + bx;
+                self.bed[index] = usize::from(substrate) * 4 >= area;
                 #[allow(clippy::cast_precision_loss)] // at most 16 cells
-                let area = ((x1 - x0) * (y1 - y0)) as f32;
-                self.clear[by * self.width + bx] = block_clear(cfg, opaque, water, film, area);
+                let area = area as f32;
+                self.clear[index] = block_clear(cfg, opaque, water, film, area);
             }
         }
     }
@@ -287,8 +322,8 @@ impl Lightmap {
         material: MaterialId,
         tag: u8,
         submerged: bool,
-    ) -> (u8, bool, u8) {
-        let (opacity, watery) = self.materials[usize::from(material.0)];
+    ) -> (MaterialLight, u8) {
+        let light = self.materials[usize::from(material.0)];
         let x = index % world.width();
         let y = index / world.width();
         let faded = if tag != 0 {
@@ -306,18 +341,24 @@ impl Lightmap {
                 .covered_substrate(index)
                 .filter(|(_, band)| *band >= self.build_band)
             {
-                let (opacity, watery) = self.materials[usize::from(grain.material.0)];
-                return (opacity, watery, 0);
+                return (self.materials[usize::from(grain.material.0)], 0);
             }
-            return (0, submerged, 0);
+            return (
+                MaterialLight {
+                    watery: submerged,
+                    ..MaterialLight::default()
+                },
+                0,
+            );
         }
-        (opacity, watery, world.coat()[index] & ALGAE_DENSITY_MASK)
+        (light, world.coat()[index] & ALGAE_DENSITY_MASK)
     }
 
     fn sweep(&mut self, bucket: i8, surface_row: usize, water_absorption: f32) {
         let mut edge = 1.0;
         let mut previous_shift = 0;
         self.rays.fill(1.0);
+        self.bed_surface.fill(None);
         for y in 0..self.height {
             #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)] // grid size
             let shift = (y as i32 * i32::from(bucket) + SLOPE_STEPS / 2).div_euclid(SLOPE_STEPS);
@@ -326,6 +367,7 @@ impl Lightmap {
             let start = y * self.width;
             let end = start + self.width;
             let clear = &self.clear[start..end];
+            let bed = &self.bed[start..end];
             for (x, (incoming, outgoing)) in self.row.iter_mut().zip(&mut self.next).enumerate() {
                 *incoming = x
                     .checked_add_signed(-(step as isize))
@@ -333,6 +375,15 @@ impl Lightmap {
                     .copied()
                     .unwrap_or(edge);
                 *outgoing = *incoming * clear[x];
+                // The bed is seen through the front pane. Shade its cutaway
+                // face with the light reaching the exposed surface of each
+                // column, while the rays still stop at its actual opacity.
+                self.received[x] = if bed[x] {
+                    *self.bed_surface[x].get_or_insert(*incoming)
+                } else {
+                    self.bed_surface[x] = None;
+                    *incoming
+                };
             }
             let row = &self.row;
             for (x, px) in self.pixels[4 * start..4 * end]
@@ -341,10 +392,14 @@ impl Lightmap {
                 .iter_mut()
                 .enumerate()
             {
-                let visibility =
-                    (row[x.saturating_sub(1)] + 2.0 * row[x] + row[(x + 1).min(self.width - 1)])
-                        * 0.25;
-                *px = self.colours[usize::from(unorm(visibility))];
+                let direct = penumbra(row, x);
+                let received = if bed[x] {
+                    penumbra(&self.received, x)
+                } else {
+                    direct
+                };
+                *px = self.colours[usize::from(received)];
+                px[3] = direct;
             }
             std::mem::swap(&mut self.rays, &mut self.next);
             let water_rows = ((y + 1) * SCALE as usize)
@@ -352,16 +407,20 @@ impl Lightmap {
                 .min(SCALE as usize);
             #[allow(clippy::cast_precision_loss)] // at most four rows
             let coverage = water_rows as f32 * 0.25;
-            edge *= 1.0 - 0.5 * water_absorption * coverage;
+            edge *= 1.0 - WATER_ABSORPTION_SCALE * water_absorption * coverage;
         }
     }
 }
 
+fn penumbra(row: &[f32], x: usize) -> u8 {
+    unorm((row[x.saturating_sub(1)] + 6.0 * row[x] + row[(x + 1).min(row.len() - 1)]) * 0.125)
+}
+
 fn block_clear(cfg: LightConfig, opaque: u16, water: u8, film: u8, area: f32) -> f32 {
-    // Water and film absorption follow the ecology field's rule, at half its
-    // step length. An opaque wall can extinguish direct light on its own.
+    // The film follows the ecology field's rule at half its step length.
+    // An opaque wall can extinguish direct light on its own.
     let cfg = LightConfig {
-        water: cfg.water * 0.5,
+        water: cfg.water * WATER_ABSORPTION_SCALE,
         opaque: 1.0,
         ..cfg
     };
@@ -420,8 +479,8 @@ mod tests {
         let mut map = Lightmap::new(size((40, 40)));
         for (bucket, x) in [(0, 4), (4, 7), (-4, 1)] {
             let pixels = map.update(&world, Some(Sun { bucket, up: true })).unwrap();
-            assert_eq!(visibility(pixels, x, 5), 128);
-            assert_eq!(visibility(pixels, x + 1, 5), 191);
+            assert_eq!(visibility(pixels, x, 5), 64);
+            assert_eq!(visibility(pixels, x + 1, 5), 223);
             assert_eq!(visibility(pixels, x + 2, 5), 255);
             assert_eq!(visibility(pixels, 4, 2), 255, "light reaches the rock face");
         }
@@ -437,7 +496,7 @@ mod tests {
         });
         let mut map = Lightmap::new(size((40, 40)));
         let pixels = map.update(&air, sun).unwrap();
-        assert!((211..222).contains(&visibility(pixels, 4, 5)));
+        assert!((194..202).contains(&visibility(pixels, 4, 5)));
 
         let mut water = world(1.0);
         let rock = water.materials().id("rock").unwrap();
