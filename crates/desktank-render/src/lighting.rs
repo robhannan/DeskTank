@@ -16,7 +16,7 @@ const AMBIENT: [f32; 3] = [0.62, 0.65, 0.71];
 const TONE_STEPS: i8 = 4;
 /// Low sun lights the tank amber and rose while the sky fills the shade with
 /// blue. The daylight tint is multiplied on top, so both stay gentle.
-const WARM_DIRECT: [f32; 3] = [1.0, 0.92, 0.82];
+const WARM_DIRECT: [f32; 3] = [1.0, 0.95, 0.88];
 const WARM_AMBIENT: [f32; 3] = [0.60, 0.64, 0.78];
 /// Moonlight is cool and slightly dimmer than daylight; its shade is bluer.
 const MOON_DIRECT: [f32; 3] = [0.78, 0.90, 1.0];

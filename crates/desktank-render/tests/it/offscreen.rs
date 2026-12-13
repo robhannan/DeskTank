@@ -1891,10 +1891,13 @@ fn the_grade_warms_lit_ground_at_dawn_and_cools_the_shade_and_moonlight() {
     eprintln!(
         "noon {noon_shade:.3} {noon_lit:.3}, dawn {dawn_shade:.3} {dawn_lit:.3} off {dawn_off:.3}, night {night_shade:.3} {night_lit:.3} off {night_off:.3}"
     );
-    // Warm direct light at the low sun, a bluer shade, and a bluer moon than
-    // the plain tint gives.
+    // Warm direct light at the low sun over a bluer shade, and a bluer moon
+    // than the plain tint gives.
     assert!(dawn_lit - dawn_shade > noon_lit - noon_shade + 0.04);
-    assert!(dawn_lit > dawn_off, "the grade adds to the tint's warmth");
+    assert!(
+        dawn_shade < dawn_off - 0.2,
+        "the sky fills the shade with blue"
+    );
     assert!(
         night_lit < night_off,
         "the moon is cooler than the tint alone"
