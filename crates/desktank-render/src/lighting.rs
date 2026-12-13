@@ -135,6 +135,8 @@ pub(crate) struct Lightmap {
     rays: Vec<f32>,
     next: Vec<f32>,
     row: Vec<f32>,
+    /// Each block's per-column transmittance over a multi-column ray step.
+    through: Vec<f32>,
     bed_surface: Vec<Option<f32>>,
     received: Vec<f32>,
     pixels: Vec<u8>,
@@ -159,6 +161,7 @@ impl Lightmap {
             rays: vec![1.0; width],
             next: vec![1.0; width],
             row: vec![1.0; width],
+            through: vec![1.0; width],
             bed_surface: vec![None; width],
             received: vec![1.0; width],
             pixels: vec![255; width * height * 4],
@@ -368,13 +371,39 @@ impl Lightmap {
             let end = start + self.width;
             let clear = &self.clear[start..end];
             let bed = &self.bed[start..end];
+            // Past one column a row, a ray crosses `|step|` columns, so each
+            // takes its share of the transmittance. Otherwise a block-wide
+            // caster would only dim every other column.
+            let columns = step as isize;
+            let crossed = columns.unsigned_abs().max(1);
+            if crossed > 1 {
+                let exponent = 1.0 / f32::from(u8::try_from(crossed).unwrap_or(u8::MAX));
+                for (through, &clear) in self.through.iter_mut().zip(clear) {
+                    *through = if crossed == 2 {
+                        clear.sqrt()
+                    } else {
+                        clear.powf(exponent)
+                    };
+                }
+            }
+            let last = self.width - 1;
             for (x, (incoming, outgoing)) in self.row.iter_mut().zip(&mut self.next).enumerate() {
                 *incoming = x
-                    .checked_add_signed(-(step as isize))
+                    .checked_add_signed(-columns)
                     .and_then(|up| self.rays.get(up))
                     .copied()
                     .unwrap_or(edge);
-                *outgoing = *incoming * clear[x];
+                *outgoing = *incoming
+                    * if crossed > 1 {
+                        (0..crossed)
+                            .map(|k| {
+                                let back = isize::try_from(k).unwrap_or(0) * columns.signum();
+                                self.through[x.saturating_add_signed(-back).min(last)]
+                            })
+                            .product::<f32>()
+                    } else {
+                        clear[x]
+                    };
                 // The bed is seen through the front pane. Shade its cutaway
                 // face with the light reaching the exposed surface of each
                 // column, while the rays still stop at its actual opacity.
@@ -483,6 +512,48 @@ mod tests {
             assert_eq!(visibility(pixels, x + 1, 5), 223);
             assert_eq!(visibility(pixels, x + 2, 5), 255);
             assert_eq!(visibility(pixels, 4, 2), 255, "light reaches the rock face");
+        }
+    }
+
+    #[test]
+    fn a_one_block_caster_leaves_a_contiguous_shadow_at_low_sun() {
+        let mut world = World::new(
+            WorldConfig {
+                width: 96,
+                height: 48,
+                seed: 1,
+                water_level: 0.0,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        let rock = world.materials().id("rock").unwrap();
+        let air = world.materials().id("air").unwrap();
+        let mut map = Lightmap::new(size((96, 48)));
+        // A stem one block wide. Sloping rays cross it on some rows and not
+        // others, so a shadow that follows one column per row is striped.
+        for (bucket, x0) in [(-8, 80), (-6, 80), (-5, 80), (5, 8), (6, 8), (8, 8)] {
+            let area = Rect {
+                x0,
+                y0: 4,
+                x1: x0 + 4,
+                y1: 20,
+            };
+            world.fill_rect(area, rock, Brush::Replace).unwrap();
+            let pixels = map.update(&world, Some(Sun { bucket, up: true })).unwrap();
+            for y in 6..9 {
+                let dark: Vec<_> = (0..24)
+                    .filter(|&x| pixels[(y * 24 + x) * 4 + 3] < 190)
+                    .collect();
+                assert!(!dark.is_empty(), "bucket {bucket}, row {y}: no shadow");
+                assert_eq!(
+                    dark.last().unwrap() - dark[0] + 1,
+                    dark.len(),
+                    "bucket {bucket}, row {y}: {dark:?}"
+                );
+            }
+            world.fill_rect(area, air, Brush::Replace).unwrap();
+            map.invalidate();
         }
     }
 
