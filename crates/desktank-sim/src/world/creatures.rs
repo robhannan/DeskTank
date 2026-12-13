@@ -700,7 +700,6 @@ pub(super) struct Creatures {
     /// Reused start-of-tick list of open water at the surface (empty
     /// while no air-breather is searching for air).
     gaps: Vec<breathing::Gap>,
-    previous_gaps: Vec<breathing::Gap>,
     air_routes: breathing::Routes,
     next_id: u32,
     kinds: Vec<Option<Kind>>,
@@ -882,7 +881,6 @@ impl Creatures {
             scared: false,
             substrate_moved: false,
             gaps: Vec::new(),
-            previous_gaps: Vec::new(),
             air_routes: breathing::Routes::default(),
             near: Vec::new(),
             next_id: 1,

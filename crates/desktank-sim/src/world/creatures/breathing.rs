@@ -10,10 +10,12 @@
 //!   floating plant in another band is no obstacle). Otherwise it follows
 //!   a coarse route towards a reachable gap, swimming down or changing
 //!   depth bands if necessary. Searchers with the same body dimensions
-//!   and band range share a distance field, cached across ticks while
-//!   the obstacles and surface gaps stay the same. If the field finds no
-//!   route, the fish still tries nearby gaps, preferring a clear [`SHAFT`].
-//!   The gaps and fields are only needed while some breather is searching.
+//!   and band range share a distance field. Small ripples and bubbles
+//!   leave it cached. Rebuilds are spaced by at least three world seconds
+//!   per body, with at most one field built per tick. A fish checks each
+//!   step against current obstacles and aims at the live waterline. If the
+//!   field finds no route, it tries nearby gaps, preferring a clear [`SHAFT`].
+//!   The gaps and fields are only refreshed while a breather is searching.
 //! - **Giving up.** A search lasts [`SEEK`] of every [`RETRY`] after the
 //!   breath fell due; in between, and while there is no gap at all, it
 //!   wanders and feeds as usual, so it never freezes under a mat.
@@ -95,7 +97,7 @@ const SHAFT: i32 = 20;
 
 /// Open water at the surface: columns `x0..x1` whose first cell below the
 /// air is open water, in `row` or, where the surface ripples, higher.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Gap {
     x0: usize,
     x1: usize,
@@ -239,7 +241,7 @@ impl World {
     /// Refreshes the surface gaps if any of `list` is searching for air,
     /// else clears them.
     pub(super) fn refresh_air_gaps(&mut self, list: &[Creature]) {
-        let mut gaps = core::mem::take(&mut self.creatures.previous_gaps);
+        let mut gaps = core::mem::take(&mut self.creatures.gaps);
         gaps.clear();
         if list
             .iter()
@@ -247,15 +249,13 @@ impl World {
         {
             self.surface_gaps(&mut gaps);
         }
-        // Reuse both gap buffers so we can compare the actual runs.
-        core::mem::swap(&mut self.creatures.gaps, &mut gaps);
+        self.creatures.gaps = gaps;
         let mut routes = core::mem::take(&mut self.creatures.air_routes);
-        self.refresh_air_routes(list, &gaps, &mut routes);
+        self.refresh_air_routes(list, &mut routes);
         self.creatures.air_routes = routes;
-        self.creatures.previous_gaps = gaps;
     }
 
-    fn refresh_air_routes(&self, list: &[Creature], previous: &[Gap], routes: &mut Routes) {
+    fn refresh_air_routes(&self, list: &[Creature], routes: &mut Routes) {
         let mut keys = [None; routes::MAX_FIELDS];
         let mut len = 0;
         if !self.creatures.gaps.is_empty() {
@@ -280,7 +280,7 @@ impl World {
             }
         }
         let keys = keys.into_iter().flatten().collect::<Vec<_>>();
-        routes.refresh(self, &keys, previous != self.creatures.gaps);
+        routes.refresh(self, &keys);
     }
 
     /// Every gap at the surface, left to right.
@@ -408,6 +408,10 @@ impl World {
         if self.clear_rise(k, c) {
             return Some(self.rise(k, c));
         }
+        let gaps = &self.creatures.gaps;
+        if gaps.is_empty() {
+            return None;
+        }
         if let Some(target) = self.creatures.air_routes.target(self, k, c) {
             return Some(target);
         }
@@ -444,7 +448,6 @@ impl World {
         };
         let cell = usize::try_from(c.x.div_euclid(ONE)).unwrap_or(0);
         // Else nearest first, walking out both ways from the gaps around it.
-        let gaps = &self.creatures.gaps;
         let split = gaps.partition_point(|g| g.x1 <= cell);
         let mut left = gaps[..split].iter().rev().map(spot).peekable();
         let mut right = gaps[split..].iter().map(spot).peekable();

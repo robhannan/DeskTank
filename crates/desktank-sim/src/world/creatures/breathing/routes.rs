@@ -2,17 +2,24 @@
 //! Each vertex is a body position in one depth band. The flood starts at
 //! the surface and crosses only edges whose entire swept box is open.
 
-use super::super::{ARRIVE, Creature, DEPTH_BANDS, Kind, ONE, World, body_box, extent, z_of};
+use super::super::{
+    ARRIVE, Creature, DEPTH_BANDS, Kind, ONE, TICKS_PER_SECOND, World, body_box, extent, z_of,
+};
 use super::{Gap, cell_fixed};
 use crate::grid::Rect;
+use crate::world::plants::PlantDepth;
 
 /// Two-cell steps in ordinary tanks. Larger grids use a wider spacing
 /// to keep the number of vertices and amount of work bounded.
 const STEP: i32 = 2 * ONE;
 const MAX_POINTS: usize = 16_384;
 pub(super) const MAX_FIELDS: usize = 4;
-/// Keep one byte per cell to distinguish collision edits from visual edits
-/// and moving food or bubbles. Larger worlds just invalidate on any edit.
+/// Minimum time between builds for one body size, and between full mask scans.
+const REFRESH_TICKS: u64 = 3 * TICKS_PER_SECOND as u64;
+/// A gap's edges and waterline can move a little with the surface ripple.
+const GAP_TOLERANCE: usize = 2;
+/// Keep one byte per cell to distinguish collision edits from visual edits.
+/// Larger worlds read collision directly during the flood and refresh on a timer.
 const MAX_MASKS: usize = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,48 +55,97 @@ impl Body {
 #[derive(Clone, Debug, Default)]
 pub(in crate::world::creatures) struct Cache {
     fields: Vec<Field>,
+    gaps: Vec<Gap>,
     masks: Vec<u8>,
-    tick: Option<u64>,
+    masks_tick: Option<u64>,
+    last_full_scan: Option<u64>,
+    last_build: Option<u64>,
     plants_version: u64,
 }
 
 impl Cache {
-    pub(super) fn refresh(&mut self, w: &World, keys: &[Body], gaps_changed: bool) {
-        if keys.is_empty() {
-            self.fields.clear();
-            self.tick = None;
+    pub(super) fn refresh(&mut self, w: &World, keys: &[Body]) {
+        if keys.is_empty() || !self.refresh_masks(w) {
             return;
         }
-        // A change at a stem's base can affect leaf bands far from the edit.
-        let scan_all = self
-            .tick
-            .is_none_or(|tick| tick.checked_add(1) != Some(w.tick))
-            || self.plants_version != w.plants_version();
-        self.tick = Some(w.tick);
-        self.plants_version = w.plants_version();
-        let collision_changed = self.refresh_masks(w, scan_all);
-        if gaps_changed || collision_changed {
-            self.fields.clear();
+        let gaps = &w.creatures.gaps;
+        if !same_gaps(&self.gaps, gaps) {
+            self.gaps.clone_from(gaps);
+            self.mark_stale();
         }
-        self.fields.retain(|field| keys.contains(&field.body));
-        for &key in keys {
-            if self.fields.iter().all(|field| field.body != key) {
-                self.fields.push(Field::build(w, key, &self.masks));
+        if self.last_build == Some(w.tick) {
+            return;
+        }
+        // Missing fields come first. Retain inactive fields until they can
+        // be evicted without losing the cooldown for their body key.
+        if let Some(&key) = keys
+            .iter()
+            .find(|&&key| self.fields.iter().all(|field| field.body != key))
+        {
+            let slot = if self.fields.len() < MAX_FIELDS {
+                Some(self.fields.len())
+            } else {
+                self.fields
+                    .iter()
+                    .position(|f| !keys.contains(&f.body) && f.ready(w.tick))
+            };
+            if let Some(slot) = slot {
+                self.build(w, key, slot);
+                return;
             }
+        }
+        if let Some(slot) = self.fields.iter().position(|f| {
+            keys.contains(&f.body) && f.ready(w.tick) && (f.stale || self.masks.is_empty())
+        }) {
+            self.build(w, self.fields[slot].body, slot);
         }
     }
 
-    fn refresh_masks(&mut self, w: &World, scan_all: bool) -> bool {
+    fn build(&mut self, w: &World, key: Body, slot: usize) {
+        let field = Field::build(w, key, &self.masks);
+        if slot == self.fields.len() {
+            self.fields.push(field);
+        } else {
+            self.fields[slot] = field;
+        }
+        self.last_build = Some(w.tick);
+    }
+
+    fn mark_stale(&mut self) {
+        for field in &mut self.fields {
+            field.stale = true;
+        }
+    }
+
+    /// Whether the collision snapshot is current enough to build from.
+    fn refresh_masks(&mut self, w: &World) -> bool {
+        if w.cells.len() > MAX_MASKS {
+            return true;
+        }
+        // A change at a stem's base can affect leaf bands far from the edit.
+        // Coalesce plant updates and gaps in mask tracking into a single scan.
+        let scan_all = self
+            .masks_tick
+            .is_none_or(|tick| w.tick.saturating_sub(tick) > 1)
+            || self.plants_version != w.plants_version();
+        if scan_all {
+            if self
+                .last_full_scan
+                .is_some_and(|tick| w.tick.saturating_sub(tick) < REFRESH_TICKS)
+            {
+                return false;
+            }
+            self.last_full_scan = Some(w.tick);
+            self.plants_version = w.plants_version();
+            self.masks.resize(w.cells.len(), 0);
+        }
+        self.masks_tick = Some(w.tick);
         let dirty = || {
             w.chunks
                 .iter()
                 .map(|c| c.changed.union(c.changed_next))
                 .filter(|r| !r.is_empty())
         };
-        if w.cells.len() > MAX_MASKS {
-            return scan_all || dirty().next().is_some();
-        }
-        self.masks.resize(w.cells.len(), 0);
         let mut changed = false;
         let mut memo = None;
         let full = Rect {
@@ -104,22 +160,19 @@ impl Cache {
             .chain(dirty().filter(|_| !scan_all))
         {
             for y in rect.y0..rect.y1 {
-                for i in y * w.width + rect.x0..y * w.width + rect.x1 {
-                    let mask = if w.creatures.swim[usize::from(w.cells[i].material.0)]
-                        && w.covered_substrate(i).is_none()
-                    {
-                        0
-                    } else {
-                        (0..DEPTH_BANDS).fold(0, |bits, band| {
-                            bits | (u8::from(w.blocks_with(i, Some(band), true, &mut memo)) << band)
-                        })
-                    };
-                    changed |= self.masks[i] != mask;
-                    self.masks[i] = mask;
+                let start = y * w.width + rect.x0;
+                let end = y * w.width + rect.x1;
+                for (offset, cached) in self.masks[start..end].iter_mut().enumerate() {
+                    let mask = collision_mask(w, start + offset, &mut memo);
+                    changed |= *cached != mask;
+                    *cached = mask;
                 }
             }
         }
-        changed
+        if changed {
+            self.mark_stale();
+        }
+        true
     }
 
     pub(super) fn target(&self, w: &World, k: &Kind, c: &mut Creature) -> Option<(i32, i32, i32)> {
@@ -131,16 +184,40 @@ impl Cache {
     }
 }
 
+fn same_gaps(previous: &[Gap], current: &[Gap]) -> bool {
+    previous.len() == current.len()
+        && previous.iter().zip(current).all(|(a, b)| {
+            a.x0.abs_diff(b.x0) <= GAP_TOLERANCE
+                && a.x1.abs_diff(b.x1) <= GAP_TOLERANCE
+                && a.row.abs_diff(b.row) <= GAP_TOLERANCE
+        })
+}
+
+fn collision_mask(w: &World, i: usize, memo: &mut Option<PlantDepth>) -> u8 {
+    let m = w.cells[i].material;
+    // Water, bubbles (swimmable) and air are equivalent to the flood.
+    // The next waypoint still has to pass the live water collision check.
+    if (m == w.creatures.air || w.creatures.swim[usize::from(m.0)])
+        && w.covered_substrate(i).is_none()
+    {
+        return 0;
+    }
+    (0..DEPTH_BANDS).fold(0, |bits, band| {
+        bits | (u8::from(w.blocks_with(i, Some(band), true, memo)) << band)
+    })
+}
+
 /// Starts with the candidate bands and removes any blocked by the box.
 fn open_bands(w: &World, masks: &[u8], rect: Rect, mut bands: u8) -> u8 {
-    if masks.is_empty() {
-        return (0..DEPTH_BANDS)
-            .filter(|&band| bands & (1 << band) != 0 && w.fits_rect(rect, Some(band), true))
-            .fold(0, |open, band| open | (1 << band));
-    }
+    let mut memo = None;
     for y in rect.y0..rect.y1 {
-        let row = &masks[y * w.width + rect.x0..y * w.width + rect.x1];
-        bands &= !row.iter().fold(0, |blocked, mask| blocked | mask);
+        let row = y * w.width + rect.x0..y * w.width + rect.x1;
+        let blocked = if masks.is_empty() {
+            row.fold(0, |blocked, i| blocked | collision_mask(w, i, &mut memo))
+        } else {
+            masks[row].iter().fold(0, |blocked, mask| blocked | mask)
+        };
+        bands &= !blocked;
         if bands == 0 {
             break;
         }
@@ -196,14 +273,18 @@ impl Path {
 #[derive(Clone, Debug)]
 struct Field {
     body: Body,
+    built_at: u64,
+    stale: bool,
     x: Axis,
     y: Axis,
     paths: Vec<Path>,
-    /// The y coordinate where the body actually touches air, by column.
-    air: Vec<i32>,
 }
 
 impl Field {
+    fn ready(&self, tick: u64) -> bool {
+        tick.saturating_sub(self.built_at) >= REFRESH_TICKS
+    }
+
     fn build(w: &World, body: Body, masks: &[u8]) -> Self {
         let (half_w, half_h) = (body.wide * ONE / 2, body.tall * ONE / 2);
         let mut step = STEP;
@@ -221,13 +302,14 @@ impl Field {
         };
         let mut field = Self {
             body,
+            built_at: w.tick,
+            stale: false,
             x,
             y,
             paths: vec![
                 Path::UNREACHED;
                 x.len * y.len * usize::from(body.bands.1 - body.bands.0 + 1)
             ],
-            air: vec![0; x.len],
         };
         field.flood(w, masks, (half_w, half_h));
         field
@@ -261,7 +343,6 @@ impl Field {
             {
                 continue;
             }
-            self.air[col] = y;
             let open = open_bands(w, masks, rect, bands);
             for band in lo..=hi {
                 if open & (1 << band) != 0 {
@@ -362,14 +443,13 @@ impl Field {
                 break;
             }
             let reached_air = path.steps == 0;
-            let next = (
-                self.x.at(x),
-                if reached_air {
-                    self.air[x]
-                } else {
-                    self.y.at(y)
-                },
-            );
+            let x = self.x.at(x);
+            let next = if reached_air {
+                let Some(y) = self.air_y(w, x) else { break };
+                (x, y)
+            } else {
+                (x, self.y.at(y))
+            };
             if !self.body.clear(w, from, next, band) {
                 break;
             }
@@ -386,9 +466,126 @@ impl Field {
         let speed = if remaining <= ONE { ARRIVE } else { speed };
         (remaining > 0).then_some((aim.0, aim.1, speed))
     }
+
+    /// Aim at the current waterline when approaching a cached gap.
+    fn air_y(&self, w: &World, x: i32) -> Option<i32> {
+        let half_w = self.body.wide * ONE / 2;
+        let gaps = &w.creatures.gaps;
+        let gap = gaps.get(gaps.partition_point(|g| cell_fixed(g.x1) < x + half_w))?;
+        (cell_fixed(gap.x0) <= x - half_w).then(|| cell_fixed(gap.row) + self.body.tall * ONE / 2)
+    }
 }
 
 fn node_id(index: usize) -> u32 {
     // The field contains at most MAX_POINTS * DEPTH_BANDS vertices.
     u32::try_from(index).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Brush, MaterialTable, WorldConfig};
+
+    fn tank() -> World {
+        let mut w = World::new(
+            WorldConfig {
+                width: 40,
+                height: 40,
+                seed: 0,
+                water_level: 0.75,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        w.creatures.gaps.push(Gap {
+            x0: 0,
+            x1: w.width,
+            row: w.surface_row,
+        });
+        w
+    }
+
+    fn body(wide: i32) -> Body {
+        Body {
+            wide,
+            tall: 3,
+            bands: (0, 2),
+        }
+    }
+
+    #[test]
+    fn surface_ripples_and_bubbles_keep_the_cached_field() {
+        let mut w = tank();
+        let mut cache = Cache::default();
+        let key = body(4);
+        cache.refresh(&w, &[key]);
+        let built_at = w.tick;
+        let air = w.creatures.air;
+        let water = w.creatures.water;
+        let bubble = w.materials().id("air_bubble").unwrap();
+
+        let gap = w.creatures.gaps[0];
+        let i = gap.row * w.width + 1;
+        for tick in 1..=2 * REFRESH_TICKS {
+            w.tick = tick;
+            let material = [air, water, bubble][usize::try_from(tick % 3).unwrap()];
+            w.cells[i].material = material;
+            w.mark_changed(1, gap.row);
+            let rippled = material == air;
+            w.creatures.gaps[0].row = gap.row + usize::from(rippled);
+            w.creatures.gaps[0].x0 = gap.x0 + usize::from(rippled);
+            cache.refresh(&w, &[key]);
+            assert_eq!(cache.fields[0].built_at, built_at);
+            assert!(!cache.fields[0].stale);
+        }
+
+        w.tick += 1;
+        w.creatures.gaps[0].x1 -= GAP_TOLERANCE + 1;
+        cache.refresh(&w, &[key]);
+        assert_eq!(cache.fields[0].built_at, w.tick);
+    }
+
+    #[test]
+    fn cache_staggers_builds_and_keeps_fields_until_their_cooldown_ends() {
+        let mut w = tank();
+        let mut cache = Cache::default();
+        let keys = [body(4), body(5), body(6), body(7)];
+        for (i, _) in keys.iter().enumerate() {
+            w.tick = u64::try_from(i).unwrap();
+            cache.refresh(&w, &keys);
+            cache.refresh(&w, &keys);
+            assert_eq!(cache.fields.len(), i + 1);
+        }
+
+        w.tick += 1;
+        let extra = body(8);
+        cache.refresh(&w, &[extra]);
+        assert!(cache.fields.iter().all(|field| field.body != extra));
+
+        let rock = w.materials().id("rock").unwrap();
+        w.fill_rect(
+            Rect {
+                x0: 10,
+                y0: 20,
+                x1: 14,
+                y1: 23,
+            },
+            rock,
+            Brush::Replace,
+        )
+        .unwrap();
+        for tick in (w.tick + 1)..REFRESH_TICKS {
+            w.tick = tick;
+            cache.refresh(&w, &keys);
+            assert!(cache.fields.iter().all(|field| field.stale));
+        }
+
+        for (i, key) in keys.into_iter().enumerate() {
+            w.tick = REFRESH_TICKS + u64::try_from(i).unwrap();
+            cache.refresh(&w, &keys);
+            assert_eq!(cache.fields[i].body, key);
+            assert_eq!(cache.fields[i].built_at, w.tick);
+            assert!(!cache.fields[i].stale);
+        }
+    }
 }

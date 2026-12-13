@@ -182,7 +182,12 @@
       first. Surfacing searches in the usual windows when there is a gap in
       the surface. If the way straight up is blocked, a fish looks for a
       route to a reachable gap that fits its body. It may swim farther down
-      or change depth bands to get around an obstacle. A fish at the surface
+      or change depth bands to get around an obstacle. Fish with the same
+      body dimensions and depth range share a cached distance field. Small
+      surface ripples and bubbles leave it cached. Each field can rebuild
+      at most once every three world seconds, with at most one build per
+      tick across all fish. Each step checks the current obstacles, and the
+      final approach aims at the current waterline. A fish at the surface
       when a breath falls due takes it at once, and after a breath it skims
       the surface for floating food for a few seconds unless a chase is on.
       Once a breath is 30 s overdue, short of the 45 s that starts
