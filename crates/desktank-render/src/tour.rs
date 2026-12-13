@@ -27,6 +27,7 @@
 //! While a focus has settled it also says which page of the inspect card to
 //! show (see [`Tour::card`]): live, then species, every 12 s.
 
+use crate::rng::Rng;
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
 
@@ -255,39 +256,6 @@ fn zoom_for_size((w, h): (usize, usize)) -> f32 {
     #[allow(clippy::cast_precision_loss)] // a few cells
     let longest = w.max(h).max(1) as f32;
     (FOCUS_CELLS / longest).clamp(FOCUS_ZOOM.0, FOCUS_ZOOM.1)
-}
-
-/// A small seeded generator (`SplitMix64`), so the tour needs no dependency
-/// and gives the same picks on every platform.
-#[derive(Clone, Copy, Debug)]
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    /// In `[0, 1)`.
-    fn unit(&mut self) -> f32 {
-        #[allow(clippy::cast_precision_loss)] // 24 bits, exact
-        let bits = (self.next() >> 40) as f32;
-        bits / 16_777_216.0
-    }
-
-    fn range(&mut self, (lo, hi): (f32, f32)) -> f32 {
-        lo + (hi - lo) * self.unit()
-    }
-
-    /// In `0..n` (`n` above 0).
-    fn below(&mut self, n: usize) -> usize {
-        let n = n.max(1) as u64;
-        // The high half, scaled: unbiased enough for a few creatures.
-        usize::try_from(((self.next() >> 32) * n) >> 32).unwrap_or(0)
-    }
 }
 
 /// The director.

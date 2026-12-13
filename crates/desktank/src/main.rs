@@ -190,9 +190,10 @@ struct SwayArgs {
 }
 
 #[derive(Debug, Args)]
+#[allow(clippy::struct_excessive_bools)] // independent benchmark options
 struct BenchArgs {
     /// Compare 24 hours of catch-up against full simulation without a GPU.
-    #[arg(long, conflicts_with_all = ["seconds", "fish", "plants", "sway"])]
+    #[arg(long, conflicts_with_all = ["seconds", "fish", "plants", "sway", "beams"])]
     catch_up: bool,
     /// Length of the run in seconds of wall time.
     #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..=3600))]
@@ -208,6 +209,9 @@ struct BenchArgs {
     /// Enable optional plant sway during the benchmark (10 fps cap).
     #[arg(long)]
     sway: bool,
+    /// Keep a daytime beam visible while benchmarking its rendering cost.
+    #[arg(long)]
+    beams: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -247,6 +251,9 @@ struct CaptureArgs {
     /// OLED mode: true black water, air and letterbox.
     #[arg(long)]
     oled: bool,
+    /// Age of a forced daytime beam burst, 0–16000 ms, using the capture seed.
+    #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u32).range(0..=16_000))]
+    beam_ms: Option<u32>,
     /// Directional lighting mode: off, fixed or solar.
     #[arg(long, default_value = "solar", value_parser = parse_lighting)]
     lighting: desktank_render::Lighting,
@@ -354,9 +361,13 @@ fn main() -> ExitCode {
         }
         Command::Pause => send_ipc("pause"),
         Command::Status => send_ipc("status"),
-        Command::Bench(args) => {
-            bench::run(args.seconds, usize::from(args.fish), args.plants, args.sway)
-        }
+        Command::Bench(args) => bench::run(
+            args.seconds,
+            usize::from(args.fish),
+            args.plants,
+            args.sway,
+            args.beams,
+        ),
         Command::Import { file } => persist::import(None, file),
         Command::Export { file } => persist::export(None, file),
         Command::Capture(args) => capture::run(&capture::Options {
@@ -369,6 +380,7 @@ fn main() -> ExitCode {
             sway: args.sway,
             oled: args.oled,
             lighting: args.lighting,
+            beam_ms: args.beam_ms,
             ruler: args.ruler,
             split_grid: args.split_grid,
             out: args.out.clone(),

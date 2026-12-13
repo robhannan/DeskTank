@@ -6,6 +6,7 @@
 use std::fs::{self, File};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::Context as _;
 use desktank_render::{
@@ -40,6 +41,8 @@ pub struct Options {
     pub oled: bool,
     /// Lighting mode for the captured frames.
     pub lighting: desktank_render::Lighting,
+    /// Age of the forced beam burst on the first frame, in milliseconds.
+    pub beam_ms: Option<u32>,
     /// Draw the centimetre ruler overlay.
     pub ruler: bool,
     /// Draw with the split grid ([`GpuOptions::split_grid`]).
@@ -136,6 +139,14 @@ pub fn run(opts: &Options) -> anyhow::Result<()> {
                 "warning: the inspected creature is gone (died or eaten); the card is not drawn"
             );
             warned = true;
+        }
+        if let Some(ms) = opts.beam_ms {
+            let ticks = until.saturating_sub(script.ticks);
+            let tick_duration = Duration::from_secs(1) / desktank_sim::TICKS_PER_SECOND;
+            let elapsed = Duration::from_millis(u64::from(ms)).saturating_add(
+                tick_duration.saturating_mul(u32::try_from(ticks).unwrap_or(u32::MAX)),
+            );
+            tank.set_light_beam_preview(Some((opts.seed, elapsed)));
         }
         let pixels = tank.capture(&gpu, opts.size)?;
         let name = if opts.frames == 1 {

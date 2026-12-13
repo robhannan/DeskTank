@@ -4476,8 +4476,11 @@ fn health_tint(rgb: vec3<f32>, health: f32) -> vec3<f32> {
 // An sRGB-encoded colour as the target expects it. Shading happens in
 // encoded space on every target, so captures, windows and the web agree.
 fn out(c: vec3<f32>) -> vec4<f32> {
-    let linear = select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
-    return vec4<f32>(select(c, linear, view.srgb_target > 0.5), 1.0);
+    return vec4<f32>(select(c, srgb_to_linear(c), view.srgb_target > 0.5), 1.0);
+}
+
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
 }
 
 fn overlay_enabled() -> bool {
@@ -5557,4 +5560,73 @@ fn fs_ruler(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // The backing is black in OLED mode so the tank stays true black.
     let backing = select(vec3<f32>(0.043, 0.071, 0.110), vec3<f32>(0.0), view.algae.w > 0.5);
     return vec4<f32>(out(backing).rgb, 0.62);
+}
+
+// Occasional shafts and one-art-texel motes, with their own additive draw.
+// Position and light are quantized in tank space, including in the lens.
+struct LightBeamVertex {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) @interpolate(flat) shape: vec4<f32>,
+    @location(1) @interpolate(flat) light: vec3<f32>,
+};
+
+// Typical encoded colour of lit open water, where the shafts show.
+const LIGHT_BEAM_WATER = vec3<f32>(0.10, 0.26, 0.41);
+
+fn beam_texels_per_cell() -> f32 {
+    return select(select(1.0, 2.0, u32(view.scale) % 2u == 0u), 4.0, fine_scale());
+}
+
+@vertex
+fn vs_light_beams(
+    @builtin(vertex_index) vertex: u32,
+    @location(0) shape: vec4<f32>,
+    @location(1) light: vec4<f32>,
+) -> LightBeamVertex {
+    let uv = vec2<f32>(
+        select(0.0, 1.0, vertex == 1u || vertex == 4u || vertex == 5u),
+        select(0.0, 1.0, vertex == 2u || vertex == 3u || vertex == 5u),
+    );
+    let texels = beam_texels_per_cell();
+    var cell = (floor(shape.xy * texels) + uv) / texels;
+    if light.z < 0.5 {
+        let depth = uv.y * shape.w;
+        let width = light.x * (1.0 + 0.45 * uv.y) + 1.0 / texels;
+        cell = shape.xy + vec2<f32>(shape.z * depth + (uv.x * 2.0 - 1.0) * width, depth);
+    }
+    let screen = (view.offset + cell * view.scale) / view.target_size.xy;
+    var result: LightBeamVertex;
+    result.pos = vec4<f32>(screen * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);
+    result.shape = shape;
+    result.light = light.xyz;
+    return result;
+}
+
+@fragment
+fn fs_light_beams(v: LightBeamVertex) -> @location(0) vec4<f32> {
+    let texels = beam_texels_per_cell();
+    let cell = (floor((v.pos.xy - view.offset) / view.scale * texels) + 0.5) / texels;
+    if cell.y < view.surface_row || any(cell < vec2<f32>(0.0)) || any(cell >= view.grid)
+        || outside_lens(v.pos.xy) || hud_at(v.pos.xy).a > 0.5 {
+        discard;
+    }
+    var strength = 0.42;
+    if v.light.z < 0.5 {
+        let depth = cell.y - v.shape.y;
+        let fraction = clamp(depth / v.shape.w, 0.0, 1.0);
+        let width = v.light.x * (1.0 + 0.45 * fraction);
+        let across = abs(cell.x - v.shape.x - v.shape.z * depth) / width;
+        let edges = 1.0 - smoothstep(0.09, 1.0, across);
+        strength = 0.105 * edges * (1.0 - smoothstep(0.05, 1.0, fraction));
+    }
+    // Same UVs as tank_light, using the direct visibility channel. Dim
+    // penumbras stay soft and an opaque caster cuts the shaft off below it.
+    let visibility = textureSampleLevel(lightmap, light_sampler, cell * view.light_dir.zw, 0.0).a;
+    let gain = strength * v.light.y * smoothstep(0.10, 0.90, visibility);
+    // `strength` is the lift in encoded space, as on the web canvas. An sRGB
+    // target adds in linear light, so give it the linear amount that lifts
+    // the encoded value over open water the same distance.
+    let encoded = vec3<f32>(1.0, 0.91, 0.71) * gain;
+    let linear = srgb_to_linear(LIGHT_BEAM_WATER + encoded) - srgb_to_linear(LIGHT_BEAM_WATER);
+    return vec4<f32>(select(encoded, linear, view.srgb_target > 0.5), 0.0);
 }
