@@ -110,14 +110,16 @@ fn render_sized(
         .collect()
 }
 
-/// Asserts two frames agree to within one colour level. The split grid
-/// blends the caustics into the attachment's rounded colour and the one-pass
-/// grid before the conversion, so a level of rounding can differ.
+/// Asserts two frames agree to within two colour levels. The split grid
+/// blends the ground detail and then the caustics into the attachment's
+/// rounded colour, where the one-pass grid adds both before the conversion:
+/// each of those two passes can round by a level (lavapipe shows both on
+/// detailed ground such as gravel).
 #[track_caller]
 fn assert_frames_match(a: &[u8], b: &[u8], message: &str) {
     assert_eq!(a.len(), b.len(), "{message}: sizes");
     let worst = a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max();
-    assert!(worst.is_none_or(|w| w <= 1), "{message}: off by {worst:?}");
+    assert!(worst.is_none_or(|w| w <= 2), "{message}: off by {worst:?}");
 }
 
 fn px(img: &[u8], x: u32, y: u32) -> [u8; 3] {
