@@ -1476,6 +1476,7 @@ impl ApplicationHandler<Wake> for App {
                 }
                 apply_daylight(&mut s.tank, self.settings.daylight);
                 s.tank.set_oled(self.settings.display.oled);
+                s.tank.set_lighting(self.settings.display.lighting);
                 s.tank.set_ui_size(self.settings.display.ui_size);
                 s.tank.set_ruler(self.ruler);
                 s.set_building(building_of(self.settings.building));
@@ -1545,6 +1546,9 @@ impl ApplicationHandler<Wake> for App {
                     && let Some(persist) = &mut self.persist
                 {
                     persist.mark_changed();
+                }
+                if settings.display.lighting != self.settings.display.lighting {
+                    s.tank.set_lighting(settings.display.lighting);
                 }
                 if settings.display.oled != self.settings.display.oled {
                     s.tank.set_oled(settings.display.oled);

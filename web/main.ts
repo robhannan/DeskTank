@@ -110,7 +110,7 @@ const BUILDING_BAND_DEFAULT = 3;
 const UI_SIZES = ["small", "normal", "large", "extra-large"] as const;
 const UI_ZOOM = [0.75, 1, 1.5, 2] as const;
 const DEFAULTS: Readonly<Settings> = Object.freeze({
-  scale: 0, fps: "auto", field: "", avoidCursor: false, easyMode: false, catchUp: false, sway: false, swayOnBattery: false, oled: false, uiSize: "normal", ruler: false, building: false, buildingBand: BUILDING_BAND_DEFAULT, buildingFront: "ghost", stats: true, seed: 1, radius: 3, timeRatio: 1,
+  scale: 0, fps: "auto", field: "", avoidCursor: false, easyMode: false, catchUp: false, sway: false, swayOnBattery: false, lighting: "solar", oled: false, uiSize: "normal", ruler: false, building: false, buildingBand: BUILDING_BAND_DEFAULT, buildingFront: "ghost", stats: true, seed: 1, radius: 3, timeRatio: 1,
 });
 
 const params = new URLSearchParams(location.search);
@@ -321,6 +321,7 @@ function loadSettings(): Settings {
     catchUp: saved.catchUp === true,
     sway: saved.sway === true,
     swayOnBattery: saved.swayOnBattery === true,
+    lighting: saved.lighting === "off" || saved.lighting === "fixed" ? saved.lighting : DEFAULTS.lighting,
     oled: saved.oled === true,
     uiSize: typeof saved.uiSize === "string" && (UI_SIZES as readonly string[]).includes(saved.uiSize) ? saved.uiSize : DEFAULTS.uiSize,
     ruler: saved.ruler === true,
@@ -358,6 +359,7 @@ function showSettings() {
   $<HTMLInputElement>("set-catch-up").checked = settings.catchUp;
   $<HTMLInputElement>("set-sway").checked = settings.sway;
   $<HTMLInputElement>("set-sway-on-battery").checked = settings.swayOnBattery;
+  $<HTMLSelectElement>("set-lighting").value = settings.lighting;
   $<HTMLInputElement>("set-oled").checked = settings.oled;
   $<HTMLSelectElement>("set-ui-size").value = settings.uiSize;
   showUiSize();
@@ -376,6 +378,7 @@ function showSettings() {
     tank.setEasyMode(settings.easyMode);
     tank.setSway(settings.sway);
     tank.setAllowSwayOnBattery(settings.swayOnBattery);
+    tank.setLighting(settings.lighting);
     tank.setOled(settings.oled);
     tank.setUiSize(uiSizeIndex());
     tank.setRuler(settings.ruler);
@@ -2656,6 +2659,7 @@ function wireSettings(resetTank: () => void) {
   $("set-catch-up").addEventListener("change", (e) => update({ catchUp: checkedOf(e) }));
   $("set-sway").addEventListener("change", (e) => update({ sway: checkedOf(e) }));
   $("set-sway-on-battery").addEventListener("change", (e) => update({ swayOnBattery: checkedOf(e) }));
+  $("set-lighting").addEventListener("change", (e) => update({ lighting: valueOf(e) }));
   $("set-oled").addEventListener("change", (e) => update({ oled: checkedOf(e) }));
   $("set-ui-size").addEventListener("change", (e) => update({ uiSize: valueOf(e) }));
   $("set-ruler").addEventListener("change", (e) => update({ ruler: checkedOf(e) }));

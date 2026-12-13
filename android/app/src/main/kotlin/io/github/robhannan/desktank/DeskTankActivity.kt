@@ -69,6 +69,7 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
             (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
         val freshIntent = intent.takeIf { fresh }
         Native.applyOled(this, token, freshIntent)
+        Native.applyLighting(this, token)
         Native.applyUiSize(this, token)
         Native.applyEasyMode(this, token)
         Native.applyTool(this, token)
@@ -330,6 +331,7 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         super.onNewIntent(intent)
         setIntent(intent)
         Native.applyOled(this, token, intent)
+        Native.applyLighting(this, token)
         Native.applyUiSize(this, token)
         Native.applyEasyMode(this, token)
         Native.applyTool(this, token)

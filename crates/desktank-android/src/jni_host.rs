@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use desktank_platform::local_minute;
 use desktank_render::{
-    Card, Gpu, GpuOptions, HudInsets, PaletteLayout, PaletteOrientation, SettingsContent,
+    Card, Gpu, GpuOptions, HudInsets, Lighting, PaletteLayout, PaletteOrientation, SettingsContent,
     SettingsEvent, SettingsKey, SettingsWindow, Tank, TankConfig, TankSurface, TourSettings,
     UiSize, wgpu,
 };
@@ -118,6 +118,7 @@ enum Callback {
     PutToolDown,
     /// OLED mode on or off for the shared tank.
     Oled(bool),
+    Lighting(Lighting),
     /// The UI size, as the shim saved it (see [`settings::ui_size`]).
     UiSize(i32),
     EasyMode(bool),
@@ -353,6 +354,7 @@ struct Host {
     /// OLED mode (true black water and air), from the shim's saved flag; kept
     /// here because it can arrive before the tank exists.
     oled: bool,
+    lighting: Lighting,
     /// The UI size (HUD scale step), likewise kept for a tank not made yet.
     ui_size: UiSize,
     /// Keep a loaded world's setting until Kotlin sends the saved preference.
@@ -447,6 +449,7 @@ impl Host {
             touch: Touch::default(),
             brush: None,
             oled: false,
+            lighting: Lighting::default(),
             ui_size: UiSize::default(),
             easy_mode: None,
             debug_overlays: DebugOverlays::default(),
@@ -484,6 +487,7 @@ impl Host {
         })
     }
 
+    #[allow(clippy::too_many_lines)] // One dispatch table for host and settings callbacks.
     fn apply(&mut self, Command { id, callback }: Command) {
         let previous = self.active(self.settings.now());
         let event = match callback {
@@ -499,6 +503,13 @@ impl Host {
             }
             Callback::Oled(enabled) => {
                 self.set_display(Some(enabled), None);
+                return;
+            }
+            Callback::Lighting(lighting) => {
+                self.lighting = lighting;
+                if let Some(tank) = &mut self.tank {
+                    tank.set_lighting(lighting);
+                }
                 return;
             }
             Callback::UiSize(index) => {
@@ -1456,6 +1467,7 @@ impl Host {
         };
         let mut tank = Tank::new(world, TankConfig::default());
         tank.set_oled(self.oled);
+        tank.set_lighting(self.lighting);
         tank.set_ui_size(self.ui_size);
         if let Some(old) = &mut self.tank {
             // Live scale changes keep the device and surface. Reuse the
@@ -2204,6 +2216,26 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_setOled<'local>(
     enabled: jboolean,
 ) {
     forward(&mut env, id, Callback::Oled(enabled));
+}
+
+/// `Native.setLighting(id, name)`: the saved render-only lighting mode.
+// SAFETY: The package-qualified symbol and JNI argument types match Native.kt.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_setLighting<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    name: JString<'local>,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        let name = name.try_to_string(env)?;
+        post(Command {
+            id,
+            callback: Callback::Lighting(Lighting::from_name(&name).unwrap_or_default()),
+        });
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>();
 }
 
 /// `Native.setUiSize(id, size)`: the saved UI size step, 0 (small) to 3.

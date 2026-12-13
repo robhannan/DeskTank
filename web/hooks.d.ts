@@ -13,6 +13,7 @@ export interface Settings {
   catchUp: boolean;
   sway: boolean;
   swayOnBattery: boolean;
+  lighting: string; // "off", "fixed", or "solar"
   oled: boolean; // true black water, air and letterbox
   uiSize: string; // "small", "normal", "large" or "extra-large": the cards, palette and magnifier bezel, in the tank's UI size steps
   ruler: boolean; // centimetre ruler along the bottom and left edges

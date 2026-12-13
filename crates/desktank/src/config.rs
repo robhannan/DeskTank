@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use desktank_platform::{Coordinates, LocalDateTime, PowerPolicy};
-use desktank_render::UiSize;
+use desktank_render::{Lighting, UiSize};
 use desktank_sim::daylight::DaylightSchedule;
 use desktank_sim::{EcosystemMode, MAX_TIME_RATIO, MIN_TIME_RATIO, World};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -102,10 +102,22 @@ pub struct Display {
     /// OLED mode: the opaque tank's water, air and letterbox are true black
     /// (sRGB 0,0,0). The click-through overlay ignores it.
     pub oled: bool,
+    /// Directional lighting for the display.
+    #[serde(deserialize_with = "lighting")]
+    pub lighting: Lighting,
     /// UI size: the HUD (palette, cards, magnifier) at `"small"`, `"normal"`
     /// (the default), `"large"` or `"extra-large"` of its usual scale.
     #[serde(deserialize_with = "ui_size")]
     pub ui_size: UiSize,
+}
+
+fn lighting<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Lighting, D::Error> {
+    let name = String::deserialize(deserializer)?;
+    Lighting::from_name(&name).ok_or_else(|| {
+        serde::de::Error::custom(format!(
+            "unknown lighting {name:?}; expected off, fixed or solar"
+        ))
+    })
 }
 
 /// Reads a `[display] ui_size` name, listing the valid ones on a typo.
@@ -254,6 +266,7 @@ pub struct CliOverrides {
     pub latitude: Option<f64>,
     pub longitude: Option<f64>,
     pub oled: Option<bool>,
+    pub lighting: Option<Lighting>,
 }
 
 pub fn merge(mut config: Config, cli: CliOverrides) -> Config {
@@ -268,6 +281,7 @@ pub fn merge(mut config: Config, cli: CliOverrides) -> Config {
     config.daylight.latitude = cli.latitude.or(config.daylight.latitude);
     config.daylight.longitude = cli.longitude.or(config.daylight.longitude);
     config.display.oled = cli.oled.unwrap_or(config.display.oled);
+    config.display.lighting = cli.lighting.unwrap_or(config.display.lighting);
     config
 }
 
@@ -425,6 +439,7 @@ mod tests {
             defaults.display,
             Display {
                 oled: false,
+                lighting: Lighting::Solar,
                 ui_size: UiSize::Normal
             }
         );
@@ -472,6 +487,7 @@ mod tests {
             longitude = -0.12
             [display]
             oled = true
+            lighting = 'fixed'
             ui_size = 'large'
         ",
         )
@@ -488,6 +504,7 @@ mod tests {
             config.display,
             Display {
                 oled: true,
+                lighting: Lighting::Fixed,
                 ui_size: UiSize::Large
             }
         );
