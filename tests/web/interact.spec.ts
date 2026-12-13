@@ -1207,6 +1207,8 @@ test("settings persist across reloads", async ({ page }) => {
   await expect.poll(() => page.evaluate(() => window.desktank.grid[0])).toBe(scale);
   await page.locator("#set-fps").selectOption("15");
   await page.locator("#set-field").selectOption("flow");
+  await expect(page.locator("#set-lighting")).toHaveValue("solar");
+  await page.locator("#set-lighting").selectOption("fixed");
   await page.getByLabel("Fish avoid the pointer").check();
   await page.getByLabel("Easy mode (only old age kills)").check();
   expect(await page.evaluate(() => window.desktank.tank.easyMode())).toBe(true);
@@ -1236,6 +1238,7 @@ test("settings persist across reloads", async ({ page }) => {
     catchUp: false,
     sway: true,
     swayOnBattery: true,
+    lighting: "fixed",
     oled: false,
     uiSize: "normal",
     ruler: false,
@@ -1255,6 +1258,7 @@ test("settings persist across reloads", async ({ page }) => {
   await expect(page.locator("#stats")).toBeHidden();
   await page.getByRole("button", { name: "Settings" }).click();
   await expect(page.locator("#set-scale")).toHaveValue(String(scale));
+  await expect(page.locator("#set-lighting")).toHaveValue("fixed");
   await expect(page.locator("#seed")).toHaveValue("42");
   await expect(page.getByLabel("Allow plant sway on battery")).toBeChecked();
 
@@ -1262,6 +1266,7 @@ test("settings persist across reloads", async ({ page }) => {
   await page.getByRole("button", { name: "Defaults" }).click();
   await expect.poll(() => page.evaluate(() => window.desktank.grid[0])).toBe(autoScale);
   expect(await page.evaluate(() => window.desktank.tank.fieldOverlay())).toBe("");
+  expect(await page.evaluate(() => window.desktank.settings.lighting)).toBe("solar");
   expect(await page.evaluate(() => window.desktank.tank.easyMode())).toBe(false);
   expect(await page.evaluate(() => window.desktank.tank.sway())).toBe(false);
   expect(await page.evaluate(() => window.desktank.tank.allowsSwayOnBattery())).toBe(false);
