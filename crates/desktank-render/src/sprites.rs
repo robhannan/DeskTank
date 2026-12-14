@@ -67,7 +67,7 @@ const TICKS_PER_FRAME: u64 = 5;
 /// Next are the pitch's cosine and sine and the upright body size (4), then
 /// the sprite's own band for advanced building (1): a creature's or
 /// corpse's band, a device's front band (its look's depth cue stays
-/// [`DEVICE_DEPTH`]). Last are the strength-scaled sheen tint and sweep phase (4).
+/// [`DEVICE_DEPTH`]). Last are the premultiplied sheen tint and packed sweep phase and blend (4).
 pub const INSTANCE_FLOATS: usize = 28;
 /// Atlas alpha of a glowing species' eye-white texel: it glows brighter
 /// than the body.
@@ -721,7 +721,7 @@ pub struct Sprite {
     band: f32,
     /// Night glow colour and strength (0 for none).
     glow: [f32; 4],
-    /// Strength-scaled daylight sheen tint and its sweep phase.
+    /// Premultiplied daylight sheen tint and its packed sweep phase and blend.
     sheen: [f32; 4],
     /// A burrower: the shader hides it wherever loose substrate covers it
     /// (its look's second float is 1).

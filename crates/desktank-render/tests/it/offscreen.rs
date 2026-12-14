@@ -1556,7 +1556,7 @@ fn a_tank_reusing_a_transferred_renderer_matches_a_fresh_tank() {
 /// A real turn lights painted texels in both sprite pipelines. Reset the
 /// renderer's glimmer history to compare the exact same pose and lighting.
 #[test]
-fn fish_sheen_is_subtle_and_matches_the_split_grid() {
+fn fish_sheen_is_bright_and_matches_the_split_grid() {
     let (Some(single), Some(split)) = (
         gpu(),
         gpu_with(GpuOptions {
@@ -1608,7 +1608,7 @@ fn fish_sheen_is_subtle_and_matches_the_split_grid() {
     assert_frames_match(&plain, &split_plain, "the plain sprite in both pipelines");
     let strongest = peak.iter().zip(&plain).map(|(a, b)| a - a.min(b)).max();
     assert!(
-        strongest.is_some_and(|brightening| (5..=32).contains(&brightening)),
+        strongest.is_some_and(|brightening| brightening >= 80),
         "unexpected glimmer brightening: {strongest:?}"
     );
 }

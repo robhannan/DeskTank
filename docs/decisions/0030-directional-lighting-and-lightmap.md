@@ -99,8 +99,11 @@ them in OLED or the overlay and none touching `desktank-sim`:
   need no wake of their own, since the simulation's 20 Hz tick calls in often
   enough.
 - *Fish glimmer.* Species with a `[sheen]` tint and strength briefly
-  reflect direct daylight as they reverse or tilt. The renderer tracks
-  poses by creature ID and samples direct-light visibility at the body
-  centre. A soft band sweeps over the sprite's painted highlights for
-  about 0.4 seconds of world time. It fades with the sun and in shadow,
-  is off with directional lighting Off, and never requests a frame.
+  reflect direct daylight on a facing reversal or a tilt of at least 30°.
+  The renderer tracks poses by creature ID and samples direct-light
+  visibility at the body centre. Two crisp texel columns sweep from nose
+  to tail, pulling the painted highlights toward the species tint for
+  0.4 seconds of world time. Flashes start at least two seconds apart in
+  the tank and three seconds apart for the same fish. The effect fades
+  with the sun and in shadow. It is absent at night, with directional
+  lighting Off, in OLED mode and in the overlay, and never requests a frame.

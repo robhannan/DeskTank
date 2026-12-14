@@ -4540,7 +4540,7 @@ struct SpriteOut {
     // Rows of the mapping from destination to frame texels, including
     // inverse pitch and mirroring. Zero for sprites without pitch.
     @location(5) @interpolate(flat) unpitch: vec4<f32>,
-    // Strength-scaled sheen tint (rgb) and the sweep position (w, zero when inactive).
+    // Premultiplied sheen tint (rgb) and the texel column and blend (w).
     @location(7) @interpolate(flat) sheen: vec4<f32>,
 };
 
@@ -4646,7 +4646,9 @@ fn vs_sprite(
     o.depth = depth;
     o.band = band;
     o.glow = vec4<f32>(glow.rgb, k);
-    o.sheen = sheen;
+    // Decode the normalized sweep position once, against the actual frame
+    // width (coarse or fine). Keep the blend in the fractional part.
+    o.sheen = vec4<f32>(sheen.rgb, floor(floor(sheen.w) * (frame.x / 256.0)) + fract(sheen.w));
     return o;
 }
 
@@ -5210,12 +5212,11 @@ fn sprite_texel_colour(
     }
     let light = tank_light(vec2<f32>(at));
     var lit = depth_cue(rgb, v.depth) * light;
-    if v.sheen.w > 0.0 {
-        // Use the original, snapped texel and its painted brightness. Fill
-        // just a fraction of the remaining colour headroom.
-        let highlight = saturate((grey.x - 0.48) * 3.125);
-        let sweep = saturate(1.0 - abs((p.x + 0.5) / v.frame.z - v.sheen.w) * 3.0);
-        lit += (1.0 - lit) * v.sheen.rgb * (highlight * sweep);
+    if v.sheen.w > 0.0 && abs(p.x + 0.5 - floor(v.sheen.w)) < 1.0 {
+        // Two snapped columns of painted highlights. The tint is already
+        // premultiplied by the blend so dark texels keep their original art.
+        let highlight = saturate((grey.x - 0.34) * 5.0);
+        lit += (v.sheen.rgb - lit * fract(v.sheen.w)) * highlight;
     }
     if k > 0.0 {
         // Emissive, after the tint: greener than the glow colour itself.
