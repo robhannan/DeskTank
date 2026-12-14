@@ -413,6 +413,39 @@ mod tests {
     }
 
     #[test]
+    fn a_flash_packs_its_sweep_and_blend_and_a_new_clock_clears_the_tank_wait() {
+        let (mut world, [first, _], sheen) = two_tetras();
+        let lightmap = Lightmap::new((40, 23));
+        let mut history = History::default();
+        let fish = |world: &World| world.creature(first).unwrap().clone();
+        let draw = |history: &mut History, world: &World, pitch| {
+            let fish = fish(world);
+            let mut frame = history.frame(world, &lightmap, OVERHEAD, 1.0).unwrap();
+            frame.instance(&fish, fish.centre(), pitch, sheen)
+        };
+        for _ in 0..5 {
+            world.tick();
+        }
+        assert_eq!(draw(&mut history, &world, 0), [0.0; 4]);
+        world.tick();
+        let [r, g, b, w] = draw(&mut history, &world, 30);
+        let blend = w.fract();
+        assert!(blend > 0.0 && blend <= MAX_BLEND);
+        assert!((0.0..=SWEEP_STEPS).contains(&w.floor()));
+        let tint = sheen.tint.map(|c| f32::from(c) * blend / 255.0);
+        // The packed fraction loses a few low bits beside the sweep.
+        for (got, want) in [r, g, b].into_iter().zip(tint) {
+            assert!((got - want).abs() < 1e-4, "{got} vs {want}");
+        }
+        assert_eq!(history.last_flash_tick, Some(world.tick_count()));
+        // A replaced world restarts its clock: the old tank wait must not
+        // hold back (or underflow against) the new one.
+        let (fresh, _, _) = two_tetras();
+        assert!(history.frame(&fresh, &lightmap, OVERHEAD, 1.0).is_some());
+        assert_eq!(history.last_flash_tick, None);
+    }
+
+    #[test]
     fn history_drops_removed_fish_and_clears_in_the_dark() {
         let (mut world, [kept, gone], sheen) = two_tetras();
         let lightmap = Lightmap::new((40, 23));
