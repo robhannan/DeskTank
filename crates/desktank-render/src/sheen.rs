@@ -119,6 +119,7 @@ impl Pose {
 struct Sample {
     /// Facing and the pitch from which we measure the next distinct tilt.
     anchor: Pose,
+    last_pitch: i8,
     last_tick: u64,
     flash: Option<Flash>,
 }
@@ -127,6 +128,7 @@ impl Sample {
     fn new(anchor: Pose, last_tick: u64) -> Self {
         Self {
             anchor,
+            last_pitch: anchor.pitch,
             last_tick,
             flash: None,
         }
@@ -142,6 +144,7 @@ impl Sample {
             return;
         }
         self.last_tick = tick;
+        let pitch_changed = std::mem::replace(&mut self.last_pitch, pose.pitch) != pose.pitch;
         if self.flash.is_some_and(|flash| flash.at(tick).is_none()) {
             self.flash = None;
         }
@@ -156,7 +159,7 @@ impl Sample {
                 strength: 0.55 + 0.45 * alignment,
             });
             self.anchor = pose;
-        } else if self.anchor.pitch.abs_diff(pose.pitch) >= PITCH_THRESHOLD {
+        } else if pitch_changed && self.anchor.pitch.abs_diff(pose.pitch) >= PITCH_THRESHOLD {
             let change = (pose.alignment(direction) - self.anchor.alignment(direction)).abs();
             if change > 0.08 || self.flash.is_some() {
                 if self.flash.is_none() {
@@ -285,6 +288,15 @@ mod tests {
         sample.observe(left, 1 + FLASH_TICKS, OVERHEAD);
         assert!(sample.flash.is_none());
         sample.observe(LEVEL, 0, OVERHEAD);
+        assert!(sample.flash.is_none());
+    }
+
+    #[test]
+    fn a_light_direction_change_does_not_flash_a_held_pose() {
+        let mut sample = Sample::new(LEVEL, 0);
+        let tilted = Pose { pitch: 12, ..LEVEL };
+        sample.observe(tilted, 1, OVERHEAD);
+        sample.observe(tilted, 2, [0.6, 0.8]);
         assert!(sample.flash.is_none());
     }
 
