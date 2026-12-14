@@ -360,7 +360,8 @@ struct Host {
     ui_size: UiSize,
     /// Keep a loaded world's setting until Kotlin sends the saved preference.
     easy_mode: Option<bool>,
-    ecosystem_mode: EcosystemMode,
+    /// Like `easy_mode`: a loaded Full tank keeps its chemistry until the preference arrives.
+    ecosystem_mode: Option<EcosystemMode>,
     debug_overlays: DebugOverlays,
     scale: CellScale,
     /// A replacement requested before a surface has a usable size.
@@ -454,7 +455,7 @@ impl Host {
             lighting: Lighting::default(),
             ui_size: UiSize::default(),
             easy_mode: None,
-            ecosystem_mode: EcosystemMode::default(),
+            ecosystem_mode: None,
             debug_overlays: DebugOverlays::default(),
             scale: settings.scale,
             pending_tank: Parked::default(),
@@ -524,7 +525,7 @@ impl Host {
                 return;
             }
             Callback::EcosystemMode(mode) => {
-                self.ecosystem_mode = mode;
+                self.ecosystem_mode = Some(mode);
                 if let Some(tank) = &mut self.tank
                     && settings::apply_ecosystem_mode(tank.world_mut(), mode)
                     && let Some(persist) = &mut self.persistence
@@ -1391,7 +1392,12 @@ impl Host {
             world.set_easy_mode(easy_mode.unwrap_or_default());
             world
         };
-        settings::apply_ecosystem_mode(&mut world, self.ecosystem_mode);
+        if let Some(mode) = self
+            .ecosystem_mode
+            .or_else(|| current.map(World::ecosystem_mode))
+        {
+            settings::apply_ecosystem_mode(&mut world, mode);
+        }
         let backup = if request.shape.is_some() {
             BEFORE_SHAPE_CHANGE
         } else if request.scale.is_some() {
@@ -1451,7 +1457,8 @@ impl Host {
                         persist.mark_edited();
                     }
                 }
-                if settings::apply_ecosystem_mode(&mut world, self.ecosystem_mode)
+                if let Some(mode) = self.ecosystem_mode
+                    && settings::apply_ecosystem_mode(&mut world, mode)
                     && let Some(persist) = &mut self.persistence
                 {
                     persist.mark_edited();
