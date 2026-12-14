@@ -68,7 +68,9 @@ fn a_clear_claim_leaves_room_for_idle_forage_and_patrol() {
         let (hx, hy) = (c.x, c.y);
         let radius = k.territory * ONE;
         (c.tx, c.ty, c.retarget) = (hx + radius, hy + radius, 9);
-        let (x, y, speed) = world.steering_target(&k, &mut c, &mut None, &mut rng);
+        let (x, y, speed) = world
+            .steering_target(&k, &mut c, &mut None, &mut rng)
+            .motion;
         assert_eq!(c.needs.action, Action::Patrol, "{name}");
         assert_eq!(c.quarry, None, "{name}");
         assert_eq!(speed, k.cruise, "{name}");
@@ -99,7 +101,9 @@ fn an_intruder_is_driven_off_at_both_hunger_extremes() {
             let mut rng = chunk_stream(world.seed, world.tick, 99);
             // No food is offered. Even an empty stomach cannot prevent
             // defence, and a full one makes the same choice.
-            let target = world.steering_target(&k, &mut c, &mut None, &mut rng);
+            let target = world
+                .steering_target(&k, &mut c, &mut None, &mut rng)
+                .motion;
             assert_eq!(c.needs.action, Action::Patrol, "{name} {satiety}");
             assert_eq!(c.quarry, Some(rival), "{name} {satiety}");
             assert_eq!(
@@ -282,7 +286,9 @@ fn a_betta_just_after_a_breath_still_drives_off_a_rival() {
     let mut rng = chunk_stream(world.seed, world.tick, 99);
     // Its breath was taken a moment ago, so the optional surface skim is on.
     c.next_breath = world.tick + 100_000;
-    let (x, y, _) = world.steering_target(&k, &mut c, &mut None, &mut rng);
+    let (x, y, _) = world
+        .steering_target(&k, &mut c, &mut None, &mut rng)
+        .motion;
     assert_eq!(c.needs.action, Action::Patrol);
     assert_eq!(c.quarry, Some(rival));
     assert_eq!((x, y), (rx, ry), "the skim does not delay the drive-off");
@@ -293,7 +299,9 @@ fn a_betta_just_after_a_breath_still_drives_off_a_rival() {
     let mut c = world.creature(fish).unwrap().clone();
     c.next_breath = world.tick + 100_000;
     let mut rng = chunk_stream(world.seed, world.tick, 99);
-    let (_, y, _) = world.steering_target(&k, &mut c, &mut None, &mut rng);
+    let (_, y, _) = world
+        .steering_target(&k, &mut c, &mut None, &mut rng)
+        .motion;
     assert_eq!(y, c.y - ONE);
 }
 
@@ -641,7 +649,9 @@ fn a_curious_fish_on_a_rival_free_patrol_goes_to_the_cursor() {
         // Aim the wander target away from the cursor.
         (c.tx, c.ty, c.retarget) = (c.x - 3 * ONE, c.y, 9);
         let mut rng = chunk_stream(world.seed, world.tick, 99);
-        let (x, y, speed) = world.steering_target(&k, &mut c, &mut None, &mut rng);
+        let (x, y, speed) = world
+            .steering_target(&k, &mut c, &mut None, &mut rng)
+            .motion;
         assert_eq!(c.needs.action, Action::Patrol, "{name}");
         assert_eq!(c.quarry, None, "{name}");
         let (px, py) = (c.x, c.y);
@@ -683,7 +693,9 @@ fn a_curious_fish_outside_its_claim_does_not_hover_there() {
             c.needs.territory_pressure = 90;
             (c.tx, c.ty, c.retarget) = (c.x - 3 * ONE, c.y, 9);
             let mut rng = chunk_stream(world.seed, world.tick, 99);
-            let (x, y, speed) = world.steering_target(&k, &mut c, &mut None, &mut rng);
+            let (x, y, speed) = world
+                .steering_target(&k, &mut c, &mut None, &mut rng)
+                .motion;
             assert_eq!(c.needs.action, Action::Patrol, "{name}");
             ((c.x, c.y), (x, y), speed)
         };

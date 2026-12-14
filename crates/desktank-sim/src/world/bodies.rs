@@ -367,7 +367,7 @@ impl World {
         };
         let updated = body_bands(self.seed, id, bounds_short_side(b.bounds), b.chosen_front);
         let old = std::mem::replace(&mut b.bands, updated);
-        if old.0 != updated.0 {
+        if old != updated {
             for i in b.cells.clone() {
                 self.mark_visual(i % self.width, i / self.width);
             }
@@ -655,9 +655,9 @@ impl World {
             .collect();
         let (shape, anchor) = Shape::new(&cells);
         let bands = body_bands(self.seed, id, shape.thickness(), b.chosen_front);
-        if b.bands.0 != bands.0 {
-            // Retained cells may change the front band they send to the
-            // renderer without changing their material or outline.
+        if b.bands != bands {
+            // Retained cells can change collision and front band without
+            // changing material or outline.
             for (x, y, ..) in cells {
                 self.mark_visual(x, y);
             }

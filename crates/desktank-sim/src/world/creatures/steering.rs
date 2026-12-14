@@ -425,7 +425,7 @@ impl World {
         let x = self
             .climb_spot(k, c)
             .unwrap_or_else(|| self.food_centre(food).0);
-        if self.step_toward(k, c, (x, c.y, k.top), true, false) == super::Move::Blocked {
+        if self.step_toward(k, c, (x, c.y, k.top).into(), true, false) == super::Move::Blocked {
             c.ignore = c.food.take();
             return false;
         }
@@ -483,7 +483,7 @@ impl World {
                 i32::try_from(self.width).unwrap_or(0) * ONE - half_width
             };
             if glass
-                && self.step_toward(k, c, (wall_x, c.y, k.cruise), true, false)
+                && self.step_toward(k, c, (wall_x, c.y, k.cruise).into(), true, false)
                     == super::Move::Moved
             {
                 c.pitch = 0;
@@ -847,7 +847,7 @@ impl World {
         c: &mut Creature,
         sponge: &mut Option<(i32, i32, i32)>,
         rng: &mut Pcg32,
-    ) -> (i32, i32, i32) {
+    ) -> super::breathing::Target {
         self.observe_shelter(k, c);
         self.observe_air(k, c);
         self.observe_home(k, c);
@@ -856,7 +856,7 @@ impl World {
         let intruder = self.observe_territory(k, c);
         if let Some(target) = super::pursuit::flee_target(k, c) {
             c.needs.interrupt();
-            return target;
+            return target.into();
         }
         // A fish committed to cover keeps its spot: it holds there rather
         // than wandering off on arrival. One walking home follows the home
@@ -888,7 +888,7 @@ impl World {
                 }
                 c.needs.interrupt();
                 c.doing.steer = Steer::Cursor;
-                return (c.x + dx * 8, c.y + dy * 8, k.top);
+                return (c.x + dx * 8, c.y + dy * 8, k.top).into();
             }
         }
 
@@ -921,7 +921,7 @@ impl World {
         if k.needs.is_none()
             && let Some(target) = graze
         {
-            return target;
+            return target.into();
         }
         // The foot of a climb is the route to the food above it. Scoring
         // it as Forage also lets a shrimp give up a blocked approach.
@@ -941,26 +941,26 @@ impl World {
             // A chase (a betta driving off a rival) comes before the cursor.
             if let Some(target) = food {
                 c.doing.steer = Steer::Other;
-                return target;
+                return target.into();
             }
             if let Some(target) = self.chase_target(k, c) {
                 c.doing.steer = Steer::Chase;
-                return target;
+                return target.into();
             }
         }
         if k.curious
             && let Some(target) = self.curious_cursor_target(k, c)
         {
-            return target;
+            return target.into();
         }
         if k.needs.is_none() && k.schooling {
             if c.stray > 0 {
                 c.stray -= 1;
             } else if let Some(target) = self.school_target(k, c) {
-                return target;
+                return target.into();
             }
         }
-        self.wander_target(k, c)
+        self.wander_target(k, c).into()
     }
 
     /// Target for a species with needs: what its decision (see
@@ -976,7 +976,7 @@ impl World {
         sponge: &mut Option<(i32, i32, i32)>,
         intruder: Option<super::pursuit::Intruder>,
         rng: &mut Pcg32,
-    ) -> Option<(i32, i32, i32)> {
+    ) -> Option<super::breathing::Target> {
         let weights = k.needs?;
         let chase = if food.is_some() || (weights.territory > 0 && self.driving_intruder(k, c)) {
             None
@@ -996,7 +996,10 @@ impl World {
             // Not grazing: the caller walks and faces as for any target.
             *sponge = None;
         }
-        match action {
+        if action == super::needs::Action::Surface {
+            return self.gap_target(k, c);
+        }
+        let motion = match action {
             super::needs::Action::Forage => {
                 if c.food.is_none() && !grazing {
                     self.steer_to_quarry_band(k, c);
@@ -1014,7 +1017,6 @@ impl World {
                 None => self.school_target(k, c),
             },
             super::needs::Action::Cover => Some(self.cover_target(k, c)),
-            super::needs::Action::Surface => self.gap_target(k, c),
             super::needs::Action::ReturnHome => super::needs::home_target(k, c),
             // A roam keeps a curious fish's interest in the cursor, like a
             // rival-free patrol, but is not given up for it.
@@ -1041,7 +1043,8 @@ impl World {
                 }
             }
             _ => None,
-        }
+        };
+        motion.map(Into::into)
     }
 
     /// Use the usual wander target, keeping the aim inside the radius of
