@@ -182,6 +182,15 @@ pub struct Glow {
     pub unlit: Vec<[u8; 3]>,
 }
 
+/// A species' render-only daylight glimmer (`[sheen]` in its TOML).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sheen {
+    /// Tint of the light reflected by painted highlights (sRGB).
+    pub tint: [u8; 3],
+    /// How strongly the highlights glimmer, in `(0, 1]`.
+    pub strength: f32,
+}
+
 /// One look of a species: a colour morph (SPEC §2.4, D13), drawn for one
 /// sex and carrying state. Its frames and fine frames are recoloured.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -362,6 +371,8 @@ pub struct Species {
     pub breeding: Option<Breeding>,
     /// Its night glow, or `None` (every species but the blinker).
     pub glow: Option<Glow>,
+    /// Its daylight glimmer, if its painted highlights are reflective.
+    pub sheen: Option<Sheen>,
     /// Its colour morphs by name, in allele order (append only: saves
     /// store the index). A species with no `[genetics]` has one, `"wild"`.
     pub morphs: Vec<String>,
@@ -770,6 +781,8 @@ struct SpeciesDef {
     genetics: Option<GeneticsDef>,
     #[serde(default)]
     glow: Option<GlowDef>,
+    #[serde(default)]
+    sheen: Option<SheenDef>,
     sprite: SpriteDef,
 }
 
@@ -803,6 +816,27 @@ struct GlowDef {
     /// Sprite colour keys that don't glow.
     #[serde(default)]
     unlit: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SheenDef {
+    tint: String,
+    strength: f32,
+}
+
+impl SheenDef {
+    fn validate(&self) -> Result<Sheen, &'static str> {
+        let tint =
+            crate::material::parse_colour(&self.tint).ok_or("sheen.tint must be \"#rrggbb\"")?;
+        if !(self.strength > 0.0 && self.strength <= 1.0) {
+            return Err("sheen.strength must be > 0 and at most 1");
+        }
+        Ok(Sheen {
+            tint,
+            strength: self.strength,
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1304,6 +1338,12 @@ fn validate(
         .map(|g| glow(g, &d.sprite.colours))
         .transpose()
         .map_err(invalid)?;
+    let sheen = d
+        .sheen
+        .as_ref()
+        .map(SheenDef::validate)
+        .transpose()
+        .map_err(invalid)?;
     let colour = main_colour(&sprite);
     Ok(Species {
         id: SpeciesId(d.id),
@@ -1354,6 +1394,7 @@ fn validate(
         space_cm: d.space_cm,
         breeding,
         glow,
+        sheen,
         morphs,
         morph_icons,
         wildtype,
@@ -2415,6 +2456,47 @@ mod tests {
                 "accepted {bad}"
             );
         }
+    }
+
+    #[test]
+    fn sheen_is_optional_and_checked() {
+        let materials = materials();
+        let with = |sheen: &str| OK.replacen("[sprite]", &format!("[sheen]\n{sheen}\n[sprite]"), 1);
+        let plain = SpeciesTable::from_toml_sources(&[OK], &materials).unwrap();
+        assert_eq!(plain.iter().next().unwrap().sheen, None);
+        let lit = with("tint = \"#a2edff\"\nstrength = 0.5");
+        let table = SpeciesTable::from_toml_sources(&[&lit], &materials).unwrap();
+        assert_eq!(
+            table.iter().next().unwrap().sheen,
+            Some(Sheen {
+                tint: [0xa2, 0xed, 0xff],
+                strength: 0.5
+            })
+        );
+        for bad in [
+            "tint = \"cyan\"\nstrength = 0.5",
+            "tint = \"#a2edff\"\nstrength = 0.0",
+            "tint = \"#a2edff\"\nstrength = 1.5",
+            "tint = \"#a2edff\"\nstrength = nan",
+            "tint = \"#a2edff\"\nstrength = 0.5\nmask = \"stripe\"",
+            "strength = 0.5",
+        ] {
+            assert!(
+                SpeciesTable::from_toml_sources(&[&with(bad)], &materials).is_err(),
+                "accepted {bad}"
+            );
+        }
+        let built_in = SpeciesTable::builtin_for(&materials).unwrap();
+        let mut reflective: Vec<_> = built_in
+            .iter()
+            .filter(|s| s.sheen.is_some())
+            .map(|s| s.name.as_str())
+            .collect();
+        reflective.sort_unstable();
+        assert_eq!(
+            reflective,
+            ["angelfish", "guppy", "harlequin_rasbora", "neon_tetra"]
+        );
     }
 
     /// Sprites up to [`MAX_SPRITE_SIDE`] texels a side load (the blinker is

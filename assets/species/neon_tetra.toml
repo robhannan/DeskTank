@@ -53,6 +53,10 @@ days = 1
 brood = [6, 12]
 rest_days = 14
 
+[sheen]
+strength = 0.9
+tint = "#a2edff"
+
 # Sprite: 7x3 cells (14x6 texels, 28x12 fine), facing right, traced from the
 # owner's photo of a neon tetra: an olive-silver back, an electric blue-cyan
 # iridescent stripe from the eye past the dorsal fin, a crimson-red lower

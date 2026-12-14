@@ -50,6 +50,10 @@ days = 1
 brood = [4, 10]
 rest_days = 14
 
+[sheen]
+strength = 0.65
+tint = "#ffddae"
+
 [sprite]
 # Facing right; two texels per cell side. 18 texels (9 cells, 4.5 cm)
 # from the forked tail to the snout and 10 deep (an 18x10 sprite), traced

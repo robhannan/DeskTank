@@ -41,6 +41,7 @@ mod renderer;
 mod rng;
 mod ruler;
 mod settings_window;
+mod sheen;
 mod sprites;
 mod surface;
 mod tank;

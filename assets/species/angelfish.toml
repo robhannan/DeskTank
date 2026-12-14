@@ -46,6 +46,10 @@ days = 3
 brood = [3, 8]
 rest_days = 28
 
+[sheen]
+strength = 0.8
+tint = "#deeeff"
+
 [sprite]
 # Silhouette traced from Wikimedia Commons "Pterophyllum_scalare_Natural_History_Museum_University_of_Pisa.jpg" (silver disc, swept-back fins, black bars, pelvic threads), shaded in the house style:
 # dark-shade outline, dithered back highlight, fin rays, small glinting eye.

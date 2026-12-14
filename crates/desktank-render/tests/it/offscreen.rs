@@ -1553,6 +1553,66 @@ fn a_tank_reusing_a_transferred_renderer_matches_a_fresh_tank() {
     }
 }
 
+/// A real turn lights painted texels in both sprite pipelines. Reset the
+/// renderer's glimmer history to compare the exact same pose and lighting.
+#[test]
+fn fish_sheen_is_bright_and_matches_the_split_grid() {
+    let (Some(single), Some(split)) = (
+        gpu(),
+        gpu_with(GpuOptions {
+            split_grid: Some(true),
+            ..GpuOptions::default()
+        }),
+    ) else {
+        return;
+    };
+    let turning_fish = || {
+        let config = WorldConfig {
+            width: 96,
+            height: 56,
+            seed: 7,
+            water_level: 1.0,
+        };
+        let mut world = World::new(config, MaterialTable::builtin().unwrap()).unwrap();
+        let species = world.species().id("angelfish").unwrap();
+        world.add_creature(species, 48, 28).unwrap();
+        Tank::new(world, TankConfig::default())
+    };
+    let mut probe = turning_fish();
+    let left = probe.world().creatures()[0].facing_left();
+    let turn_tick = (1..=200)
+        .find(|_| {
+            probe.step();
+            probe.world().creatures()[0].facing_left() != left
+        })
+        .expect("the angelfish turns");
+    let peak_and_plain = |gpu| {
+        let mut tank = turning_fish();
+        let size = (384, 224);
+        for _ in 1..turn_tick {
+            tank.step();
+        }
+        tank.capture(gpu, size).unwrap();
+        tank.step();
+        tank.capture(gpu, size).unwrap();
+        tank.step();
+        let peak = tank.capture(gpu, size).unwrap();
+        tank.set_lighting(Lighting::Off);
+        tank.capture(gpu, size).unwrap();
+        tank.set_lighting(Lighting::Solar);
+        (peak, tank.capture(gpu, size).unwrap())
+    };
+    let (peak, plain) = peak_and_plain(single);
+    let (split_peak, split_plain) = peak_and_plain(split);
+    assert_frames_match(&peak, &split_peak, "the glimmer in both sprite pipelines");
+    assert_frames_match(&plain, &split_plain, "the plain sprite in both pipelines");
+    let strongest = peak.iter().zip(&plain).map(|(a, b)| a - a.min(b)).max();
+    assert!(
+        strongest.is_some_and(|brightening| brightening >= 80),
+        "unexpected glimmer brightening: {strongest:?}"
+    );
+}
+
 /// A large swimmer keeps its silhouette and its night halo through a turn.
 #[test]
 fn pitched_blinker_keeps_its_art_and_halo_in_both_directions() {

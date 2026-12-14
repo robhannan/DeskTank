@@ -103,11 +103,10 @@ impl Sun {
         [slope * y, y]
     }
 
-    /// How strongly sunlight ripples on lit ground, 0 to 1: the daylight
-    /// (0 at night) times the sun's height, which is least when it grazes.
-    /// A sun that is down gives none.
+    /// Strength of the daytime lighting effects, 0 to 1: the daylight
+    /// times the sun's height, which is least when it grazes.
     #[must_use]
-    pub(crate) fn caustic_strength(self, daylight: f32) -> f32 {
+    pub(crate) fn daylight_strength(self, daylight: f32) -> f32 {
         if !self.up {
             return 0.0;
         }
@@ -243,6 +242,27 @@ impl Lightmap {
     pub(crate) fn invalidate(&mut self) {
         self.coat_version = None;
         self.initialized = false;
+    }
+
+    /// Bilinear direct-light visibility at a sprite centre in grid cells.
+    /// Matches the clamp-to-edge sampling of the lightmap's alpha plane.
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    pub(crate) fn visibility_at(&self, (x, y): (f32, f32)) -> f32 {
+        let axis = |position: f32, len: usize| {
+            let last = len - 1;
+            let sample = (position / SCALE as f32 - 0.5).clamp(0.0, last as f32);
+            let lo = sample as usize;
+            (lo, (lo + 1).min(last), sample.fract())
+        };
+        let (x0, x1, tx) = axis(x, self.width);
+        let (y0, y1, ty) = axis(y, self.height);
+        let alpha = |x, y| f32::from(self.pixels[(y * self.width + x) * 4 + 3]) / 255.0;
+        let row = |y| alpha(x0, y) + (alpha(x1, y) - alpha(x0, y)) * tx;
+        row(y0) + (row(y1) - row(y0)) * ty
     }
 
     /// Hidden and ghosted bands expose the layers behind them to the light.
@@ -576,6 +596,18 @@ mod tests {
 
     fn visibility(pixels: &[u8], x: usize, y: usize) -> u8 {
         pixels[(y * 10 + x) * 4 + 3]
+    }
+
+    #[test]
+    fn sprite_visibility_samples_the_alpha_between_block_centres() {
+        let mut map = Lightmap::new((2, 2));
+        // RGB is still full white; only the direct light differs by block.
+        map.pixels[3] = 0;
+        map.pixels[7] = 64;
+        map.pixels[11] = 128;
+        assert!(map.visibility_at((2.0, 2.0)).abs() < f32::EPSILON);
+        assert!((map.visibility_at((4.0, 4.0)) - 447.0 / 1020.0).abs() < f32::EPSILON);
+        assert!((map.visibility_at((10.0, 10.0)) - 1.0).abs() < f32::EPSILON);
     }
 
     #[test]

@@ -79,6 +79,10 @@ colours = { o = "#ff4a2c", t = "#d81e2a", y = "#ff664a", c = "#941428", r = "#a6
 name = "blue"
 colours = { o = "#4a92f6", t = "#2a6ae0", y = "#7cb8ff", c = "#1a3a9a", r = "#1d4bb8", h = "#b8d6f6" }
 
+[sheen]
+strength = 0.7
+tint = "#dde8ff"
+
 [sprite]
 # Facing right; two texels per cell side. A fancy mosaic male traced from
 # the owner's photo (rotated +5.5 degrees clockwise to swim level) and shaded

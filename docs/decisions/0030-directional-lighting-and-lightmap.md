@@ -63,7 +63,7 @@ in water respect `water_opacity()` so dark silhouettes are not painted over
 desktop windows. In OLED mode, multiplicative lighting preserves `#000000`
 water and air.
 
-**Light flourishes (Phase 1c).** Three effects ride on the lightmap, none of
+**Light flourishes (Phase 1c).** Four effects ride on the lightmap, none of
 them in OLED or the overlay and none touching `desktank-sim`:
 
 - *Grade.* The lightmap's direct and ambient colours follow the daylight tint's
@@ -98,3 +98,12 @@ them in OLED or the overlay and none touching `desktank-sim`:
   draw one frame per 150 ms step only if no other frame drew within it. They
   need no wake of their own, since the simulation's 20 Hz tick calls in often
   enough.
+- *Fish glimmer.* Species with a `[sheen]` tint and strength briefly
+  reflect direct daylight on a facing reversal or a tilt of at least 30°.
+  The renderer tracks poses by creature ID and samples direct-light
+  visibility at the body centre. Two crisp texel columns sweep from nose
+  to tail, pulling the painted highlights toward the species tint for
+  0.4 seconds of world time. Flashes start at least two seconds apart in
+  the tank and three seconds apart for the same fish. The effect fades
+  with the sun and in shadow. It is absent at night, with directional
+  lighting Off, in OLED mode and in the overlay, and never requests a frame.

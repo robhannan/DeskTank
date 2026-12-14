@@ -36,6 +36,8 @@ use desktank_sim::{
     PlantGhost, SpeciesId, SpeciesTable, TEXELS_PER_CELL, TICKS_PER_SECOND, World,
 };
 
+use crate::sheen;
+
 /// Atlas width in texels; height-sorted shelves stack downwards.
 pub const ATLAS_WIDTH: usize = 512;
 /// Maximum sprite slices reserved per device (and for the placement ghost),
@@ -62,11 +64,11 @@ const TICKS_PER_FRAME: u64 = 5;
 /// or, alive, 1 for a burrower (2), the fine frame's atlas origin (2), or -1 for a body drawn
 /// smaller than its frame, the depth in bands (1, D21), and the night glow
 /// (4): its colour (sRGB-encoded) and strength times the pulse, 0 for none.
-/// Next are the pitch's cosine and sine and the upright body size (4). Last
-/// is the sprite's own band for advanced building (1): a creature's or
+/// Next are the pitch's cosine and sine and the upright body size (4), then
+/// the sprite's own band for advanced building (1): a creature's or
 /// corpse's band, a device's front band (its look's depth cue stays
-/// [`DEVICE_DEPTH`]).
-pub const INSTANCE_FLOATS: usize = 24;
+/// [`DEVICE_DEPTH`]). Last are the premultiplied sheen tint and packed sweep phase and blend (4).
+pub const INSTANCE_FLOATS: usize = 28;
 /// Atlas alpha of a glowing species' eye-white texel: it glows brighter
 /// than the body.
 pub const ALPHA_EYE: u8 = 254;
@@ -312,19 +314,21 @@ impl Atlas {
     /// count.
     #[cfg(test)]
     pub fn instances(&self, world: &World, sprites: &mut Vec<Sprite>, out: &mut Vec<f32>) -> u32 {
-        self.instances_with(world, None, None, None, sprites, out)
+        self.instances_with(world, None, None, None, None, sprites, out)
     }
 
     /// [`Atlas::instances`], then slices for each device and
     /// the placement `ghost` if any (whether it fits), drawn last, then one
     /// flat quad per cell of the whole-plant `plant_ghost` if any (up to
     /// [`MAX_GHOST_CELLS`]), drawn after them all.
+    #[allow(clippy::too_many_arguments)] // the optional render effects share the sprite build
     pub fn instances_with(
         &self,
         world: &World,
         ghost: Option<(Device, bool)>,
         plant_ghost: Option<&PlantGhost>,
         ornament_ghost: Option<desktank_sim::ornament::OrnamentGhost>,
+        mut glimmer: Option<sheen::Frame<'_>>,
         sprites: &mut Vec<Sprite>,
         out: &mut Vec<f32>,
     ) -> u32 {
@@ -336,7 +340,6 @@ impl Atlas {
             self.push_device(world, &d, Some(fits), sprites);
         }
         let ghost_count = sprites.len();
-        let tick = world.tick_count();
         for c in world.creatures() {
             let Some(e) = self.creature_entry(world, c) else {
                 continue;
@@ -344,56 +347,7 @@ impl Atlas {
             if sprites.len() == MAX_SPRITES {
                 break;
             }
-            let phase = tick / TICKS_PER_FRAME + u64::from(c.id().0);
-            let frame = usize::try_from(phase % e.frames as u64).unwrap_or(0);
-            let look = if world.life_stage(c) == LifeStage::Elder {
-                LOOK_ELDER
-            } else {
-                LOOK_ALIVE
-            };
-            let (origin, fine) = Self::origins(&e, frame);
-            let glow =
-                self.glows[usize::from(c.species().0)].map_or([0.0; 4], |(rgb, k, pulse)| {
-                    let pulse = if pulse {
-                        glow_pulse(tick + 37 * u64::from(c.id().0))
-                    } else {
-                        1.0
-                    };
-                    [rgb[0], rgb[1], rgb[2], k * pulse]
-                });
-            let (centre, pitch) = world.creature_surface_pose(c).map_or_else(
-                || (c.centre(), c.pitch_degrees()),
-                |pose| {
-                    // Swim pitch follows the nose. Surface pitch follows
-                    // the face, so cancel the draw-time sign change.
-                    let pitch = if c.facing_left() {
-                        -pose.degrees
-                    } else {
-                        pose.degrees
-                    };
-                    (pose.centre(), pitch)
-                },
-            );
-            sprites.push(Sprite {
-                centre,
-                // On-screen size in cells: the body (half the frame's
-                // texels for an adult, less while it grows).
-                size: world.creature_size(c),
-                origin,
-                fine,
-                frame: e.size,
-                flip: c.facing_left(),
-                turn: c.turn() % 4,
-                pitch,
-                look: [look, 0.0],
-                depth: c.depth(),
-                band: f32::from(c.band()),
-                glow,
-                burrower: world
-                    .species()
-                    .get(c.species())
-                    .is_some_and(|s| s.burrow_every.is_some()),
-            });
+            sprites.push(self.creature_sprite(world, c, e, glimmer.as_mut()));
         }
         for c in world.corpses() {
             let Some(e) = self.entry(world.species(), c.species(), c.morph(), c.female(), false)
@@ -420,6 +374,7 @@ impl Atlas {
                 band: f32::from(c.band()),
                 // The dead don't glow.
                 glow: [0.0; 4],
+                sheen: [0.0; 4],
                 burrower: false,
             });
         }
@@ -438,6 +393,70 @@ impl Atlas {
             s.push(out);
         }
         u32::try_from(sprites.len()).unwrap_or(u32::MAX)
+    }
+
+    fn creature_sprite(
+        &self,
+        world: &World,
+        c: &Creature,
+        e: Entry,
+        glimmer: Option<&mut sheen::Frame<'_>>,
+    ) -> Sprite {
+        let tick = world.tick_count();
+        let phase = tick / TICKS_PER_FRAME + u64::from(c.id().0);
+        let frame = usize::try_from(phase % e.frames as u64).unwrap_or(0);
+        let look = if world.life_stage(c) == LifeStage::Elder {
+            LOOK_ELDER
+        } else {
+            LOOK_ALIVE
+        };
+        let (origin, fine) = Self::origins(&e, frame);
+        let glow = self.glows[usize::from(c.species().0)].map_or([0.0; 4], |(rgb, k, pulse)| {
+            let pulse = if pulse {
+                glow_pulse(tick + 37 * u64::from(c.id().0))
+            } else {
+                1.0
+            };
+            [rgb[0], rgb[1], rgb[2], k * pulse]
+        });
+        let (centre, pitch) = world.creature_surface_pose(c).map_or_else(
+            || (c.centre(), c.pitch_degrees()),
+            |pose| {
+                // Swim pitch follows the nose. Surface pitch follows
+                // the face, so cancel the draw-time sign change.
+                let pitch = if c.facing_left() {
+                    -pose.degrees
+                } else {
+                    pose.degrees
+                };
+                (pose.centre(), pitch)
+            },
+        );
+        let species = world.species().get(c.species());
+        let sheen = species
+            .and_then(|s| s.sheen)
+            .zip(glimmer)
+            .map_or([0.0; 4], |(sheen, glimmer)| {
+                glimmer.instance(c, centre, pitch, sheen)
+            });
+        Sprite {
+            centre,
+            // On-screen size in cells: the body (half the frame's
+            // texels for an adult, less while it grows).
+            size: world.creature_size(c),
+            origin,
+            fine,
+            frame: e.size,
+            flip: c.facing_left(),
+            turn: c.turn() % 4,
+            pitch,
+            look: [look, 0.0],
+            depth: c.depth(),
+            band: f32::from(c.band()),
+            glow,
+            sheen,
+            burrower: species.is_some_and(|s| s.burrow_every.is_some()),
+        }
     }
 }
 
@@ -532,6 +551,7 @@ impl Atlas {
             depth,
             band: f32::from(d.bands.0),
             glow: [0.0; 4],
+            sheen: [0.0; 4],
             burrower: false,
         }
     }
@@ -627,6 +647,7 @@ fn ghost_cell(x: usize, y: usize, colour: [u8; 3], tint: f32) -> Sprite {
         depth: 0.0,
         band: 0.0,
         glow: [red, green, blue, 0.0],
+        sheen: [0.0; 4],
         burrower: false,
     }
 }
@@ -700,6 +721,8 @@ pub struct Sprite {
     band: f32,
     /// Night glow colour and strength (0 for none).
     glow: [f32; 4],
+    /// Premultiplied daylight sheen tint and its packed sweep phase and blend.
+    sheen: [f32; 4],
     /// A burrower: the shader hides it wherever loose substrate covers it
     /// (its look's second float is 1).
     burrower: bool,
@@ -779,6 +802,7 @@ impl Sprite {
         ]);
         out.extend_from_slice(&self.glow);
         out.extend_from_slice(&[cos, sin, body_w, body_h, self.band]);
+        out.extend_from_slice(&self.sheen);
     }
 }
 
@@ -876,7 +900,6 @@ mod tests {
                 sprite.pitch = pitch;
                 out.clear();
                 sprite.push(&mut out);
-                assert_eq!(out.len(), 24);
                 assert_eq!(out.len(), INSTANCE_FLOATS);
                 let instance = instance_at(&out, sprite.centre);
                 let box_w = width * cos + height * sin.abs();
@@ -1568,7 +1591,15 @@ mod tests {
         assert!(lit.heating);
         let atlas = Atlas::build(w.species(), w.device_kinds());
         let (mut sprites, mut out) = (Vec::new(), Vec::new());
-        atlas.instances_with(&w, Some((lit, true)), None, None, &mut sprites, &mut out);
+        atlas.instances_with(
+            &w,
+            Some((lit, true)),
+            None,
+            None,
+            None,
+            &mut sprites,
+            &mut out,
+        );
         // The placed heater is first and the ghost last; the ghost is drawn
         // from the first frame even though the heater it copies is heating.
         let (placed, ghost) = (sprites[0], sprites[1]);
@@ -1725,7 +1756,15 @@ mod tests {
         let count = atlas.instances(&w, &mut sprites, &mut out);
         assert!(count > 2);
         assert_eq!(
-            atlas.instances_with(&w, Some((ghost, false)), None, None, &mut sprites, &mut out),
+            atlas.instances_with(
+                &w,
+                Some((ghost, false)),
+                None,
+                None,
+                None,
+                &mut sprites,
+                &mut out
+            ),
             count * 2
         );
         let (instances, remainder) = out.as_chunks::<INSTANCE_FLOATS>();
