@@ -297,12 +297,14 @@ export function settingsWindow({ width, height, rgba }: Image): SettingsWindow |
 
   let left = center;
   while (left > 0 && frame(left - 1, top)) left--;
-  const middle = Math.floor((top + bottom) / 2);
+  // Measure the top border. Screen scaling can blend a pixel at the
+  // left edge and make the side border appear narrower than it is.
   let scale = 0;
-  while (left + scale < center && frame(left + scale, middle)) scale++;
+  while (top + scale < bottom && edge(top + scale)) scale++;
   if (scale === 0) return undefined;
   // Android's screenshot colour conversion can round the focus stripe by a few levels.
-  const gold = (y: number) => matches(left + 3 * scale, y, 0xf4, 0xe9, 0xc8, 4);
+  const stripe = left + 3 * scale + Math.floor((scale - 1) / 2);
+  const gold = (y: number) => matches(stripe, y, 0xf4, 0xe9, 0xc8, 4);
   let focus = top;
   while (focus < bottom && !gold(focus)) focus++;
   let end = focus;

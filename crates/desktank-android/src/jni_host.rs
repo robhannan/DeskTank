@@ -25,7 +25,7 @@ use desktank_render::{
     UiSize, wgpu,
 };
 use desktank_sim::tools::{Button, PaletteItem, Tool};
-use desktank_sim::{TankPreset, World, scene};
+use desktank_sim::{EcosystemMode, TankPreset, World, scene};
 use jni::errors::ThrowRuntimeExAndDefault;
 use jni::objects::{Global, JClass, JObject, JString, Reference as _};
 use jni::sys::{jboolean, jfloat, jint, jlong};
@@ -122,6 +122,7 @@ enum Callback {
     /// The UI size, as the shim saved it (see [`settings::ui_size`]).
     UiSize(i32),
     EasyMode(bool),
+    EcosystemMode(EcosystemMode),
     DebugOverlays(DebugOverlays),
     NewTank(Replacement, IntReply),
     /// Resolve the Activity's orientation once the save or replacement is ready.
@@ -359,6 +360,8 @@ struct Host {
     ui_size: UiSize,
     /// Keep a loaded world's setting until Kotlin sends the saved preference.
     easy_mode: Option<bool>,
+    /// Like `easy_mode`: a loaded Full tank keeps its chemistry until the preference arrives.
+    ecosystem_mode: Option<EcosystemMode>,
     debug_overlays: DebugOverlays,
     scale: CellScale,
     /// A replacement requested before a surface has a usable size.
@@ -452,6 +455,7 @@ impl Host {
             lighting: Lighting::default(),
             ui_size: UiSize::default(),
             easy_mode: None,
+            ecosystem_mode: None,
             debug_overlays: DebugOverlays::default(),
             scale: settings.scale,
             pending_tank: Parked::default(),
@@ -518,6 +522,16 @@ impl Host {
             }
             Callback::EasyMode(enabled) => {
                 self.set_easy_mode(enabled);
+                return;
+            }
+            Callback::EcosystemMode(mode) => {
+                self.ecosystem_mode = Some(mode);
+                if let Some(tank) = &mut self.tank
+                    && settings::apply_ecosystem_mode(tank.world_mut(), mode)
+                    && let Some(persist) = &mut self.persistence
+                {
+                    persist.mark_edited();
+                }
                 return;
             }
             Callback::DebugOverlays(overlays) => {
@@ -1364,7 +1378,7 @@ impl Host {
         let grid = self.grid(size, scale, shape);
         let current = self.current_world();
         let easy_mode = self.easy_mode.or_else(|| current.map(World::easy_mode));
-        let world = if let Some(preset) = request.preset {
+        let mut world = if let Some(preset) = request.preset {
             let (width, height) = if request.scale.is_none() && request.shape.is_none() {
                 current.map_or((grid.cells.0 as usize, grid.cells.1 as usize), |world| {
                     (world.width(), world.height())
@@ -1378,6 +1392,12 @@ impl Host {
             world.set_easy_mode(easy_mode.unwrap_or_default());
             world
         };
+        if let Some(mode) = self
+            .ecosystem_mode
+            .or_else(|| current.map(World::ecosystem_mode))
+        {
+            settings::apply_ecosystem_mode(&mut world, mode);
+        }
         let backup = if request.shape.is_some() {
             BEFORE_SHAPE_CHANGE
         } else if request.scale.is_some() {
@@ -1436,6 +1456,12 @@ impl Host {
                     if let Some(persist) = &mut self.persistence {
                         persist.mark_edited();
                     }
+                }
+                if let Some(mode) = self.ecosystem_mode
+                    && settings::apply_ecosystem_mode(&mut world, mode)
+                    && let Some(persist) = &mut self.persistence
+                {
+                    persist.mark_edited();
                 }
                 if new_phone_tank && let Some(persist) = &mut self.persistence {
                     // Persist the new grid before drawing it. Two different
@@ -2232,6 +2258,26 @@ pub extern "system" fn Java_io_github_robhannan_desktank_Native_setLighting<'loc
         post(Command {
             id,
             callback: Callback::Lighting(Lighting::from_name(&name).unwrap_or_default()),
+        });
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// `Native.setEcosystemMode(id, name)`: the saved mode for the shared world.
+// SAFETY: The package-qualified symbol and JNI argument types match Native.kt.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_robhannan_desktank_Native_setEcosystemMode<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    name: JString<'local>,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        let name = name.try_to_string(env)?;
+        post(Command {
+            id,
+            callback: Callback::EcosystemMode(settings::ecosystem_mode(&name)),
         });
         Ok(())
     })

@@ -34,6 +34,10 @@
     <string name="vulkan" translatable="false">Vulkan</string>
     <string name="opengl_es" translatable="false">OpenGL ES</string>
     <string name="easy_mode">Easy mode</string>
+    <string name="simulation">Simulation</string>
+    <string name="simulation_simple">Simple</string>
+    <string name="simulation_full">Full</string>
+    <string name="simulation_note">Simple discards chemistry. Full adds ammonia, nitrite, nitrate, O₂ and temperature.</string>
     <string name="lighting">Lighting</string>
     <string name="lighting_solar">Solar sweep</string>
     <string name="lighting_fixed">Fixed angle</string>

@@ -72,6 +72,7 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         Native.applyLighting(this, token)
         Native.applyUiSize(this, token)
         Native.applyEasyMode(this, token)
+        Native.applyEcosystemMode(this, token)
         Native.applyTool(this, token)
         requestedOrientation = requestTankOrientation(freshIntent?.getStringExtra("tank_shape"))
         allowCutout()
@@ -334,6 +335,7 @@ class DeskTankActivity : Activity(), SurfaceHolder.Callback {
         Native.applyLighting(this, token)
         Native.applyUiSize(this, token)
         Native.applyEasyMode(this, token)
+        Native.applyEcosystemMode(this, token)
         Native.applyTool(this, token)
         requestTankOrientation(intent.getStringExtra("tank_shape"))
         if (intent.getBooleanExtra(OPEN_SETTINGS, false)) {

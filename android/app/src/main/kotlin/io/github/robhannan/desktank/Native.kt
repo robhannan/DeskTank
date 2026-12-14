@@ -34,6 +34,8 @@ internal object Native {
     const val PENDING_SCALE = "pending_scale"
     const val PENDING_PRESET = "pending_preset"
     const val EASY_MODE = "easy_mode"
+    const val ECOSYSTEM_MODE = "ecosystem_mode"
+    const val DEFAULT_ECOSYSTEM_MODE = "simple"
     const val OLED = "oled"
     const val LIGHTING = "lighting"
     const val DEFAULT_LIGHTING = "solar"
@@ -127,12 +129,17 @@ internal object Native {
         setEasyMode(id, preferences(context).getBoolean(EASY_MODE, false))
     }
 
+    fun applyEcosystemMode(context: Context, id: Long) {
+        val mode = preferences(context).getString(ECOSYSTEM_MODE, DEFAULT_ECOSYSTEM_MODE)
+        setEcosystemMode(id, mode ?: DEFAULT_ECOSYSTEM_MODE)
+    }
+
     fun applyDebugOverlays(context: Context, id: Long) {
         val prefs = preferences(context)
         setDebugOverlays(id, prefs.getString(FIELD_OVERLAY, "").orEmpty(), prefs.getBoolean(RULER, false))
     }
 
-    /** Appearance and easy mode are shared by all hosts. Debug overlays apply to the Activity. */
+    /** Debug overlays apply to the Activity. The other live preferences are shared by all hosts. */
     fun applyLivePreference(context: Context, id: Long, key: String) {
         if (!initialized) return
         when (key) {
@@ -140,6 +147,7 @@ internal object Native {
             LIGHTING -> applyLighting(context, 0)
             UI_SIZE -> applyUiSize(context, 0)
             EASY_MODE -> applyEasyMode(context, 0)
+            ECOSYSTEM_MODE -> applyEcosystemMode(context, 0)
             FIELD_OVERLAY, RULER -> applyDebugOverlays(context, id)
         }
     }
@@ -203,6 +211,7 @@ internal object Native {
     }
 
     @JvmStatic private external fun setLighting(id: Long, name: String)
+    @JvmStatic private external fun setEcosystemMode(id: Long, name: String)
 
     @JvmStatic private external fun setOled(id: Long, enabled: Boolean)
 

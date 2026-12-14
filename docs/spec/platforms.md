@@ -583,6 +583,11 @@ over the keyguard while charging).
   over JNI. The Activity and Dream read them when they start. The
   launcher still accepts `--ez oled true` or `--ez oled false` from adb
   to set and save OLED mode for testing.
+- **Simulation** (§2.3, Simple by default): Settings applies Simple or
+  Full mode to the shared tank immediately. The choice is saved in
+  `SharedPreferences` and used by both the Activity and the Dream, including
+  after creating a new tank or changing its scale or orientation. Returning
+  to Simple discards the additional water chemistry fields.
 - **UI size** (§2.6, Normal by default): a Settings choice row under Scale
   steps the HUD (palette, species and inspect cards, magnifier bezel) and
   the Activity's menu button, saved in `SharedPreferences` (`ui_size`, the

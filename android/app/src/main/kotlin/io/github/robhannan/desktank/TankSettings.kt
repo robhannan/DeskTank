@@ -59,6 +59,10 @@ internal class TankSettings(
         "light" to R.string.field_light,
         "flow" to R.string.field_flow,
     )
+    private val ecosystemModes = listOf(
+        Native.DEFAULT_ECOSYSTEM_MODE to R.string.simulation_simple,
+        "full" to R.string.simulation_full,
+    )
     private val lightingModes = listOf(
         Native.DEFAULT_LIGHTING to R.string.lighting_solar,
         "fixed" to R.string.lighting_fixed,
@@ -170,6 +174,11 @@ internal class TankSettings(
                         val next = stepIndex(backendIndex(), step, backendValues.size)
                         prefs.edit().putString(Native.BACKEND, backendValues[next]).apply()
                     }
+                    Native.ECOSYSTEM_MODE -> if (confirmation == null) {
+                        val next = stepIndex(ecosystemIndex(), step, ecosystemModes.size)
+                        prefs.edit().putString(Native.ECOSYSTEM_MODE, ecosystemModes[next].first).apply()
+                        Native.applyLivePreference(activity, token, key)
+                    }
                     Native.LIGHTING -> if (confirmation == null) {
                         val next = stepIndex(lightingIndex(), step, lightingModes.size)
                         prefs.edit().putString(Native.LIGHTING, lightingModes[next].first).apply()
@@ -253,6 +262,11 @@ internal class TankSettings(
     private fun scaleLabel(value: Int) =
         if (value == 0) activity.getString(R.string.auto) else activity.getString(R.string.scale_factor, value)
 
+    private fun ecosystemIndex(): Int {
+        val saved = prefs.getString(Native.ECOSYSTEM_MODE, Native.DEFAULT_ECOSYSTEM_MODE)
+        return ecosystemModes.indexOfFirst { it.first == saved }.coerceAtLeast(0)
+    }
+
     private fun lightingIndex() =
         lightingModes.indexOfFirst { it.first == prefs.getString(Native.LIGHTING, Native.DEFAULT_LIGHTING) }
             .coerceAtLeast(0)
@@ -324,6 +338,8 @@ internal class TankSettings(
         row("choice", Native.BACKEND, R.string.backend, activity.getString(backendLabels[backendIndex()]))
         row("text", "backend_restart", R.string.backend_restart)
         toggle(Native.EASY_MODE, R.string.easy_mode, prefs, false)
+        row("choice", Native.ECOSYSTEM_MODE, R.string.simulation, activity.getString(ecosystemModes[ecosystemIndex()].second))
+        row("text", "simulation_note", R.string.simulation_note)
         row("choice", Native.LIGHTING, R.string.lighting, activity.getString(lightingModes[lightingIndex()].second))
         toggle(Native.OLED, R.string.oled_mode, prefs, false)
         row("heading", "screensaver", R.string.screensaver)
