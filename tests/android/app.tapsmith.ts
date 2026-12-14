@@ -480,8 +480,8 @@ test("Settings opens from the palette's gear slot and its toggles persist", asyn
   await key("DPAD_DOWN", "DPAD_DOWN", "DPAD_DOWN", "ENTER");
   await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<boolean name="easy_mode" value="false"');
 
-  // Lighting sits between Easy mode and OLED mode and starts on Solar sweep, so one press moves it to Fixed.
-  await key("DPAD_DOWN", "DPAD_CENTER");
+  // Skip Simulation. Lighting starts on Solar sweep, so one press moves it to Fixed.
+  await key("DPAD_DOWN", "DPAD_DOWN", "DPAD_CENTER");
   await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<string name="lighting">fixed</string>');
   await key("DPAD_DOWN", "DPAD_CENTER");
   await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<boolean name="oled" value="true"');
@@ -491,6 +491,44 @@ test("Settings opens from the palette's gear slot and its toggles persist", asyn
   await key("DPAD_UP", "DPAD_UP", "DPAD_CENTER");
   await expect.poll(() => readPrefs(), { timeout: SLOW }).toContain('<boolean name="oled" value="false"');
   expect(await recordedFatals(logStart)).toEqual([]);
+});
+
+test("Simulation steps between Simple and Full with the D-pad and touch", async ({ device }) => {
+  const television = await isTelevision();
+  expect(await shell("pm", "clear", PACKAGE)).toContain("Success");
+  const opened = await logcatTime();
+  expect(await shell("am", "start", "-W", "-n", ACTIVITY, "--ez", "open_settings", "true"))
+    .toContain("Status: ok");
+  const surface = await waitForFirstFrame("App", opened, SLOW);
+  await waitForLog(opened, settingsLine("focus scale"), SLOW, "the settings window opened on Scale");
+  const initial = television ? undefined : await captureSettings(device, "simulation-start");
+
+  await key("DPAD_DOWN"); // UI size
+  if (!television) await key("DPAD_DOWN"); // Orientation
+  await key("DPAD_DOWN", "DPAD_DOWN", "DPAD_DOWN", "DPAD_DOWN"); // New tank, backend, Easy mode, Simulation
+  await waitForLog(opened, settingsLine("focus ecosystem_mode"), SLOW, "the focus on Simulation");
+  const modeIs = async (mode: "simple" | "full") => {
+    await expect.poll(() => readPrefs(), { timeout: SLOW })
+      .toContain(`<string name="ecosystem_mode">${mode}</string>`);
+  };
+
+  await key("DPAD_RIGHT");
+  await modeIs("full");
+  await key("DPAD_LEFT");
+  await modeIs("simple");
+
+  if (initial !== undefined) {
+    const focused = await captureSettings(device, "simulation-focus", ({ focusY }) =>
+      focusY !== undefined && initial.focusY !== undefined && focusY > initial.focusY,
+    );
+    if (focused.focusY === undefined) throw new Error("no focused Simulation row");
+    await tapAt({
+      x: Math.floor(surface.width / 2),
+      y: Math.floor(focused.focusY * surface.height / focused.imageHeight),
+    });
+    await modeIs("full");
+  }
+  expect(await recordedFatals(opened)).toEqual([]);
 });
 
 test("Debug settings cycle the field overlay and save both overlays", async ({ device }) => {

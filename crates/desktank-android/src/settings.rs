@@ -6,6 +6,7 @@ use desktank_render::{
     FieldOverlay, SettingsContent, SettingsEvent, SettingsKey, SettingsRow, SettingsRowKind, Tank,
     UiSize,
 };
+use desktank_sim::{EcosystemMode, World};
 
 use crate::HostKind;
 use crate::touch::{Point, TOUCH_SLOP, TouchEvent};
@@ -87,6 +88,20 @@ pub(super) fn ui_size(index: i32) -> UiSize {
         .ok()
         .and_then(UiSize::from_index)
         .unwrap_or_default()
+}
+
+/// The saved ecosystem mode, defaulting to Simple for unknown names.
+pub(super) fn ecosystem_mode(name: &str) -> EcosystemMode {
+    EcosystemMode::from_name(name).unwrap_or_default()
+}
+
+/// Applies the preference and reports whether the world needs saving.
+pub(super) fn apply_ecosystem_mode(world: &mut World, mode: EcosystemMode) -> bool {
+    if world.ecosystem_mode() == mode {
+        return false;
+    }
+    world.set_ecosystem_mode(mode);
+    true
 }
 
 /// Android `KeyEvent` codes accepted by the window.
@@ -203,6 +218,25 @@ impl ModalTouch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ecosystem_mode_uses_shared_names_and_falls_back_to_simple() {
+        assert_eq!(ecosystem_mode("simple"), EcosystemMode::Simple);
+        assert_eq!(ecosystem_mode("full"), EcosystemMode::Full);
+        assert_eq!(ecosystem_mode("future-mode"), EcosystemMode::Simple);
+        assert_eq!(ecosystem_mode(""), EcosystemMode::Simple);
+    }
+
+    #[test]
+    fn ecosystem_mode_marks_only_actual_switches_as_edits() {
+        let mut world = crate::new_world(crate::tv_grid(1920, 1080)).unwrap();
+        assert!(!apply_ecosystem_mode(&mut world, EcosystemMode::Simple));
+        assert!(apply_ecosystem_mode(&mut world, EcosystemMode::Full));
+        assert_eq!(world.ecosystem_mode(), EcosystemMode::Full);
+        assert!(!apply_ecosystem_mode(&mut world, EcosystemMode::Full));
+        assert!(apply_ecosystem_mode(&mut world, EcosystemMode::Simple));
+        assert_eq!(world.ecosystem_mode(), EcosystemMode::Simple);
+    }
 
     #[test]
     fn debug_overlay_names_match_the_saved_choices() {

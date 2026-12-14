@@ -22,6 +22,7 @@ class DeskTankDream : DreamService(), SurfaceHolder.Callback {
         Native.applyLighting(this, token)
         Native.applyUiSize(this, token)
         Native.applyEasyMode(this, token)
+        Native.applyEcosystemMode(this, token)
     }
 
     override fun onAttachedToWindow() {
