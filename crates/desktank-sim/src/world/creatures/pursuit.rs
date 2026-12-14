@@ -544,7 +544,7 @@ impl World {
             if self.in_cover(w, h, c.x, c.y, c.band()) && (!k.live || self.can_hold_cover(k, c)) {
                 (c.tx, c.ty) = (c.x, c.y);
                 if k.live {
-                    c.tz = c.z;
+                    c.tz = z_of(c.band());
                 }
                 return;
             }
