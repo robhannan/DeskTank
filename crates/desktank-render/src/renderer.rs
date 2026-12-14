@@ -20,6 +20,7 @@ use crate::lighting::{self, Lightmap, Sun};
 use crate::plants::{self, PlantTints};
 use crate::post::{Offscreen, Post};
 use crate::ruler;
+use crate::sheen;
 use crate::sprites::{self, Atlas};
 use crate::ui_size::UiSize;
 use crate::{Gpu, timer::GpuTimer};
@@ -179,6 +180,7 @@ pub struct Renderer {
     sprite_scratch: Vec<sprites::Sprite>,
     instance_bytes: Vec<u8>,
     instance_scratch: Vec<f32>,
+    fish_sheen: sheen::History,
     view_buffer: wgpu::Buffer,
     lens_view_buffer: wgpu::Buffer,
     cells: wgpu::Texture,
@@ -374,6 +376,7 @@ impl Renderer {
             sprite_scratch: Vec::new(),
             instance_bytes: Vec::new(),
             instance_scratch: Vec::new(),
+            fish_sheen: sheen::History::default(),
             view_buffer,
             lens_view_buffer,
             cells,
@@ -446,6 +449,7 @@ impl Renderer {
         self.algae.glass_version = None;
         self.plant_tints.invalidate();
         self.instance_bytes.clear();
+        self.fish_sheen.clear();
         self.view.clear();
         self.lens_view.clear();
         if let Some(camera) = &mut self.camera {
@@ -896,14 +900,19 @@ impl Renderer {
         ghost: Option<(desktank_sim::Device, bool)>,
         plant_ghost: Option<&desktank_sim::PlantGhost>,
         ornament_ghost: Option<desktank_sim::ornament::OrnamentGhost>,
+        sunlight: f32,
     ) {
         self.ornament_ghost = ornament_ghost;
         self.create_ornament_ghost_pipeline(gpu);
+        let glimmer = self
+            .fish_sheen
+            .frame(world, &self.lightmap, self.light_dir, sunlight);
         self.sprite_count = self.atlas.instances_with(
             world,
             ghost,
             plant_ghost,
             ornament_ghost,
+            glimmer,
             &mut self.sprite_scratch,
             &mut self.instance_scratch,
         );
@@ -2595,7 +2604,7 @@ fn create_tank_pipeline(
     let attributes = wgpu::vertex_attr_array![
         0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Float32x2,
         4 => Float32x2, 5 => Float32x2, 6 => Float32x2, 7 => Float32,
-        8 => Float32x4, 9 => Float32x4, 10 => Float32
+        8 => Float32x4, 9 => Float32x4, 10 => Float32, 11 => Float32x4
     ];
     let instances = [Some(wgpu::VertexBufferLayout {
         array_stride: INSTANCE_BYTES,

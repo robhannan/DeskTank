@@ -4540,6 +4540,8 @@ struct SpriteOut {
     // Rows of the mapping from destination to frame texels, including
     // inverse pitch and mirroring. Zero for sprites without pitch.
     @location(5) @interpolate(flat) unpitch: vec4<f32>,
+    // Strength-scaled sheen tint (rgb) and the sweep position (w, zero when inactive).
+    @location(7) @interpolate(flat) sheen: vec4<f32>,
 };
 
 // Glow halo radius past the sprite's opaque texels, in texels.
@@ -4581,6 +4583,7 @@ fn vs_sprite(
     @location(8) glow: vec4<f32>,
     @location(9) pitch: vec4<f32>,
     @location(10) band: f32,
+    @location(11) sheen: vec4<f32>,
 ) -> SpriteOut {
     // Corners (0,0) (1,0) (0,1) | (0,1) (1,0) (1,1).
     let corner = vec2<f32>(
@@ -4643,6 +4646,7 @@ fn vs_sprite(
     o.depth = depth;
     o.band = band;
     o.glow = vec4<f32>(glow.rgb, k);
+    o.sheen = sheen;
     return o;
 }
 
@@ -5206,6 +5210,13 @@ fn sprite_texel_colour(
     }
     let light = tank_light(vec2<f32>(at));
     var lit = depth_cue(rgb, v.depth) * light;
+    if v.sheen.w > 0.0 {
+        // Use the original, snapped texel and its painted brightness. Fill
+        // just a fraction of the remaining colour headroom.
+        let highlight = saturate((grey.x - 0.48) * 3.125);
+        let sweep = saturate(1.0 - abs((p.x + 0.5) / v.frame.z - v.sheen.w) * 3.0);
+        lit += (1.0 - lit) * v.sheen.rgb * (highlight * sweep);
+    }
     if k > 0.0 {
         // Emissive, after the tint: greener than the glow colour itself.
         let e = glow_weight(v.frame, p, t) * k * 1.6;

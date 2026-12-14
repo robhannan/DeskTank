@@ -550,7 +550,7 @@ impl Tank {
         }
         let caustics = self.sun.filter(|_| self.caustics).map_or(0.0, |sun| {
             let tint = daylight::tint_with_schedule(self.time_of_day, self.daylight_schedule);
-            sun.caustic_strength(1.0 - daylight::darkness(tint))
+            sun.daylight_strength(1.0 - daylight::darkness(tint))
         });
         #[allow(clippy::cast_precision_loss)] // below 2^12
         let caustic_phase = (self.world.tick_count() / CAUSTIC_STEP_TICKS % CAUSTIC_PERIOD) as f32;
@@ -1814,6 +1814,13 @@ impl Tank {
         };
         let sway_on = self.sway_active();
         let oled = self.oled();
+        let daylight = daylight::tint_with_schedule(self.time_of_day, self.daylight_schedule);
+        let sunlight = crate::sheen::sunlight(
+            self.sun,
+            1.0 - daylight::darkness(daylight),
+            oled,
+            self.overlay_water_alpha.is_some(),
+        );
         let ripples = self.world.surface_ripples();
         let has_current_ripples = self.world.has_surface_current_ripples();
         let surface_ripple_threshold = if has_current_ripples {
@@ -1837,6 +1844,7 @@ impl Tank {
             self.ghost,
             self.plant_ghost.as_ref(),
             self.ornament_ghost,
+            sunlight,
         );
         self.creatures_drawn = Some(self.world.creatures_version());
         self.lamps_drawn = Some(self.world.lamps_version());
@@ -1874,7 +1882,7 @@ impl Tank {
             cover_pan,
             self.overlay_water_alpha,
             self.world.surface_row(),
-            daylight::tint_with_schedule(self.time_of_day, self.daylight_schedule),
+            daylight,
             phase,
             sway_on,
             &ripples,
