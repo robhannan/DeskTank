@@ -501,7 +501,9 @@ test("Simulation steps between Simple and Full with the D-pad and touch", async 
     .toContain("Status: ok");
   const surface = await waitForFirstFrame("App", opened, SLOW);
   await waitForLog(opened, settingsLine("focus scale"), SLOW, "the settings window opened on Scale");
-  const initial = television ? undefined : await captureSettings(device, "simulation-start");
+  const initial = television
+    ? undefined
+    : await captureSettings(device, "simulation-start", ({ focusY }) => focusY !== undefined);
 
   await key("DPAD_DOWN"); // UI size
   if (!television) await key("DPAD_DOWN"); // Orientation
