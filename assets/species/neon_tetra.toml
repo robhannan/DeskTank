@@ -53,6 +53,10 @@ days = 1
 brood = [6, 12]
 rest_days = 14
 
+[sheen]
+strength = 0.9
+tint = "#a2edff"
+
 # Sprite: 7x3 cells (14x6 texels, 28x12 fine), facing right, traced from the
 # owner's photo of a neon tetra: an olive-silver back, an electric blue-cyan
 # iridescent stripe from the eye past the dorsal fin, a crimson-red lower
@@ -61,10 +65,6 @@ rest_days = 14
 # eye. The four frames are rest, the tail sweeping in and lifting, rest, and
 # sweeping in and dropping, with the dorsal and anal fins rippling and
 # glints drifting along the iridescent stripe.
-[sheen]
-strength = 0.9
-tint = "#a2edff"
-
 [sprite]
 colours = { d = "#728680", h = "#9cb0a8", x = "#4e625e", b = "#0e8cff", u = "#1be6ff", c = "#aef8ff", r = "#eb1c24", p = "#ef5244", R = "#a2121c", w = "#e6eff4", W = "#c4d4de", g = "#8da2b0", a = "#6f8492", f = "#a6bac2", s = "#748a94", l = "#cadbe2", I = "#3ae6ff", k = "#0c1016", e = "#ffffff" }
 frames = [

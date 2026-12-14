@@ -301,6 +301,43 @@ mod tests {
     }
 
     #[test]
+    fn history_drops_removed_fish_and_clears_in_the_dark() {
+        use desktank_sim::{MaterialTable, WorldConfig};
+        let mut world = World::new(
+            WorldConfig {
+                width: 160,
+                height: 90,
+                seed: 3,
+                water_level: 0.9,
+            },
+            MaterialTable::builtin().unwrap(),
+        )
+        .unwrap();
+        let tetra = world.species().id("neon_tetra").unwrap();
+        let kept = world.add_creature(tetra, 60, 40).unwrap();
+        let gone = world.add_creature(tetra, 100, 40).unwrap();
+        let lightmap = Lightmap::new((40, 23));
+        let sheen = world.species().get(tetra).unwrap().sheen.unwrap();
+        let see = |history: &mut History, world: &World| {
+            let mut frame = history.frame(world, &lightmap, OVERHEAD, 1.0).unwrap();
+            for id in [kept, gone] {
+                if let Some(fish) = world.creature(id) {
+                    // A steady fish seen for the first time never glints.
+                    assert_eq!(frame.instance(fish, (60.0, 40.0), 0, sheen), [0.0; 4]);
+                }
+            }
+        };
+        let mut history = History::default();
+        see(&mut history, &world);
+        assert_eq!(history.0.len(), 2);
+        assert!(world.remove_creature(gone));
+        see(&mut history, &world);
+        assert_eq!(history.0.keys().copied().collect::<Vec<_>>(), [kept]);
+        assert!(history.frame(&world, &lightmap, OVERHEAD, 0.0).is_none());
+        assert!(history.0.is_empty());
+    }
+
+    #[test]
     fn gated_lighting_and_shadow_produce_no_sheen() {
         let schedule = DaylightSchedule::FIXED;
         let noon = Sun::at(Lighting::Solar, 720, schedule);
