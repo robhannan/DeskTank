@@ -21,7 +21,7 @@
   "devDependencies": {
     "@playwright/test": "1.65.2",
     "@types/node": "26.6.11",
-    "acorn": "8.19.0",
+    "acorn": "8.19.2",
     "binaryen": "132.0.0",
     "esbuild": "0.28.2",
     "tapsmith": "0.9.1",
