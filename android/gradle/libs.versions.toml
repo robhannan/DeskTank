@@ -4,7 +4,7 @@
 agp = "9.5.3"
 # Kotlin Gradle Plugin on the build classpath, overriding the older one AGP
 # brings (2.2.10).
-kotlin = "2.4.21"
+kotlin = "2.5.0"
 # The NDK cargo-ndk links libdesktank_android.so with and AGP strips it with.
 # CI installs this exact version.
 ndk = "30.0.16248370"
